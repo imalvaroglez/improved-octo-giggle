@@ -528,8 +528,10 @@ export type PointOperation = {
   // corte
   effectiveDate?: string;
   commissionRate?: number;
-  lines?: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>;
-  writeOffs?: Array<{ productId: string; variantId?: string; qty: number; reason: string }>;
+  /** #461: lines/write-offs carry the exact color×talla combination they
+   * moved — same dimension key as the point entries they consume. */
+  lines?: Array<{ productId: string; variantId?: string; variantSizeId?: string; markedPriceCents: number; soldQty: number }>;
+  writeOffs?: Array<{ productId: string; variantId?: string; variantSizeId?: string; qty: number; reason: string }>;
   saleAllocations?: Array<{ lineIndex: number; allocations: Array<{ entryId: string; quantity: number }> }>;
   writeOffAllocations?: Array<{ lineIndex: number; allocations: Array<{ entryId: string; quantity: number }> }>;
   totals?: {
@@ -565,6 +567,13 @@ export type PointEntry = {
   pointId: string;
   productId: string;
   variantId?: string;
+  /** #461: the exact color×talla combination these pieces belong to. The
+   * snapshots keep the point's history readable even after the combination
+   * is edited or removed; the id drives per-combination consumption, and an
+   * absent id means color-only (or plain-product) pieces. */
+  variantSizeId?: string;
+  variantSize?: string;
+  variantSizeSku?: string;
   /** Snapshots keep point history readable after renames (OrderItem idiom). */
   productName: string;
   variantColor?: string;
