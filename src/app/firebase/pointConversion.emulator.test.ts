@@ -191,4 +191,74 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
       physicalDate: "2026-11-21", intentId: "guard-1",
     })).rejects.toThrow(/vac[ií]o|mercanc[ií]a/i);
   });
+
+  // --- #461: tallas del mismo color. La conversión conserva la combinación
+  // exacta de cada línea (misma identidad que la reserva del pedido).
+  it("#461 convierte un pedido con dos tallas del mismo color en entradas separadas sin fundirlas", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/p3"), {
+        storeId: "pt-store", name: "Anillo Sol", sku: "AN", category: "jewelry", isPublic: true,
+        variants: [{
+          id: "v-dorado", color: "Dorado",
+          sizes: [
+            { id: "s6", size: "6", sku: "AN-D-6", quantityOnHand: 4, cost: 250, createdAt: NOW, updatedAt: NOW },
+            { id: "s5", size: "5", sku: "AN-D-5", quantityOnHand: 4, cost: 250, createdAt: NOW, updatedAt: NOW },
+          ],
+          createdAt: NOW, updatedAt: NOW,
+        }],
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "points/pt-store__vitridor"), {
+        id: "pt-store__vitridor", storeId: "pt-store", name: "Vitrina plaza", active: true,
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "orders/order-tallas"), orderDoc("order-tallas", {
+        items: [
+          { productName: "Anillo Sol", productId: "p3", variantId: "v-dorado", variantColor: "Dorado", variantSizeId: "s6", variantSize: "6", variantSizeSku: "AN-D-6", quantity: 2, unitPrice: 500, subtotal: 1000, cost: 250, lineId: "order-tallas_L0" },
+          { productName: "Anillo Sol", productId: "p3", variantId: "v-dorado", variantColor: "Dorado", variantSizeId: "s5", variantSize: "5", variantSizeSku: "AN-D-5", quantity: 1, unitPrice: 500, subtotal: 500, cost: 250, lineId: "order-tallas_L1" },
+        ],
+      }));
+    });
+    const res = await convert(operator.app, {
+      storeId: "pt-store", pointId: "pt-store__vitridor", orderId: "order-tallas",
+      physicalDate: "2026-11-21", intentId: "int-tallas",
+    });
+    expect(res.data).toMatchObject({ converted: true, entryCount: 2, units: 3 });
+    const t6 = (await getDoc(doc(holder.db, "pointEntries/pe_int-tallas_0"))).data()!;
+    expect(t6).toMatchObject({
+      productId: "p3", variantId: "v-dorado", variantColor: "Dorado",
+      variantSizeId: "s6", variantSize: "6", variantSizeSku: "AN-D-6",
+      quantity: 2, markedPriceCents: 50000, unitCostCents: 25000, originOrderId: "order-tallas",
+    });
+    const t5 = (await getDoc(doc(holder.db, "pointEntries/pe_int-tallas_1"))).data()!;
+    expect(t5).toMatchObject({ variantSizeId: "s5", variantSize: "5", quantity: 1 });
+    // El almacén no vuelve a descontar: los estantes por talla quedan intactos.
+    const p3 = (await getDoc(doc(holder.db, "products/p3"))).data()!;
+    expect(p3.variants[0].sizes.find((s: { id: string }) => s.id === "s6").quantityOnHand).toBe(4);
+    expect(p3.variants[0].sizes.find((s: { id: string }) => s.id === "s5").quantityOnHand).toBe(4);
+  });
+
+  it("#461 una talla que ya no existe detiene la conversión explicando, sin escribir nada", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "points/pt-store__vitridor2"), {
+        id: "pt-store__vitridor2", storeId: "pt-store", name: "Vitrina plaza 2", active: true,
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "orders/order-fantasma"), orderDoc("order-fantasma", {
+        items: [
+          { productName: "Anillo Sol", productId: "p3", variantId: "v-dorado", variantColor: "Dorado", variantSizeId: "s-fantasma", variantSize: "9", variantSizeSku: "AN-D-9", quantity: 1, unitPrice: 500, subtotal: 500, cost: 250, lineId: "order-fantasma_L0" },
+        ],
+      }));
+    });
+    await expect(convert(operator.app, {
+      storeId: "pt-store", pointId: "pt-store__vitridor2", orderId: "order-fantasma",
+      physicalDate: "2026-11-21", intentId: "int-fantasma",
+    })).rejects.toThrow(/talla 9/i);
+    const order = (await getDoc(doc(holder.db, "orders/order-fantasma"))).data()!;
+    expect(order.convertedToPointId).toBeUndefined();
+    expect((await getDoc(doc(holder.db, "pointOperations/conv_int-fantasma"))).exists()).toBe(false);
+    expect((await getDoc(doc(holder.db, "pointEntries/pe_int-fantasma_0"))).exists()).toBe(false);
+  });
 });

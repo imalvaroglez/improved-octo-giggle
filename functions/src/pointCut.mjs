@@ -59,6 +59,11 @@ function validateLines(lines, writeOffs) {
     if (typeof line?.productId !== "string" || !line.productId) {
       throw new HttpsError("invalid-argument", "Cada línea de venta necesita su producto.");
     }
+    // #461: the talla is optional but, when present, must be an id — the
+    // plan consumes entries of THAT exact combination only.
+    if (line.variantSizeId !== undefined && typeof line.variantSizeId !== "string") {
+      throw new HttpsError("invalid-argument", "La talla de la línea de venta no es válida.");
+    }
     if (!Number.isSafeInteger(line.markedPriceCents) || line.markedPriceCents <= 0) {
       throw new HttpsError("invalid-argument", "Cada línea de venta necesita el precio marcado de las piezas vendidas.");
     }
@@ -69,6 +74,9 @@ function validateLines(lines, writeOffs) {
   for (const writeOff of writeOffs ?? []) {
     if (typeof writeOff?.productId !== "string" || !writeOff.productId) {
       throw new HttpsError("invalid-argument", "Cada baja necesita su producto.");
+    }
+    if (writeOff.variantSizeId !== undefined && typeof writeOff.variantSizeId !== "string") {
+      throw new HttpsError("invalid-argument", "La talla de la baja no es válida.");
     }
     if (!Number.isSafeInteger(writeOff.qty) || writeOff.qty <= 0) {
       throw new HttpsError("invalid-argument", "Cada baja necesita una cantidad mayor a cero.");

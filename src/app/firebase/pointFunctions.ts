@@ -36,8 +36,10 @@ export interface RegisterPointCutParams {
   intentId: string;
   effectiveDate: string;
   commissionRate: number;
-  lines: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>;
-  writeOffs: Array<{ productId: string; variantId?: string; qty: number; reason: string }>;
+  /** #461: lines/write-offs carry the exact color×talla combination they
+   * moved — consumption targets entries of THAT combination only. */
+  lines: Array<{ productId: string; variantId?: string; variantSizeId?: string; markedPriceCents: number; soldQty: number }>;
+  writeOffs: Array<{ productId: string; variantId?: string; variantSizeId?: string; qty: number; reason: string }>;
 }
 
 export interface RegisterPointCutResult {
@@ -98,6 +100,9 @@ export async function annulPointCutTrusted(params: AnnulPointCutParams): Promise
 export interface StockPointLine {
   productId: string;
   variantId?: string;
+  /** #461: the exact color×talla combination the line surts; the callable
+   * moves only that combination's shelf and the entry keeps its identity. */
+  variantSizeId?: string;
   qty: number;
   markedPriceCents: number;
   unitCostCents?: number;
@@ -125,6 +130,9 @@ export async function stockPointTrusted(params: {
 export interface WithdrawLine {
   productId: string;
   variantId?: string;
+  /** #461: the exact combination the returned pieces belong to; absent =
+   * color-only (or plain) pieces returning to their own shelf. */
+  variantSizeId?: string;
   qty: number;
 }
 
