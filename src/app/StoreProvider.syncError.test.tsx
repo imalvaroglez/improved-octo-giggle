@@ -70,6 +70,9 @@ const testState: AppState = {
   customers: [],
   orders: [],
   expenses: [],
+  points: [],
+  pointEntries: [],
+  pointOperations: [],
 };
 
 function Wrapper({ children }: { children: React.ReactNode }) {

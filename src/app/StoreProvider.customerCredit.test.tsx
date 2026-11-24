@@ -42,6 +42,9 @@ const debtor = (extra: Partial<Order> = {}): Order => ({
 const stateWith = (orders: Order[]): AppState => ({
   stores: [{ id: "s1", name: "Tienda", slug: "tienda", type: "on_demand", createdAt: "", updatedAt: "" }],
   activeStoreId: "s1", products: [], categories: [], suppliers: [], purchases: [], customers: [], orders, expenses: [],
+  points: [],
+  pointEntries: [],
+  pointOperations: [],
 });
 
 let context: ReturnType<typeof useStore>;

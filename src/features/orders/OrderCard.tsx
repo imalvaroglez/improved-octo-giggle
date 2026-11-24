@@ -31,6 +31,8 @@ import type { Order } from "../../types";
 
 export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void }) {
   const { upsertOrder, registerOrderPayment, state, activeStore } = useStore();
+  // #524: resolved point name for the converted-order badge.
+  const pointName = (pointId: string) => state.points?.find((p) => p.id === pointId)?.name;
   const [ticketOpen, setTicketOpen] = useState(false);
   const [paymentsOpen, setPaymentsOpen] = useState(false);
   const [incidentOpen, setIncidentOpen] = useState(false);
@@ -257,6 +259,11 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       )}
       {profitView && profitView.profitCents == null && <p className="text-xs text-ink-soft mt-2">Ganancia estimada: sin costo registrado.</p>}
       {shortages.length > 0 && <Badge tone="warning">Faltan {shortages.reduce((sum, shortage) => sum + shortage.missing, 0)} piezas</Badge>}
+      {/* #524: converted order — the merchandise (and its money) lives at a
+          point of sale now; history stays readable, commercial actions close. */}
+      {order.convertedToPointId && (
+        <Badge tone="info">Mercancía en {pointName(order.convertedToPointId) ?? "punto de venta"}</Badge>
+      )}
 
       <div className="mt-3 flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
         <Button variant="ghost" onClick={() => { setCopyFailed(false); setTicketOpen(true); }}>Ver detalle para compartir</Button>
@@ -273,7 +280,7 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       </div>
       {/* #369: a cancelled order admits no new cobros — hide the charge row;
           the Cobros sheet stays reachable as read-only evidence. */}
-      {status !== "cancelled" && (verb || owed) && (
+      {status !== "cancelled" && !order.convertedToPointId && (verb || owed) && (
         <div className="mt-3 flex flex-col gap-2" onClick={(event) => event.stopPropagation()}>
           <div className="flex gap-2">
             {verb && (
