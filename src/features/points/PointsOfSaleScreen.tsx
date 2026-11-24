@@ -28,6 +28,8 @@ import { orderTotals } from "../../lib/orders";
 import { formatMoneyExact, parseAmount } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
 import { REGULAR_TIER_ID, tiersForStore } from "../../lib/pricing";
+import { variantEffectivePrice } from "../../lib/variantPrice";
+import { variantHasSizes } from "../../lib/variants";
 
 /** Does any sellable row still have pieces? (drives «Registrar corte»). */
 function summaryHasStock(rows: Array<{ left: number }>): boolean {
@@ -109,22 +111,25 @@ export function PointsOfSaleScreen() {
     [state.pointEntries, openPoint]
   );
 
-  // #524 corte capture rows: one sellable row per product + color + marked
-  // price with pieces remaining (coexisting prices stay separate rows so the
-  // operator sells at the price she actually charged).
+  // #524 corte capture rows: one sellable row per product + color + talla +
+  // marked price with pieces remaining (coexisting prices stay separate rows
+  // so the operator sells at the price she actually charged; #461 keeps two
+  // tallas of one color apart even at the same price).
   const cutRows = useMemo(() => {
     const byKey = new Map<string, { key: string; entry: PointEntry; label: string; left: number }>();
     for (const entry of pointEntries) {
       const left = Math.max(0, entry.quantity - entry.consumedQty);
       if (left <= 0) continue;
-      const key = `${entry.productId}|${entry.variantId ?? ""}|${entry.markedPriceCents}`;
+      const key = `${entry.productId}|${entry.variantId ?? ""}|${entry.variantSizeId ?? ""}|${entry.markedPriceCents}`;
       const existing = byKey.get(key);
       if (existing) existing.left += left;
       else
         byKey.set(key, {
           key,
           entry,
-          label: `${entry.productName}${entry.variantColor ? ` · ${entry.variantColor}` : ""}`,
+          label: `${entry.productName}${entry.variantColor ? ` · ${entry.variantColor}` : ""}${
+            entry.variantSize ? ` · talla ${entry.variantSize}` : ""
+          }`,
           left,
         });
     }
@@ -150,6 +155,7 @@ export function PointsOfSaleScreen() {
       .map((item) => ({
         productId: item.row.entry.productId,
         ...(item.row.entry.variantId ? { variantId: item.row.entry.variantId } : {}),
+        ...(item.row.entry.variantSizeId ? { variantSizeId: item.row.entry.variantSizeId } : {}),
         markedPriceCents: item.row.entry.markedPriceCents,
         soldQty: Math.floor(item.sold),
       }));
@@ -161,6 +167,7 @@ export function PointsOfSaleScreen() {
         return {
           productId: row.entry.productId,
           ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
+          ...(row.entry.variantSizeId ? { variantSizeId: row.entry.variantSizeId } : {}),
           markedPriceCents: row.entry.markedPriceCents,
           qty: Math.floor(qty),
           reason: baja.reason.trim(),
@@ -185,28 +192,62 @@ export function PointsOfSaleScreen() {
   const tierId = openPoint?.priceTierId ?? activeStore?.defaultTierId ?? "t_retail";
   const allWarehouseRows = useMemo(() => {
     if (!stocking) return [];
-    const rows: Array<{ key: string; productId: string; variantId?: string; label: string; available: number; suggestedPrice: number; cost?: number }> = [];
+    const rows: Array<{ key: string; productId: string; variantId?: string; variantSizeId?: string; label: string; available: number; suggestedPrice: number; cost?: number }> = [];
     for (const product of state.products.filter((p) => p.storeId === storeId)) {
       const variants = product.variants ?? [];
       if (variants.length > 0) {
         for (const variant of variants) {
-          const available = variant.quantityOnHand ?? 0;
-          if (available <= 0) continue;
-          rows.push({
-            key: `${product.id}|${variant.id}`,
-            productId: product.id,
-            variantId: variant.id,
-            label: `${product.name} · ${variant.color}`,
-            available,
-            suggestedPrice: product.prices?.[tierId] ?? 0,
-            cost: variant.cost ?? product.cost,
-          });
+          // #461: a color that sells by talla offers EACH combination as its
+          // own row (the shelf lives per combination), plus its «sin talla»
+          // pieces when it still has them — never the per-talla sum as one
+          // row, which could move pieces of the wrong talla.
+          const colorPrice = variantEffectivePrice(variant, tierId, product) ?? product.prices?.[tierId] ?? 0;
+          if (variantHasSizes(variant)) {
+            for (const size of variant.sizes ?? []) {
+              const available = typeof size.quantityOnHand === "number" ? size.quantityOnHand : 0;
+              if (available <= 0) continue;
+              rows.push({
+                key: `${product.id}|${variant.id}|${size.id}`,
+                productId: product.id,
+                variantId: variant.id,
+                variantSizeId: size.id,
+                label: `${product.name} · ${variant.color} · talla ${size.size}`,
+                available,
+                suggestedPrice: colorPrice,
+                cost: size.cost ?? variant.cost ?? product.cost,
+              });
+            }
+            const loose = typeof variant.quantityOnHand === "number" ? variant.quantityOnHand : 0;
+            if (loose > 0) {
+              rows.push({
+                key: `${product.id}|${variant.id}|`,
+                productId: product.id,
+                variantId: variant.id,
+                label: `${product.name} · ${variant.color} · sin talla`,
+                available: loose,
+                suggestedPrice: colorPrice,
+                cost: variant.cost ?? product.cost,
+              });
+            }
+          } else {
+            const available = variant.quantityOnHand ?? 0;
+            if (available <= 0) continue;
+            rows.push({
+              key: `${product.id}|${variant.id}|`,
+              productId: product.id,
+              variantId: variant.id,
+              label: `${product.name} · ${variant.color}`,
+              available,
+              suggestedPrice: colorPrice,
+              cost: variant.cost ?? product.cost,
+            });
+          }
         }
       } else {
         const available = product.quantityOnHand ?? 0;
         if (available <= 0) continue;
         rows.push({
-          key: `${product.id}|`,
+          key: `${product.id}||`,
           productId: product.id,
           label: product.name,
           available,
@@ -228,12 +269,13 @@ export function PointsOfSaleScreen() {
   const hiddenCapturedLineCount =
     capturedLineCount - warehouseRows.filter((row) => Number(stockQty[row.key] ?? "") > 0).length;
 
-  // Point rows for «Retirar»: per product + color (any price), pieces left.
+  // Point rows for «Retirar»: per product + color + talla (any price), pieces
+  // left. #461: the withdrawal returns pieces to their EXACT combination.
   const withdrawRows = useMemo(() => {
     if (!withdrawing) return [];
-    const byDimension = new Map<string, { key: string; productId: string; variantId?: string; label: string; left: number }>();
+    const byDimension = new Map<string, { key: string; productId: string; variantId?: string; variantSizeId?: string; label: string; left: number }>();
     for (const row of cutRows) {
-      const key = `${row.entry.productId}|${row.entry.variantId ?? ""}`;
+      const key = `${row.entry.productId}|${row.entry.variantId ?? ""}|${row.entry.variantSizeId ?? ""}`;
       const existing = byDimension.get(key);
       if (existing) existing.left += row.left;
       else
@@ -241,6 +283,7 @@ export function PointsOfSaleScreen() {
           key,
           productId: row.entry.productId,
           ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
+          ...(row.entry.variantSizeId ? { variantSizeId: row.entry.variantSizeId } : {}),
           label: row.label,
           left: row.left,
         });
@@ -402,6 +445,7 @@ export function PointsOfSaleScreen() {
         .map((item) => ({
           productId: item.row.entry.productId,
           ...(item.row.entry.variantId ? { variantId: item.row.entry.variantId } : {}),
+          ...(item.row.entry.variantSizeId ? { variantSizeId: item.row.entry.variantSizeId } : {}),
           markedPriceCents: item.row.entry.markedPriceCents,
           soldQty: Math.floor(item.sold),
         }));
@@ -413,6 +457,7 @@ export function PointsOfSaleScreen() {
           return {
             productId: row.entry.productId,
             ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
+            ...(row.entry.variantSizeId ? { variantSizeId: row.entry.variantSizeId } : {}),
             markedPriceCents: row.entry.markedPriceCents,
             qty: Math.floor(qty),
             reason: baja.reason.trim(),
@@ -479,19 +524,30 @@ export function PointsOfSaleScreen() {
     if (!openPoint) return;
     // Full shelf, not the search-filtered view: lines captured under earlier
     // searches must survive the confirmation (#524 multilínea).
-    const lines = allWarehouseRows
+    const captured = allWarehouseRows
       .map((row) => ({ row, qty: Number(stockQty[row.key] ?? "") }))
-      .filter((item) => Number.isFinite(item.qty) && item.qty > 0 && item.qty <= item.row.available)
-      .map((item) => {
-        const priceText = stockPrice[item.row.key]?.trim();
-        const price = priceText !== undefined && priceText !== "" ? parseAmount(priceText) : undefined;
-        return {
-          productId: item.row.productId,
-          ...(item.row.variantId ? { variantId: item.row.variantId } : {}),
-          qty: Math.floor(item.qty),
-          markedPriceCents: orderAmountCents(price ?? item.row.suggestedPrice, 1),
-        };
-      });
+      .filter((item) => Number.isFinite(item.qty) && item.qty > 0);
+    // #524 QA (24-nov, menor): a captured qty ABOVE the shelf's availability
+    // used to be a silent no-op (the line was filtered out). Stop instead and
+    // name the row — the operator reviews before anything moves.
+    const overshoot = captured.find((item) => item.qty > item.row.available);
+    if (overshoot) {
+      toast.error(
+        `${overshoot.row.label}: sólo hay ${overshoot.row.available} en el almacén; revisa la cantidad antes de surtir.`
+      );
+      return;
+    }
+    const lines = captured.map((item) => {
+      const priceText = stockPrice[item.row.key]?.trim();
+      const price = priceText !== undefined && priceText !== "" ? parseAmount(priceText) : undefined;
+      return {
+        productId: item.row.productId,
+        ...(item.row.variantId ? { variantId: item.row.variantId } : {}),
+        ...(item.row.variantSizeId ? { variantSizeId: item.row.variantSizeId } : {}),
+        qty: Math.floor(item.qty),
+        markedPriceCents: orderAmountCents(price ?? item.row.suggestedPrice, 1),
+      };
+    });
     if (lines.length === 0) return;
     setBusy(true);
     try {
@@ -525,6 +581,7 @@ export function PointsOfSaleScreen() {
       .map((item) => ({
         productId: item.row.productId,
         ...(item.row.variantId ? { variantId: item.row.variantId } : {}),
+        ...(item.row.variantSizeId ? { variantSizeId: item.row.variantSizeId } : {}),
         qty: Math.floor(item.qty),
       }));
     if (lines.length === 0) return;
@@ -844,6 +901,7 @@ export function PointsOfSaleScreen() {
                       <span className="min-w-0 flex-1 truncate">
                         {entry.productName}
                         {entry.variantColor ? ` · ${entry.variantColor}` : ""}
+                        {entry.variantSize ? ` · talla ${entry.variantSize}` : ""}
                       </span>
                       <span className="text-on-surface-soft">{left} de {entry.quantity} · {formatDate(entry.entryDate)}</span>
                       <span className="font-semibold text-on-surface"><Money exact amount={pesos(entry.markedPriceCents)} /></span>
@@ -949,6 +1007,7 @@ export function PointsOfSaleScreen() {
                   <span className="min-w-0 flex-1 truncate">
                     {entry.productName}
                     {entry.variantColor ? ` · ${entry.variantColor}` : ""}
+                    {entry.variantSize ? ` · talla ${entry.variantSize}` : ""}
                   </span>
                   <span className="text-on-surface-soft">{entry.quantity} pzas</span>
                   <span className="font-semibold text-on-surface"><Money exact amount={pesos(entry.markedPriceCents)} /></span>

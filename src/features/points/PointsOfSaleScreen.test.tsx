@@ -427,6 +427,132 @@ describe("#524 surtir del almacén y retirar en la ficha", () => {
   });
 });
 
+describe("#461 tallas del mismo color en el punto de venta", () => {
+  const sizedProduct = (): Product =>
+    ({
+      ...plainProduct(),
+      id: "p3",
+      name: "Anillo Sol",
+      category: "jewelry",
+      quantityOnHand: undefined,
+      cost: 250,
+      variants: [
+        {
+          id: "v-dorado", color: "Dorado",
+          sizes: [
+            { id: "s6", size: "6", sku: "AN-D-6", quantityOnHand: 2, cost: 250, createdAt: NOW, updatedAt: NOW },
+            { id: "s5", size: "5", sku: "AN-D-5", quantityOnHand: 4, cost: 250, createdAt: NOW, updatedAt: NOW },
+          ],
+          createdAt: NOW, updatedAt: NOW,
+        },
+        { id: "v-plateado", color: "Plateado", quantityOnHand: 3, createdAt: NOW, updatedAt: NOW },
+      ],
+    }) as Product;
+
+  const tallaEntry = (id: string, over: Partial<PointEntry> = {}): PointEntry =>
+    ({
+      id, storeId: "store_olivia", pointId: "store_olivia__mostrador", productId: "p3", productName: "Anillo Sol",
+      variantId: "v-dorado", variantColor: "Dorado", variantSizeId: "s6", variantSize: "6",
+      entryDate: "2026-11-01", quantity: 2, consumedQty: 0, markedPriceCents: 50000, unitCostCents: 25000,
+      createdAt: NOW, updatedAt: NOW, ...over,
+    }) as PointEntry;
+
+  beforeEach(() => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.products = [plainProduct(), sizedProduct()];
+  });
+
+  it("surtir ofrece cada talla del color como fila propia y guarda la combinación exacta", async () => {
+    state.pointEntries = [];
+    mocks.stockPoint.mockResolvedValue({ stocked: true, entryCount: 2, units: 3 });
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Surtir del almacén" }));
+    // Cada combinación es una fila con su propia disponibilidad…
+    expect(screen.getByText("Anillo Sol · Dorado · talla 6")).toBeTruthy();
+    expect(screen.getByText("Anillo Sol · Dorado · talla 5")).toBeTruthy();
+    expect(screen.getByText(/2 en almac[eé]n/)).toBeTruthy();
+    expect(screen.getAllByText(/4 en almac[eé]n/).length).toBeGreaterThanOrEqual(1);
+    // …y la ficha simple sigue igual.
+    expect(screen.getByText("Perfume Chanel Chance 100 ml")).toBeTruthy();
+    const rows = screen.getAllByLabelText("Piezas");
+    // filas: perfume, t6, t5, plateado — capturar t6 ×2 y perfume ×1.
+    fireEvent.change(rows[1], { target: { value: "2" } });
+    fireEvent.change(rows[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Surtir piezas" }));
+    await screen.findByText(/Surtido: 3 piezas/i);
+    expect(mocks.stockPoint.mock.calls[0][0].lines).toEqual(
+      expect.arrayContaining([
+        { productId: "p1", qty: 1, markedPriceCents: 95000 },
+        { productId: "p3", variantId: "v-dorado", variantSizeId: "s6", qty: 2, markedPriceCents: 95000 },
+      ])
+    );
+  });
+
+  it("sobrecapturar una talla detiene el surtido con el motivo y no llama al callable", async () => {
+    state.pointEntries = [];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Surtir del almacén" }));
+    // t6 sólo tiene 2 piezas en almacén.
+    const rows = screen.getAllByLabelText("Piezas");
+    fireEvent.change(rows[1], { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Surtir piezas" }));
+    await screen.findByText(/Anillo Sol · Dorado · talla 6/i);
+    expect(mocks.stockPoint).not.toHaveBeenCalled();
+  });
+
+  it("la ficha del punto y el retiro distinguen las tallas del mismo color", async () => {
+    state.pointEntries = [
+      tallaEntry("pe-t6"),
+      tallaEntry("pe-t5", { id: "pe-t5", variantSizeId: "s5", variantSize: "5", quantity: 4 }),
+    ];
+    mocks.withdrawFromPoint.mockResolvedValue({ withdrawn: true, units: 1 });
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    // La ficha muestra cada talla.
+    expect(screen.getByText("Anillo Sol · Dorado · talla 6")).toBeTruthy();
+    expect(screen.getByText("Anillo Sol · Dorado · talla 5")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retirar" }));
+    // El retiro agrupa por combinación exacta.
+    expect(screen.getByText(/2 en el punto/)).toBeTruthy();
+    expect(screen.getByText(/4 en el punto/)).toBeTruthy();
+    fireEvent.change(screen.getAllByLabelText("Piezas")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retirar piezas" }));
+    await screen.findByText(/Retiro: 1 piezas/i);
+    expect(mocks.withdrawFromPoint).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lines: [{ productId: "p3", variantId: "v-dorado", variantSizeId: "s6", qty: 1 }],
+      })
+    );
+  });
+
+  it("el corte vende cada talla por separado al mismo precio sin fundirlas", async () => {
+    state.pointEntries = [
+      tallaEntry("pe-t6"),
+      tallaEntry("pe-t5", { id: "pe-t5", variantSizeId: "s5", variantSize: "5", quantity: 4 }),
+    ];
+    mocks.registerPointCut.mockResolvedValue({ registered: true, corteId: "corte_t", totals: { netCents: 40000 } });
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    // Dos filas de venta distintas aunque comparten color y precio (la ficha
+    // del punto también nombra cada talla — por eso el AllBy).
+    expect(screen.getAllByText("Anillo Sol · Dorado · talla 6").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("Anillo Sol · Dorado · talla 5").length).toBeGreaterThanOrEqual(2);
+    const sold = screen.getAllByLabelText("Vendidas");
+    fireEvent.change(sold[0], { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
+    expect(mocks.registerPointCut.mock.calls[0][0].lines).toEqual([
+      { productId: "p3", variantId: "v-dorado", variantSizeId: "s6", markedPriceCents: 50000, soldQty: 2 },
+    ]);
+  });
+});
+
 describe("#524 anulación de corte en la ficha con mes-abierto", () => {
   const CORTE = {
     id: "corte_latest", storeId: "store_olivia", pointId: "store_olivia__mostrador", kind: "corte" as const,
