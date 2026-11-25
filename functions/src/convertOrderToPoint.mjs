@@ -179,6 +179,16 @@ export const convertOrderToFirstSurtido = onCall(
         } else if (typeof product.quantityOnHand === "number" && product.quantityOnHand < 0) {
           throw new HttpsError("failed-precondition", `«${item.productName}» tiene existencias negativas; revisa el inventario antes de convertir.`);
         }
+        // #461 code review: a talla without a color (malformed legacy line on
+        // a plain product) must fail closed here too — the client preview
+        // skips it, so accepting it would diverge entryCount/units from what
+        // the operator approved.
+        if (item.variantSizeId && (variants.length === 0 || !item.variantId)) {
+          throw new HttpsError(
+            "failed-precondition",
+            `La línea «${item.productName}» indica una talla sin un color del diseño; corrige el pedido antes de convertir.`
+          );
+        }
       }
 
       // #524 code review: the FIRST surtido only applies to an EMPTY point —

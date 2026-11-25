@@ -551,6 +551,17 @@ describe("#461 tallas del mismo color en el punto de venta", () => {
       { productId: "p3", variantId: "v-dorado", variantSizeId: "s6", markedPriceCents: 50000, soldQty: 2 },
     ]);
   });
+
+  it("sobrecapturar el retiro de una talla se detiene y explica (simétrico al surtido)", async () => {
+    state.pointEntries = [tallaEntry("pe-t6")]; // t6: 2 en el punto
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Retirar" }));
+    fireEvent.change(screen.getByLabelText("Piezas"), { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retirar piezas" }));
+    await screen.findByText(/Anillo Sol · Dorado · talla 6: sólo hay 2 en el punto/i);
+    expect(mocks.withdrawFromPoint).not.toHaveBeenCalled();
+  });
 });
 
 describe("#524 anulación de corte en la ficha con mes-abierto", () => {

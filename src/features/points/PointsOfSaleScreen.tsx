@@ -200,8 +200,10 @@ export function PointsOfSaleScreen() {
           // #461: a color that sells by talla offers EACH combination as its
           // own row (the shelf lives per combination), plus its «sin talla»
           // pieces when it still has them — never the per-talla sum as one
-          // row, which could move pieces of the wrong talla.
-          const colorPrice = variantEffectivePrice(variant, tierId, product) ?? product.prices?.[tierId] ?? 0;
+          // row, which could move pieces of the wrong talla. Price #467: the
+          // color's own map decides — a color with prices of its own but
+          // WITHOUT this level has NO suggested price (never the design's).
+          const colorPrice = variantEffectivePrice(variant, tierId, product) ?? 0;
           if (variantHasSizes(variant)) {
             for (const size of variant.sizes ?? []) {
               const available = typeof size.quantityOnHand === "number" ? size.quantityOnHand : 0;
@@ -575,15 +577,24 @@ export function PointsOfSaleScreen() {
 
   async function confirmWithdraw() {
     if (!openPoint) return;
-    const lines = withdrawRows
+    const captured = withdrawRows
       .map((row) => ({ row, qty: Number(withdrawQty[row.key] ?? "") }))
-      .filter((item) => Number.isFinite(item.qty) && item.qty > 0 && item.qty <= item.row.left)
-      .map((item) => ({
-        productId: item.row.productId,
-        ...(item.row.variantId ? { variantId: item.row.variantId } : {}),
-        ...(item.row.variantSizeId ? { variantSizeId: item.row.variantSizeId } : {}),
-        qty: Math.floor(item.qty),
-      }));
+      .filter((item) => Number.isFinite(item.qty) && item.qty > 0);
+    // Same rule as surtir: an over-captured qty is never a silent no-op —
+    // stop and name the row (code review #461, symmetric to the surtido guard).
+    const overshoot = captured.find((item) => item.qty > item.row.left);
+    if (overshoot) {
+      toast.error(
+        `${overshoot.row.label}: sólo hay ${overshoot.row.left} en el punto; revisa la cantidad antes de retirar.`
+      );
+      return;
+    }
+    const lines = captured.map((item) => ({
+      productId: item.row.productId,
+      ...(item.row.variantId ? { variantId: item.row.variantId } : {}),
+      ...(item.row.variantSizeId ? { variantSizeId: item.row.variantSizeId } : {}),
+      qty: Math.floor(item.qty),
+    }));
     if (lines.length === 0) return;
     setBusy(true);
     try {

@@ -497,4 +497,67 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
     expect(areton.variants[0].quantityOnHand).toBe(3); // 2 + 1
     expect(areton.variants[0].sizes[0].quantityOnHand).toBe(2); // intacta
   });
+
+  // --- Dictamen de código (25-nov): el patrón de acumulación del bug crítico
+  // histórico, cubierto para tallas en surtido y retiro dentro de UNA llamada.
+  it("#461 retiro de DOS tallas del mismo color en una llamada devuelve cada estante exacto", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/p7"), {
+        storeId: "pt-store", name: "Aretón Luna", sku: "AL", category: "jewelry", isPublic: true,
+        variants: [{
+          id: "v-oro2", color: "Oro",
+          quantityOnHand: 4, // piezas «sin talla»
+          sizes: [
+            { id: "t8", size: "8", sku: "AL-O-8", quantityOnHand: 3, cost: 120, createdAt: NOW, updatedAt: NOW },
+            { id: "t9", size: "9", sku: "AL-O-9", quantityOnHand: 2, cost: 120, createdAt: NOW, updatedAt: NOW },
+          ],
+          createdAt: NOW, updatedAt: NOW,
+        }],
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    // Surtido que MEZCLA línea sin talla + tallas del mismo color en UNA llamada.
+    const sur = await callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT, intentId: "sur-size-8", physicalDate: "2026-11-22",
+      lines: [
+        { productId: "p7", variantId: "v-oro2", qty: 2, markedPriceCents: 30000 }, // sin talla
+        { productId: "p7", variantId: "v-oro2", variantSizeId: "t8", qty: 3, markedPriceCents: 30000 },
+        { productId: "p7", variantId: "v-oro2", variantSizeId: "t9", qty: 1, markedPriceCents: 30000 },
+      ],
+    });
+    expect(sur.data).toMatchObject({ stocked: true, units: 6 });
+    let areton = (await getDoc(doc(holder.db, "products/p7"))).data()!;
+    expect(areton.variants[0].quantityOnHand).toBe(2); // 4 − 2 (sólo el estante sin talla)
+    expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t8").quantityOnHand).toBe(0); // 3 − 3
+    expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t9").quantityOnHand).toBe(1); // 2 − 1
+    // Retiro de dos tallas del mismo color en UNA llamada.
+    const wd = await callStock(operator.app, "withdrawFromPoint", {
+      storeId: "pt-store", pointId: PT, intentId: "wd-size-4",
+      lines: [
+        { productId: "p7", variantId: "v-oro2", variantSizeId: "t8", qty: 1 },
+        { productId: "p7", variantId: "v-oro2", variantSizeId: "t9", qty: 1 },
+      ],
+    });
+    expect(wd.data).toMatchObject({ withdrawn: true, units: 2 });
+    areton = (await getDoc(doc(holder.db, "products/p7"))).data()!;
+    expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t8").quantityOnHand).toBe(1); // 0 + 1
+    expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t9").quantityOnHand).toBe(2); // 1 + 1
+    expect(areton.variants[0].quantityOnHand).toBe(2); // sin talla intacto
+  });
+
+  it("#461 retiro con líneas duplicadas de la MISMA talla acumula sin deriva", async () => {
+    // t8 quedó con entrada 3−1=2 disponibles; 1 + 1 debe caber junto.
+    const res = await callStock(operator.app, "withdrawFromPoint", {
+      storeId: "pt-store", pointId: PT, intentId: "wd-size-5",
+      lines: [
+        { productId: "p7", variantId: "v-oro2", variantSizeId: "t8", qty: 1 },
+        { productId: "p7", variantId: "v-oro2", variantSizeId: "t8", qty: 1 },
+      ],
+    });
+    expect(res.data).toMatchObject({ withdrawn: true, units: 2 });
+    const areton = (await getDoc(doc(holder.db, "products/p7"))).data()!;
+    expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t8").quantityOnHand).toBe(3); // 1 + 2
+    expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t9").quantityOnHand).toBe(2); // intacta
+  });
 });

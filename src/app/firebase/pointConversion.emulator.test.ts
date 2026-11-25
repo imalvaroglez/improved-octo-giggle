@@ -261,4 +261,27 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
     expect((await getDoc(doc(holder.db, "pointOperations/conv_int-fantasma"))).exists()).toBe(false);
     expect((await getDoc(doc(holder.db, "pointEntries/pe_int-fantasma_0"))).exists()).toBe(false);
   });
+
+  // Dictamen de código (25-nov): a malformed line (talla sin color) must fail
+  // closed server-side too — the client preview skips it, so accepting it
+  // would diverge entryCount/units from what the operator approved.
+  it("#461 una línea con talla sin color detiene la conversión (paridad con la vista previa)", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "points/pt-store__vitridor3"), {
+        id: "pt-store__vitridor3", storeId: "pt-store", name: "Vitrina plaza 3", active: true,
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "orders/order-huerfana"), orderDoc("order-huerfana", {
+        items: [
+          { productName: "Perfume Chanel Chance 100 ml", productId: "p1", variantSizeId: "s6", variantSize: "6", quantity: 1, unitPrice: 950, subtotal: 950, cost: 400, lineId: "order-huerfana_L0" },
+        ],
+      }));
+    });
+    await expect(convert(operator.app, {
+      storeId: "pt-store", pointId: "pt-store__vitridor3", orderId: "order-huerfana",
+      physicalDate: "2026-11-21", intentId: "int-huerfana",
+    })).rejects.toThrow(/talla sin un color/i);
+    expect((await getDoc(doc(holder.db, "pointOperations/conv_int-huerfana"))).exists()).toBe(false);
+  });
 });
