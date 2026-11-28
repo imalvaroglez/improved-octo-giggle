@@ -5,11 +5,6 @@
 // The way out (raise the quantity, edit other lines) keeps working.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import {
-  connectAuthEmulator,
-  createUserWithEmailAndPassword,
-  getAuth,
-} from "firebase/auth";
 import { connectFirestoreEmulator, doc, getDoc, initializeFirestore, setDoc } from "firebase/firestore";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { readFileSync } from "node:fs";
@@ -34,20 +29,20 @@ const asOrder = (items: unknown[], extra: Record<string, unknown> = {}): Order =
      orderStatus: "confirmed", paymentStatus: "unpaid",
      createdAt: "2026-11-20T10:00:00.000Z", updatedAt: "2026-11-26T12:00:00.000Z", ...extra } as unknown as Order);
 
-/** A client app connected to the auth/firestore emulators with a freshly
- * created signed-in user (same recipe as the #560 suite). */
-async function emulatedClientApp(name: string): Promise<{ app: FirebaseApp; uid: string }> {
+/**
+ * A Firestore client for the shared emulator. No auth emulator: this suite
+ * lives in FIRESTORE_FILES (firestore-only emulator per file in
+ * test-rules.sh) and every transaction stamps `{ uid }` directly.
+ */
+async function firestoreClientApp(name: string): Promise<{ app: FirebaseApp; uid: string }> {
   const app = initializeApp(
     { projectId: "store-os-dev", apiKey: "demo-api-key", authDomain: "store-os-dev.firebaseapp.com" },
     name
   );
-  const auth = getAuth(app);
-  connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? "127.0.0.1:9099"}`, { disableWarnings: true });
-  const created = await createUserWithEmailAndPassword(auth, `${name}-${Date.now()}@example.test`, "password123");
   const db = initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
   const [fsHost, fsPort] = (process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080").split(":");
   connectFirestoreEmulator(db, fsHost, Number(fsPort));
-  return { app, uid: created.user.uid };
+  return { app, uid: "dev584-user" };
 }
 
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("evidencia de entrega en la transacción (#584)", () => {
@@ -58,7 +53,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("evidencia de entrega en l
       projectId: "store-os-dev",
       firestore: { rules: readFileSync("firestore.rules", "utf8") },
     });
-    operator = await emulatedClientApp(`dev584-op-${Date.now()}`);
+    operator = await firestoreClientApp(`dev584-op`);
     await env.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), "users/dev584-user"), { role: "member" });
       await setDoc(doc(ctx.firestore(), `adminStores/${STORE}`), { ownerUid: "dev584-user", memberUids: ["dev584-user", operator.uid] });
