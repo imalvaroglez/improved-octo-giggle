@@ -246,14 +246,29 @@ service cloud.firestore {
     // authority rule is enforced HERE, not only in the UI). Saved versions are
     // immutable for everyone — corrections are linked adjustments, not edits.
     match /closes/{id} {
+      function checkedPointRevision() {
+        let data = request.resource.data;
+        let period = data.get("period", data.get("month", ""));
+        let ref = /databases/$(database)/documents/adminStores/$(data.storeId)/pointCloseRevisions/$(period);
+        return period is string && period.matches("[0-9]{4}-[0-9]{2}")
+          && (exists(ref)
+            ? data.get("pointRevision", -1) == get(ref).data.revision
+            : data.get("pointRevision", 0) == 0);
+      }
       allow get: if canOperateStore(resource.data.storeId);
       // #202 r2: closes carry the money split (netCents/ferCents/…) — an
       // unfiltered LIST leaked them to any signed-up user (class #176).
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if isOwner(request.resource.data.storeId)
         && request.resource.data.id == id
-        && request.resource.data.createdBy == request.auth.uid;
+        && request.resource.data.createdBy == request.auth.uid
+        && checkedPointRevision();
       allow update, delete: if false;
+    }
+
+    match /adminStores/{storeId}/pointCloseRevisions/{period} {
+      allow get: if canOperateStore(storeId);
+      allow list, create, update, delete: if false;
     }
 
     // #459: authorized profit distributions — money authorizations. Owner

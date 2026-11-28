@@ -482,9 +482,7 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
     expect(check.reasons[0]).toMatch(/revisi[oó]n de ajustes/i);
   });
 
-  it("movimiento posterior: el impedimento que la interfaz base no veía (caso rojo de #583)", () => {
-    // Corte A pendiente de cobro + corte B cobrado DESPUÉS: la ficha base
-    // ofrecía «Anular corte» sobre A; el servidor lo rechaza.
+  it("un movimiento posterior limita la edición a reducir piezas", () => {
     const laterCorte = {
       id: "corte_2",
       kind: "corte" as const,
@@ -493,8 +491,8 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
       effectiveDate: "2026-11-21",
     };
     const check = corteUndoImpediments(CORTE, [CORTE, laterCorte], new Set());
-    expect(check.canUndo).toBe(false);
-    expect(check.reasons[0]).toMatch(/movimientos posteriores/i);
+    expect(check.canUndo).toBe(true);
+    expect(check.reductionOnly).toBe(true);
   });
 
   it("un cobro posterior de un corte ANTERIOR no bloquea (paridad con annulPointCut)", () => {

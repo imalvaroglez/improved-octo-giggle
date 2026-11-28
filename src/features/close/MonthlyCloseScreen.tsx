@@ -624,13 +624,20 @@ export function MonthlyCloseScreen() {
                     now: new Date().toISOString(),
                     version: nextCloseVersion(existingClose?.version),
                   });
-                  authorizeMonthlyClose(snapshot)
+                  authorizeMonthlyClose(snapshot, state.pointOperations)
                     .then(() => {
                       setConfirmClose(false);
                       return loadLatestClose(activeStore.id, periodKey);
                     })
                     .then((latest) => setExistingClose(latest))
-                    .catch(() => setCloseError("No se pudo autorizar el cierre. Revisa tu conexión; si persiste, verifica que eres la dueña de la tienda."))
+                    .catch((error: unknown) => {
+                      if (error instanceof Error && error.name === "PointCloseConflict") {
+                        setConfirmClose(false);
+                        setCloseError(error.message);
+                      } else {
+                        setCloseError("No se pudo autorizar el cierre. Revisa tu conexión; si persiste, verifica que eres la dueña de la tienda.");
+                      }
+                    })
                     .finally(() => setAuthorizing(false));
                 }}
               >

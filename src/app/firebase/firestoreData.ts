@@ -603,12 +603,33 @@ export async function loadLatestClose(
   return docs.sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
 }
 
+function pointCloseSignature(ops: PointOperation[], period: string): string {
+  const contributions = ops.flatMap((op) => {
+    if (op.kind === "cobro" && op.date?.slice(0, 7) === period) {
+      return [[op.id, op.kind, op.date, op.method, op.amountCents]];
+    }
+    if (op.kind !== "corte" || op.status === "anulado" || op.effectiveDate?.slice(0, 7) !== period) return [];
+    const totals = op.totals;
+    return [[op.id, op.kind, op.effectiveDate, totals?.grossSaleCents, totals?.commissionCents,
+      totals?.soldCostCents, totals?.pendingCostUnits, totals?.writeOffCostCents, totals?.writeOffPendingUnits]];
+  });
+  contributions.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  return JSON.stringify(contributions);
+}
+
+function pointCloseConflict(): Error {
+  const error = new Error("Cambió un corte o cobro de este periodo. Revisa los importes antes de confirmar el cierre.");
+  error.name = "PointCloseConflict";
+  return error;
+}
+
 /** #458: authorize the official close — IDEMPOTENT by deterministic doc id:
  * a retry (double click, reconnect) lands on the same doc and returns the
  * authorized snapshot without a second write. Firestore rules enforce
  * OWNER-ONLY creation (#202 closes contract); a rejected write propagates. */
 export async function authorizeMonthlyClose(
-  snapshot: ReturnType<typeof buildCloseSnapshot>
+  snapshot: ReturnType<typeof buildCloseSnapshot>,
+  reviewedPointOperations?: PointOperation[]
 ): Promise<{ id: string; version: number }> {
   const { db } = getFirebase();
   // #458 r3 (UX review): a DIRECT get of a doc that may not exist makes the
@@ -622,7 +643,30 @@ export async function authorizeMonthlyClose(
     const data = sameIntent.docs[0].data() as { id?: string; version?: number };
     return { id: sameIntent.docs[0].id, version: data.version ?? snapshot.version };
   }
-  await setDoc(doc(db, "closes", snapshot.id), snapshot as unknown as Record<string, unknown>);
+  const revisionRef = doc(db, "adminStores", snapshot.storeId, "pointCloseRevisions", snapshot.period);
+  const pointRevision = reviewedPointOperations === undefined
+    ? undefined
+    : (await getDocFromServer(revisionRef)).data()?.revision ?? 0;
+  if (reviewedPointOperations !== undefined) {
+    const ops = await getDocsFromServer(query(collection(db, "pointOperations"), where("storeId", "==", snapshot.storeId)));
+    const currentOps = ops.docs.map((record) => ({ ...record.data(), id: record.id }) as PointOperation);
+    const reviewed = reviewedPointOperations.filter((op) => op.storeId === snapshot.storeId);
+    if (pointCloseSignature(currentOps, snapshot.period) !== pointCloseSignature(reviewed, snapshot.period)) {
+      throw pointCloseConflict();
+    }
+  }
+  try {
+    await setDoc(doc(db, "closes", snapshot.id), {
+      ...snapshot,
+      ...(pointRevision === undefined ? {} : { pointRevision }),
+    });
+  } catch (error) {
+    if (pointRevision !== undefined && (error as { code?: string })?.code === "permission-denied") {
+      const latestRevision = (await getDocFromServer(revisionRef)).data()?.revision ?? 0;
+      if (latestRevision !== pointRevision) throw pointCloseConflict();
+    }
+    throw error;
+  }
   return { id: snapshot.id, version: snapshot.version };
 }
 

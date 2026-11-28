@@ -227,8 +227,8 @@ export function PointsOfSaleScreen() {
         };
       })
       .filter((writeOff): writeOff is NonNullable<typeof writeOff> => writeOff !== null);
-    return planCorte(pointEntries, lines, writeOffs, effectiveCommission);
-  }, [cutOpen, cutRows, soldByRow, bajas, pointEntries, effectiveCommission]);
+    return planCorte(pointEntries, lines, writeOffs, effectiveCommission, cutDate);
+  }, [cutOpen, cutRows, soldByRow, bajas, pointEntries, effectiveCommission, cutDate]);
 
   const cutHasInput = useMemo(
     () => Object.values(soldByRow).some((value) => Number(value) > 0) || bajas.some((baja) => Number(baja.qty) > 0),
@@ -339,6 +339,16 @@ export function PointsOfSaleScreen() {
     return map;
   }, [pointOperations]);
   const correctTarget = pointOperations.find((op) => op.id === correcting) ?? null;
+  const correctEligibility = correctTarget && corteUndoImpediments(correctTarget, pointOperations, sealedPeriods);
+  const reductionOnly = correctEligibility?.reductionOnly ?? false;
+  const originalSaleQty = useMemo(() => {
+    const amounts = new Map<string, number>();
+    for (const line of correctTarget?.lines ?? []) {
+      const key = `${line.productId}|${line.variantId ?? ""}|${line.markedPriceCents}`;
+      amounts.set(key, (amounts.get(key) ?? 0) + line.soldQty);
+    }
+    return amounts;
+  }, [correctTarget]);
   // The correction re-captures over the RESTORED availability: what the
   // original corte consumed comes back for its replacement.
   const correctedEntries = useMemo(() => {
@@ -355,8 +365,15 @@ export function PointsOfSaleScreen() {
     }));
   }, [correctTarget, pointEntries]);
   const correctRows = useMemo(
-    () => (correctTarget ? sellableRows(correctedEntries) : []),
-    [correctTarget, correctedEntries]
+    () => correctTarget ? sellableRows(correctedEntries.filter((entry) =>
+      entry.entryDate <= (correctTarget.effectiveDate ?? "") ||
+      reductionOnly && [...(correctTarget.saleAllocations ?? []), ...(correctTarget.writeOffAllocations ?? [])]
+        .some((group) => group.allocations.some((allocation) => allocation.entryId === entry.id))
+    )).filter((row) => !reductionOnly ||
+      originalSaleQty.has(row.key) ||
+      correctTarget.writeOffs?.some((line) => row.key === `${line.productId}|${line.variantId ?? ""}|${line.markedPriceCents}`)
+    ) : [],
+    [correctTarget, correctedEntries, reductionOnly, originalSaleQty]
   );
   const correctCommission = correctTarget?.commissionRate ?? openPoint?.commissionRate ?? 0.2;
   const correctPlan = useMemo(() => {
@@ -390,6 +407,15 @@ export function PointsOfSaleScreen() {
     () => Object.values(correctQtyByRow).some((value) => Number(value) > 0) || correctBajas.some((baja) => Number(baja.qty) > 0),
     [correctQtyByRow, correctBajas]
   );
+  const invalidCorrection = correctRows.some((row) => {
+    const amount = Number(correctQtyByRow[row.key] || 0);
+    return !Number.isSafeInteger(amount) || amount < 0 ||
+      reductionOnly && amount > (originalSaleQty.get(row.key) ?? 0);
+  }) || correctBajas.some((baja, index) => {
+    const amount = Number(baja.qty || 0);
+    return !Number.isSafeInteger(amount) || amount < 0 ||
+      reductionOnly && amount > (correctTarget?.writeOffs?.[index]?.qty ?? 0);
+  });
   const originalPieces = (correctTarget?.lines ?? []).reduce((sum, line) => sum + (line.soldQty ?? 0), 0);
   const originalBajas = (correctTarget?.writeOffs ?? []).reduce((sum, writeOff) => sum + (writeOff.qty ?? 0), 0);
   const correctedPieces = correctPlan
@@ -655,7 +681,7 @@ export function PointsOfSaleScreen() {
   }
 
   async function confirmAnnul() {
-    if (!openPoint || !annulTarget || !annulMotive.trim()) return;
+    if (!openPoint || !annulTarget || !annulMotive.trim() || !corteUndoImpediments(annulTarget, pointOperations, sealedPeriods).canUndo) return;
     setBusy(true);
     try {
       const result = await annulPointCut({
@@ -685,7 +711,8 @@ export function PointsOfSaleScreen() {
       `${productId}|${variantId ?? ""}|${price}`;
     const qty: Record<string, string> = {};
     for (const line of corte.lines ?? []) {
-      qty[keyOf(line.productId, line.variantId, line.markedPriceCents)] = String(line.soldQty);
+      const key = keyOf(line.productId, line.variantId, line.markedPriceCents);
+      qty[key] = String(Number(qty[key] ?? 0) + line.soldQty);
     }
     setCorrectQtyByRow(qty);
     setCorrectBajas(
@@ -702,7 +729,7 @@ export function PointsOfSaleScreen() {
   }
 
   async function confirmCorrectCut() {
-    if (!openPoint || !correctTarget || !correctPlan || correctPlan.errors.length > 0 || !correctMotive.trim()) return;
+    if (!openPoint || !correctTarget || !correctEligibility?.canUndo || invalidCorrection || !correctPlan || correctPlan.errors.length > 0 || !correctMotive.trim()) return;
     setBusy(true);
     try {
       const lines = correctRows
@@ -955,11 +982,6 @@ export function PointsOfSaleScreen() {
               <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
                 <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
                 {pointCortes.map((corte) => {
-                  // #583: eligibility mirrors the server's transactional
-                  // guard — the ficha never offers what it would reject.
-                  // Cobro is SEPARATE: every pendiente_de_cobro corte keeps
-                  // its payment path (the server only needs the payment's
-                  // own month open — later movements never block charging).
                   const undo = corteUndoImpediments(corte, pointOperations, sealedPeriods);
                   return (
                     <div key={corte.id} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
@@ -1453,7 +1475,7 @@ export function PointsOfSaleScreen() {
             <Button variant="ghost" onClick={() => setCorrecting(null)}>Cancelar</Button>
             <Button
               variant="secondary"
-              disabled={busy || !correctHasInput || !correctMotive.trim() || !correctPlan || correctPlan.errors.length > 0}
+              disabled={busy || !correctEligibility?.canUndo || invalidCorrection || !correctHasInput || !correctMotive.trim() || !correctPlan || correctPlan.errors.length > 0}
               onClick={() => void confirmCorrectCut()}
             >
               Corregir corte
@@ -1470,6 +1492,8 @@ export function PointsOfSaleScreen() {
               <Money exact amount={pesos(correctTarget.totals?.netCents ?? 0)} />. La corrección reemplaza la captura
               en un solo paso: la fecha efectiva y la comisión se conservan, el original queda anulado y vinculado.
             </p>
+            {reductionOnly && <p className="text-sm">Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.</p>}
+            {invalidCorrection && <p role="alert" className="text-sm text-danger">Revisa las cantidades. Usa piezas enteras y respeta las cantidades del corte original cuando haya movimientos posteriores.</p>}
             <TextField
               label="Buscar"
               placeholder="Nombre o clave…"
@@ -1479,6 +1503,7 @@ export function PointsOfSaleScreen() {
             <div className="max-h-80 space-y-1 overflow-y-auto">
               {correctRows
                 .filter((row) => {
+                  if (reductionOnly && !originalSaleQty.has(row.key)) return false;
                   const needle = correctQuery.trim().toLowerCase();
                   if (!needle) return true;
                   return row.label.toLowerCase().includes(needle) || row.entry.productName.toLowerCase().includes(needle);
@@ -1488,7 +1513,7 @@ export function PointsOfSaleScreen() {
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
                       <p className="text-xs text-on-surface-soft">
-                        {row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} />
+                        {reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} />
                       </p>
                     </div>
                     <div className="w-28">
@@ -1508,6 +1533,7 @@ export function PointsOfSaleScreen() {
                   <div key={index} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_5rem_1fr_auto] sm:items-end">
                     <SelectField
                       label="Pieza"
+                      disabled={reductionOnly}
                       value={baja.rowKey}
                       onChange={(value) =>
                         setCorrectBajas((prev) => prev.map((item, i) => (i === index ? { ...item, rowKey: value } : item)))
@@ -1523,18 +1549,19 @@ export function PointsOfSaleScreen() {
                     />
                     <TextField
                       label="Motivo"
+                      disabled={reductionOnly}
                       placeholder="p. ej. dañada en mostrador"
                       value={baja.reason}
                       onChange={(e) => setCorrectBajas((prev) => prev.map((item, i) => (i === index ? { ...item, reason: e.target.value } : item)))}
                     />
-                    <Button variant="ghost" onClick={() => setCorrectBajas((prev) => prev.filter((_, i) => i !== index))}>
+                    <Button variant="ghost" disabled={reductionOnly} onClick={() => setCorrectBajas((prev) => prev.filter((_, i) => i !== index))}>
                       Quitar
                     </Button>
                   </div>
                 ))}
-                <Button variant="ghost" size="sm" onClick={() => setCorrectBajas((prev) => [...prev, { rowKey: correctRows[0]?.key ?? "", qty: "", reason: "" }])}>
+                {!reductionOnly && <Button variant="ghost" size="sm" onClick={() => setCorrectBajas((prev) => [...prev, { rowKey: correctRows[0]?.key ?? "", qty: "", reason: "" }])}>
                   + Agregar baja
-                </Button>
+                </Button>}
               </div>
             </div>
             {correctPlan ? (

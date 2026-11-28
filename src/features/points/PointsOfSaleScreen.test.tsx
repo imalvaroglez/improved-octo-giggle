@@ -1119,20 +1119,33 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     ]);
   });
 
-  it("movimiento posterior: ni corregir ni anular se ofrecen y el motivo es comprobable (el caso rojo de la interfaz)", () => {
+  it("permite reducir o anular un corte anterior sin tocar el posterior cobrado", async () => {
     withCorteOf3();
     state.pointOperations = [
       CORTE_3P,
-      { ...CORTE_3P, id: "corte_4p", status: "cobrado" as const, confirmedAt: "2026-11-27T09:00:00.000Z", effectiveDate: "2026-11-27", lines: [], saleAllocations: [] },
+      { ...CORTE_3P, id: "corte_4p", status: "cobrado" as const, confirmedAt: "2026-11-27T09:00:00.000Z", effectiveDate: "2026-11-27" },
     ];
+    state.pointEntries[0] = { ...state.pointEntries[0], consumedQty: 6 };
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
-    expect(screen.queryByRole("button", { name: "Corregir corte" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Anular corte" })).toBeNull();
-    expect(screen.getByText(/movimientos posteriores/i)).toBeTruthy();
-    // #583 code review (Mayor): el cobro es una vía independiente — un corte
-    // por cobrar CON movimientos posteriores conserva su ruta de cobro.
+    expect(screen.getByRole("button", { name: "Anular corte" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    expect(screen.getAllByLabelText("Vendidas")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "+ Agregar baja" })).toBeNull();
+    const input = screen.getByLabelText("Vendidas");
+    fireEvent.change(input, { target: { value: "4" } });
+    fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Error de cantidad" } });
+    const confirm = screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0];
+    expect(confirm).toBeDisabled();
+    fireEvent.change(input, { target: { value: "2" } });
+    expect(screen.getByText(/Quedan 9 piezas/)).toBeTruthy();
+    fireEvent.click(confirm);
+    await screen.findByText(/Corte corregido/i);
+    expect(mocks.correctPointCut).toHaveBeenCalledWith(expect.objectContaining({
+      corteId: CORTE_3P.id,
+      lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 2 }],
+    }));
   });
 
   it("un corte por cobrar de un mes cerrado conserva su ruta de cobro aunque no se pueda corregir", async () => {
