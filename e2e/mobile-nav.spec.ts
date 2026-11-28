@@ -71,7 +71,7 @@ test("misión: desde Puntos de venta → inventario, sección activa, volver con
   // explainer instead of the screen).
   await ensureStoreActive(page, "Olivia");
   await gotoClean(page, "/ventas/puntos");
-  await expect(page.getByRole("heading", { name: "Puntos de venta" })).toBeVisible({ timeout: 20000 });
+  await expect(page.getByRole("heading", { name: "Puntos de venta", exact: true })).toBeVisible({ timeout: 20000 });
   // The bar recognizes the active section inside its page.
   await expect(page.locator(BAR).getByRole("button", { name: "Ventas" })).toHaveAttribute("aria-current", "page");
 
@@ -83,7 +83,7 @@ test("misión: desde Puntos de venta → inventario, sección activa, volver con
 
   // Browser-back returns to Puntos and the bar follows (active recognized).
   await page.goBack();
-  await expect(page.getByRole("heading", { name: "Puntos de venta" })).toBeVisible({ timeout: 20000 });
+  await expect(page.getByRole("heading", { name: "Puntos de venta", exact: true })).toBeVisible({ timeout: 20000 });
   await expect(page.locator(BAR).getByRole("button", { name: "Ventas" })).toHaveAttribute("aria-current", "page");
 });
 
