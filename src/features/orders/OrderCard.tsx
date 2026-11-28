@@ -46,6 +46,12 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
   const [copyFailed, setCopyFailed] = useState(false);
   const toast = useToast();
   const customer = state.customers.find((c) => c.id === order.customerId && c.storeId === order.storeId);
+  // #563: does this order already have packaging records to consult? (A
+  // converted order keeps the button ONLY in that case.)
+  const orderHasPackagingRecords = (state.expenses ?? []).some(
+    (expense) => expense.storeId === order.storeId && expense.supply
+      && (expense.supply.consumptions ?? []).some((consumption) => consumption.orderId === order.id)
+  );
   const items = orderItems(order);
   const totals = orderTotals(order);
   const paymentStatus = paymentStatusForOrder(order);
@@ -241,7 +247,7 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
             <StatRow label="Recibido"><Money exact amount={planView.receivedCents / 100} /></StatRow>
             <StatRow
               label={planView.balanceCents > 0 ? "Saldo" : totals.availableCredit > 0 ? "A favor" : "Saldo"}
-              tone={planView.balanceCents > 0 ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
+              tone={planView.balanceCents > 0 && !order.convertedToPointId ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
             >
               {/* #189: a creditor's real "A favor" is the UNCONSUMED surplus.
                * #357: fully consumed reads "Saldo $0.00", matching Cobros. */}
@@ -253,7 +259,9 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
             <StatRow label={hasPaymentRecords ? "Recibido" : "Pagado"}><Money exact amount={totals.paid} /></StatRow>
             <StatRow
               label={totals.availableCredit > 0 ? "A favor" : "Saldo"}
-              tone={totals.balance > 0 ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
+              /* #563: a converted order owes nothing to collect here — its
+                 cobro lives in the point's cut; red would read as pending. */
+              tone={totals.balance > 0 && !order.convertedToPointId ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
             >
               <Money exact amount={totals.availableCredit > 0 ? totals.availableCredit : totals.balance} />
             </StatRow>
@@ -284,13 +292,19 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       <div className="mt-3 flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
         <Button variant="ghost" onClick={() => { setCopyFailed(false); setTicketOpen(true); }}>Ver detalle para compartir</Button>
         <Button variant="ghost" onClick={() => setPaymentsOpen(true)}>Cobros</Button>
-        {order.orderStatus !== "cancelled" && (activeStore?.packaging?.materials.length ?? 0) > 0 && (
+        {/* #563: on a converted order «Empaques» and «Incidencia» exist only
+            to CONSULT records already there — the write flows live in the
+            point's cut, and a button with nothing behind it would promise an
+            action the transaction rejects. */}
+        {order.orderStatus !== "cancelled" && (activeStore?.packaging?.materials.length ?? 0) > 0
+          && (!order.convertedToPointId || orderHasPackagingRecords) && (
           <Button variant="ghost" onClick={() => setPackagingOpen(true)}>Empaques</Button>
         )}
         {(order.deliveries ?? []).length > 0 && status !== "cancelled" && (
           <Button variant="ghost" onClick={() => setDeliveryOpen(true)}>Entregas</Button>
         )}
-        {(status !== "cancelled" || (order.incidents?.length ?? 0) > 0) && (
+        {(status !== "cancelled" || (order.incidents?.length ?? 0) > 0)
+          && (!order.convertedToPointId || (order.incidents?.length ?? 0) > 0) && (
           <Button variant="ghost" onClick={() => setIncidentOpen(true)}>Incidencia{(order.incidents?.length ?? 0) > 0 ? ` (${order.incidents!.length})` : ""}</Button>
         )}
       </div>

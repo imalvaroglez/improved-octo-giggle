@@ -98,6 +98,13 @@ describe("OrderEditorScreen with a converted order (#524)", () => {
     expect(navigate).toHaveBeenCalledWith("/ventas/puntos");
   });
 
+  it("#563: the header says «Pedido», not «Editar pedido» — it is read-only history", () => {
+    store.state = { orders: [{ ...order, convertedToPointId: "p1" }], customers: [], products: [], categories: [], expenses: [], stores: [activeStore] } as never;
+    render(<ToastProvider><OrderEditorScreen /></ToastProvider>);
+    expect(screen.getByRole("heading", { name: "Pedido" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Editar pedido" })).toBeNull();
+  });
+
   it("keeps the header's way back exactly as it is for any other order", () => {
     store.state = { orders: [{ ...order, convertedToPointId: "p1" }], customers: [], products: [], categories: [], expenses: [], stores: [activeStore] } as never;
     render(<ToastProvider><OrderEditorScreen /></ToastProvider>);

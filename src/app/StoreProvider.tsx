@@ -801,6 +801,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // changed the numbers): the listener round-trip replans. Money is
           // safe — surfacing this would only scare the operator.
           if (error instanceof Error && /cambió mientras se aplicaba/.test(error.message)) return;
+          // #563: the destination turned into a punto de venta between the
+          // plan and this write — the callable rightly refused. The listener
+          // round-trip that carried the conversion also replans; surfacing
+          // this would only scare the operator (same discipline as above).
+          if (error instanceof Error && /no participa en la compensación/.test(error.message)) return;
           throw error;
         }
       });

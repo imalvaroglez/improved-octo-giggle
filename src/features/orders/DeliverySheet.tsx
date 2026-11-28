@@ -117,6 +117,10 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
             ))}
           </ul>
         )}
+        {/* #563: a converted order's delivery evidence is history — the
+            sheet consults; registering new deliveries belongs to the
+            merchandise's real whereabouts (the point), not this pedido. */}
+        {!order.convertedToPointId && (
         <div className="space-y-3 rounded-xl bg-surface p-3 ring-1 ring-edge">
           {pending.map((line) => (
             <div key={line.key} className="flex items-end justify-between gap-3">
@@ -147,9 +151,17 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
             </>
           )}
         </div>
-        <Button full disabled={saving || pending.length === 0} onClick={() => void submit()}>
-          {saving ? "Registrando…" : "Registrar entrega"}
-        </Button>
+        )}
+        {!order.convertedToPointId && (
+          <Button full disabled={saving || pending.length === 0} onClick={() => void submit()}>
+            {saving ? "Registrando…" : "Registrar entrega"}
+          </Button>
+        )}
+        {order.convertedToPointId && (
+          <p className="text-sm text-on-surface-soft">
+            Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.
+          </p>
+        )}
         <Dialog
           open={balanceConfirmCents !== null}
           title="Entregar con saldo pendiente"

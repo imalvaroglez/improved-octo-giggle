@@ -636,6 +636,9 @@ service cloud.firestore {
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
         && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries'])
+        // #563: only the conversion callable (Admin SDK) writes the point
+        // link — a fabricated create must not arrive already "converted".
+        && !request.resource.data.keys().hasAny(['convertedToPointId'])
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.
@@ -651,6 +654,11 @@ service cloud.firestore {
         // saves keep working.
         && !request.resource.data.diff(resource.data).affectedKeys()
           .hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger'])
+        // #563: the point link is set once by the conversion callable and
+        // never moves from a client — removing it would resurrect the order
+        // as collectable and re-join credit compensation.
+        && !request.resource.data.diff(resource.data).affectedKeys()
+          .hasAny(['convertedToPointId'])
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision'])
             || validMoneyUpdate(id, resource.data, request.resource.data))
         // #218: legacy deposit cannot rise after receipts, and is frozen once
@@ -740,6 +748,9 @@ service cloud.firestore {
         && !('paymentsReceivedCents' in resource.data)
         && !('installmentsReservedAt' in resource.data)
         && !('deliveries' in resource.data)
+        // #563: deleting a converted order would strand the point's
+        // entries, operations and cuts that reference it.
+        && !('convertedToPointId' in resource.data)
         && resource.data.get('inheritedDepositMaterialized', false) != true
         && resource.data.get('creditAppliedCents', 0) == 0
         && resource.data.get('creditConsumedCents', 0) == 0;
