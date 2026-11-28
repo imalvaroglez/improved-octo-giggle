@@ -179,8 +179,11 @@ describe("filtro por acabado", () => {
     // that applied and was reset (value="plateado" opts=3).
     await waitFor(() => {
       if (grid.queryByRole("article", { name: "Anillo Blossom" })) {
-        const select = view.container.querySelector("select") as HTMLSelectElement | null;
-        throw new Error(`#544 flake diag: filtered card still present. select=${select ? `value="${select.value}" opts=${[...select.options].map((o) => o.value).join(",")}` : "none"}`);
+        // Read the ACABADO select by its label — a bare querySelector("select")
+        // grabbed «Ordenar por» (the first select in the DOM) and the evidence
+        // described the wrong control (dictamen #550, 28-nov).
+        const select = grid.queryByLabelText("Acabado") as HTMLSelectElement | null;
+        throw new Error(`#544 flake diag: filtered card still present. acabado=${select ? `value="${select.value}" opts=${[...select.options].map((o) => o.value).join(",")}` : "none"}`);
       }
     }, { timeout: 5000 });
   });
