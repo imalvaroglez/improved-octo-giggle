@@ -123,6 +123,10 @@ export function PointsOfSaleScreen() {
   // #524 corte capture: per-row sold quantities, write-off rows, live plan.
   const [cutOpen, setCutOpen] = useState(false);
   const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
+  // #581: «Editar punto» — the rename travels with the current rules (same
+  // point, same stock/movements; a name change produces no new amounts).
+  const [editingPoint, setEditingPoint] = useState(false);
+  const [editName, setEditName] = useState("");
   const [cutQuery, setCutQuery] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [cutDate, setCutDate] = useState(todayIso());
@@ -908,7 +912,21 @@ export function PointsOfSaleScreen() {
           <Card className="space-y-3">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="font-semibold text-ink">{openPoint.name}</h3>
-              <Badge>{(() => { const oldest = summaries.get(openPoint.id)?.oldestEntryDate; return oldest ? `Pieza más antigua desde el ${formatDate(oldest)}` : "Ficha"; })()}</Badge>
+              <span className="flex flex-wrap items-baseline gap-2">
+                <Badge>{(() => { const oldest = summaries.get(openPoint.id)?.oldestEntryDate; return oldest ? `Pieza más antigua desde el ${formatDate(oldest)}` : "Ficha"; })()}</Badge>
+                {/* #581: renombrar el punto con las reglas vigentes — mismo
+                    punto, mismas existencias y cortes, sin importes nuevos. */}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setEditName(openPoint.name);
+                    setEditingPoint(true);
+                  }}
+                >
+                  Editar punto
+                </Button>
+              </span>
             </div>
             <TabList
               id={`${openPoint.id}-ficha`}
@@ -1050,7 +1068,7 @@ export function PointsOfSaleScreen() {
                             {row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} />
                           </p>
                         </div>
-                        <div className="w-28">
+                        <div className="w-24">
                           <TextField
                             label="Vendidas"
                             inputMode="numeric"
@@ -1398,6 +1416,47 @@ export function PointsOfSaleScreen() {
             </div>
           </div>
         ) : null}
+      </Dialog>
+      {/* #581: renombrar el punto — sólo el nombre; el resto del contrato
+          (tarifa, comisión, estado) espera las decisiones de Producto. */}
+      <Dialog
+        open={editingPoint && !!openPoint}
+        onClose={() => setEditingPoint(false)}
+        title="Editar punto"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setEditingPoint(false)}>Cancelar</Button>
+            <Button
+              disabled={busy || !editName.trim() || editName.trim() === openPoint?.name}
+              onClick={() => {
+                if (!openPoint) return;
+                const clean = editName.trim();
+                if (!clean || clean === openPoint.name) return;
+                setBusy(true);
+                (async () => {
+                  try {
+                    await savePoint({ ...openPoint, name: clean, updatedAt: new Date().toISOString() });
+                    toast.success("Punto renombrado.");
+                    setEditingPoint(false);
+                  } catch {
+                    toast.error("No se pudo renombrar el punto. Intenta de nuevo.");
+                  } finally {
+                    setBusy(false);
+                  }
+                })();
+              }}
+            >
+              Guardar
+            </Button>
+          </>
+        }
+      >
+        <TextField
+          label="Nombre del punto"
+          value={editName}
+          onChange={(e) => setEditName(e.target.value)}
+          hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
+        />
       </Dialog>
       <Dialog
         open={!!annulTarget}

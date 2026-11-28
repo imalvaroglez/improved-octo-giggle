@@ -3,7 +3,7 @@
 // pieces/valuation, point creation with pilot defaults, and the
 // «Usar como surtido inicial» preview + trusted conversion call.
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
 import { PointsOfSaleScreen } from "./PointsOfSaleScreen";
 import { ToastProvider } from "../../design-system";
 import { fixtureState } from "../../lib/testFixtures";
@@ -164,7 +164,7 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     mount();
     expect(screen.getByText("Aún no tienes puntos de venta")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Crear el primer punto" }));
-    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "Mostrador centro" } });
+    fireEvent.change(screen.getByLabelText(/Nombre del punto/), { target: { value: "Mostrador centro" } });
     fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
     await screen.findByText(/creado/i);
     expect(mocks.savePoint).toHaveBeenCalledTimes(1);
@@ -210,6 +210,40 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
       orderId: "order-ok",
     });
     expect(mocks.convertOrderToFirstSurtido.mock.calls[0][0].physicalDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("#581: renombrar el punto desde la ficha — mismo punto, sin movimientos nuevos", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    // Guardar deshabilitado sin cambio.
+    expect(screen.getByRole("button", { name: "Guardar" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Nombre del punto/), { target: { value: "Mostrador principal" } });
+    expect(screen.getByRole("button", { name: "Guardar" })).toBeEnabled();
+    // La explicación de que no genera movimientos está a la vista ANTES de guardar.
+    expect(screen.getByText(/no genera movimientos ni importes/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    await screen.findByText(/Punto renombrado/i);
+    const saved = mocks.savePoint.mock.calls[0][0];
+    expect(saved.id).toBe("store_olivia__mostrador"); // el MISMO punto
+    expect(saved.name).toBe("Mostrador principal");
+    expect(saved.commissionRate).toBe(0.2); // sin tocar el resto del contrato
+  });
+
+  it("#581: cancelar el renombre no toca el punto", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    fireEvent.change(screen.getByLabelText(/Nombre del punto/), { target: { value: "Otro" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    await waitFor(() => expect(screen.queryByLabelText("Nombre del punto")).toBeNull());
+    expect(mocks.savePoint).not.toHaveBeenCalled();
   });
 
   it("un punto con entradas muestra piezas y valores; el costo pendiente se nombra", () => {
