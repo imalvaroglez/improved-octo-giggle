@@ -150,6 +150,11 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
   // `null`; the received value now CARRIES the last HTTP status so a failure
   // diff tells absent (404), denied (403), server error (5xx) or a thrown
   // fetch apart — the deciding evidence for the flake's root cause.
+  // #488 r3 (corrida 45649527683): la sonda emitió «ESCRITURA EN CURSO
+  // (iniciada hace 31s; presupuesto 30s)» — la escritura ARRANCÓ (start +
+  // heartbeats) y el sondeo venció antes. El presupuesto sube a 60 s para
+  // absorber la cola del emulador; sigue fail-closed.
+  const PROJECTION_POLL_BUDGET = 60_000;
   const pollProbe = { status: 0, checks: 0 };
   try {
     await expect.poll(async () => {
@@ -169,12 +174,23 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
       storeId: detail.fields.storeId.stringValue,
       stockSignal: detail.fields.stockSignal.stringValue,
     };
-  }, { timeout: 30_000, message: "La proyección pública de la compra por ticket no llegó (escritura tardía o ausente; el diff muestra el último estado del sondeo)" })
+  }, { timeout: PROJECTION_POLL_BUDGET, message: "La proyección pública de la compra por ticket no llegó (escritura tardía o ausente; el diff muestra el último estado del sondeo)" })
     .toEqual({ name: "Pieza QA por ticket", storeId: "store_joyeria", stockSignal: "disponible" });
   void writeProbeLog; // keeps the collector referenced on the happy path
   } catch (error) {
-    console.log(`#488-PROJ-VERDICT: ${classifyProjectionFailure(writeProbeLog, pollProbe.status, 30_000, "actualizar la disponibilidad pública")}`);
-    console.log(`#488-PROJ-WRITE-HISTORY: ${writeProbeLog.join(" | ") || "(sin marcas)"}`);
+    // #488 r3: en 45649527683 el veredicto salió por stdout SEIS MINUTOS
+    // antes del resumen de la corrida — fácil de perder. Ahora viaja PEGADO
+    // a la falla: primera línea del error (visible en el resumen) y adjunto
+    // con la historia completa.
+    const verdict = classifyProjectionFailure(writeProbeLog, pollProbe.status, PROJECTION_POLL_BUDGET, "actualizar la disponibilidad pública");
+    const history = writeProbeLog.join(" | ") || "(sin marcas)";
+    console.log(`#488-PROJ-VERDICT: ${verdict}`);
+    console.log(`#488-PROJ-WRITE-HISTORY: ${history}`);
+    await testInfo.attach("#488 diagnóstico de la proyección", {
+      body: `VEREDICTO: ${verdict}\nHISTORIA: ${history}\nÚLTIMO STATUS: ${pollProbe.status} tras ${pollProbe.checks} lecturas\n`,
+      contentType: "text/plain",
+    });
+    if (error instanceof Error) error.message = `#488-PROJ-VERDICT: ${verdict}\n${error.message}`;
     throw error;
   }
 
