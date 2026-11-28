@@ -5,12 +5,6 @@
 // after all the rejected attempts the order document is byte-for-byte itself.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import {
-  connectAuthEmulator,
-  createUserWithEmailAndPassword,
-  getAuth,
-  signInWithEmailAndPassword,
-} from "firebase/auth";
 import { connectFirestoreEmulator, deleteDoc, deleteField, doc, getDoc, initializeFirestore, setDoc, updateDoc } from "firebase/firestore";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { readFileSync } from "node:fs";
@@ -42,25 +36,21 @@ const ORDER = "c563-conv";
 const POINT = `${STORE}__mostrador`;
 const NOW = "2026-11-21T12:00:00.000Z";
 
-/** A client app connected to the auth/firestore emulators with the seeded
- * member signed in (same recipe as the #524/#560 suites). */
-async function emulatedClientApp(name: string): Promise<{ app: FirebaseApp; uid: string }> {
+/**
+ * A Firestore client for the shared emulator. NO auth emulator here: this
+ * suite lives in FIRESTORE_FILES (one firestore-only emulator per file in
+ * test-rules.sh); the operator identity registerDeliveryTx stamps comes from
+ * the config stub, and the rules assertions use authenticatedContext.
+ */
+async function firestoreClientApp(name: string): Promise<{ app: FirebaseApp; uid: string }> {
   const app = initializeApp(
     { projectId: "store-os-dev", apiKey: "demo-api-key", authDomain: "store-os-dev.firebaseapp.com" },
     name
   );
-  const auth = getAuth(app);
-  connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? "127.0.0.1:9099"}`, { disableWarnings: true });
-  try {
-    await createUserWithEmailAndPassword(auth, `${name}@example.test`, "password123");
-  } catch {
-    await signInWithEmailAndPassword(auth, `${name}@example.test`, "password123");
-  }
   const db = initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
   const [fsHost, fsPort] = (process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080").split(":");
   connectFirestoreEmulator(db, fsHost, Number(fsPort));
-  const uid = getAuth(app).currentUser!.uid;
-  return { app, uid };
+  return { app, uid: "c563-user" };
 }
 
 const convOrder = (): Order =>
@@ -80,7 +70,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("candados del pedido conve
       projectId: "store-os-dev",
       firestore: { rules: readFileSync("firestore.rules", "utf8") },
     });
-    operator = await emulatedClientApp(`c563-op`);
+    operator = await firestoreClientApp(`c563-op`);
     await env.withSecurityRulesDisabled(async (ctx) => {
       const fs = ctx.firestore();
       await setDoc(doc(fs, "users/c563-user"), { role: "member" });
@@ -113,7 +103,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("candados del pedido conve
       });
     });
     holder.db = env.authenticatedContext("c563-user").firestore();
-    holder.auth = getAuth(operator.app); // registerDeliveryTx stamps the operator
+    // registerDeliveryTx only reads uid to stamp the operator — a stub keeps
+    // this suite independent of the auth emulator.
+    holder.auth = { currentUser: { uid: "c563-user" } } as never;
   });
 
   afterAll(async () => {
