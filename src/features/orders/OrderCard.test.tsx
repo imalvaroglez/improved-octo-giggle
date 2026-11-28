@@ -419,6 +419,8 @@ describe("OrderCard — pedido convertido a punto de venta (#524)", () => {
     const withIncident: Order = { ...base, incidents: [{ id: "i1", productId: "p1", productName: "Anillo", quantity: 1, reason: "Piedra fallada", events: [{ id: "e1", kind: "opened", at: "2026-11-20T12:00:00.000Z", by: "u" }] } as never] };
     const dirty = render(<ToastProvider><OrderCard order={withIncident} onEdit={() => {}} /></ToastProvider>);
     expect(screen.getByRole("button", { name: /Incidencia \(1\)/ })).toBeTruthy();
+    // La insignia de pago («Sin anticipo») tampoco acompaña al convertido.
+    expect(screen.queryByText("Sin anticipo")).toBeNull();
     dirty.unmount();
 
     // Con consumo registrado, «Empaques» regresa como consulta.

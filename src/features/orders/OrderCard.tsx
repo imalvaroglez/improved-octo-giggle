@@ -203,9 +203,11 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
               <Badge tone="info">Pagos por partes</Badge>
               {planView.reserved && <Badge tone="success">Apartado</Badge>}
             </>
-          ) : (
+          ) : !order.convertedToPointId ? (
             <Badge tone={PAYMENT_STATUS_TONE[paymentStatus]}>{PAYMENT_STATUS_LABELS[paymentStatus]}</Badge>
-          )}
+          ) : null}
+          {/* #563: «Sin anticipo» beside «Mercancía en …» reads as pending
+              collection — its cobro lives in the corte del punto. */}
         </div>
       </div>
 
