@@ -26,7 +26,7 @@ import {
 import { slugify } from "../../lib/catalog";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
-import { orderTotals } from "../../lib/orders";
+import { orderItems, orderTotals } from "../../lib/orders";
 import { formatMoneyExact, parseAmount } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
 import { REGULAR_TIER_ID, tiersForStore } from "../../lib/pricing";
@@ -1381,6 +1381,16 @@ export function PointsOfSaleScreen() {
               Destino: <span className="font-semibold text-on-surface">{openPoint.name}</span> · pedido {orderReference(surtidoOrder.id)}.
               El pedido deja de contar como comprometido y por cobrar; el almacén no vuelve a descontar.
             </p>
+            {/* #568 (PO 28-nov): the delivered-pieces scenario — reconcile the
+                delivery ledger IN the preview: every piece is counted once
+                (reservation → point merchandise) and the history survives. */}
+            {(surtidoOrder.deliveries ?? []).length > 0 ? (
+              <p className="rounded-xl bg-surface p-3 text-xs text-on-surface ring-1 ring-edge">
+                Este pedido registra entregas ({orderItems(surtidoOrder).filter((item) => item.productId).reduce((sum, item) => sum + item.quantity, 0)} piezas):
+                quedaron en el punto para venderse después. Con el surtido, la reserva completa se vuelve mercancía del
+                punto — cada pieza se cuenta una sola vez — y el historial de entregas queda consultable en el pedido.
+              </p>
+            ) : null}
             <div className="space-y-1">
               {previewEntries.map((entry, index) => (
                 <div key={index} className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule pb-1 text-sm last:border-0">

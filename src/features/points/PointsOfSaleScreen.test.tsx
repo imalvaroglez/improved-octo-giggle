@@ -212,6 +212,64 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(mocks.convertOrderToFirstSurtido.mock.calls[0][0].physicalDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
+  it("#568: pedido con entrega COMPLETA es elegible y la vista previa concilia entregado/pendiente", () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    // El escenario confirmado por el PO: las piezas del pedido quedaron en el
+    // punto y su entrega está registrada completa (2 + 3 = las 5 del pedido).
+    state.orders = [
+      {
+        ...orderDoc("order-ok"),
+        deliveries: [
+          {
+            id: "dev1", orderId: "order-ok", storeId: "store_olivia", deliveredAt: "2026-11-20",
+            recordedAt: NOW, by: "fer",
+            lines: [
+              { productId: "p1", quantity: 2 },
+              { productId: "p2", variantId: "v-cafe", quantity: 3 },
+            ],
+          },
+        ],
+      } as Order,
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    const candidato = screen.getByText(/order-ok|Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/);
+    expect(candidato).not.toBeDisabled();
+    fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
+    // Conciliación visible: entregas registradas, una sola cuenta, historial.
+    expect(screen.getByText(/registra entregas \(5 piezas\)/)).toBeTruthy();
+    expect(screen.getByText(/cada pieza se cuenta una sola vez/)).toBeTruthy();
+    expect(screen.getByText(/historial de entregas queda consultable/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Surtir 5 piezas/ })).not.toBeDisabled();
+  });
+
+  it("#568: pedido con entrega PARCIAL explica el bloqueo y la salida", () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.orders = [
+      {
+        ...orderDoc("order-ok"),
+        deliveries: [
+          {
+            id: "dev1", orderId: "order-ok", storeId: "store_olivia", deliveredAt: "2026-11-20",
+            recordedAt: NOW, by: "fer",
+            lines: [{ productId: "p1", quantity: 1 }],
+          },
+        ],
+      } as Order,
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    expect(screen.getByText(/4 piezas por registrar su entrega/)).toBeTruthy();
+    expect(screen.getByText(/pendiente de Producto/)).toBeTruthy();
+    expect(mocks.convertOrderToFirstSurtido).not.toHaveBeenCalled();
+  });
+
   it("un punto con entradas muestra piezas y valores; el costo pendiente se nombra", () => {
     state.points = [
       { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },

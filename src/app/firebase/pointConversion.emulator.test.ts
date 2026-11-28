@@ -93,6 +93,32 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
       await setDoc(doc(fs, "orders/order-noline"), orderDoc("order-noline", {
         items: [{ productName: "Regalo suelto", quantity: 1, unitPrice: 100, subtotal: 100 }],
       }));
+      // #568: entregas completa y parcial para el escenario del PO.
+      await setDoc(doc(fs, "orders/order-entregado"), orderDoc("order-entregado", {
+        deliveries: [
+          {
+            id: "dev-full", orderId: "order-entregado", storeId: "pt-store",
+            deliveredAt: "2026-11-20", recordedAt: NOW, by: "tx-user",
+            lines: [
+              { productId: "p1", quantity: 2 },
+              { productId: "p2", variantId: "v-cafe", quantity: 3 },
+            ],
+          },
+        ],
+      }));
+      await setDoc(doc(fs, "orders/order-parcial"), orderDoc("order-parcial", {
+        deliveries: [
+          {
+            id: "dev-half", orderId: "order-parcial", storeId: "pt-store",
+            deliveredAt: "2026-11-20", recordedAt: NOW, by: "tx-user",
+            lines: [{ productId: "p1", quantity: 1 }],
+          },
+        ],
+      }));
+      await setDoc(doc(fs, "points/pt-store__vitrina"), {
+        id: "pt-store__vitrina", storeId: "pt-store", name: "Vitrina sur", active: true,
+        createdAt: NOW, updatedAt: NOW,
+      });
     });
     holder.db = env.authenticatedContext("tx-user").firestore();
   });
@@ -172,6 +198,47 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
       storeId: "pt-store", pointId: "pt-store__mostrador", orderId: "order-ok",
       physicalDate: "2026-11-21", intentId: "int-5",
     })).rejects.toThrow();
+  });
+
+  it("#568: entrega PARCIAL se rechaza con la salida (registrar primero; piezas no llegadas = Producto)", async () => {
+    await expect(
+      convert(operator.app, {
+        storeId: "pt-store", pointId: "pt-store__vitrina", orderId: "order-parcial",
+        physicalDate: "2026-11-21", intentId: "int-parcial",
+      })
+    ).rejects.toThrow(/4 piezas por registrar su entrega/);
+    const order = (await getDoc(doc(holder.db, "orders/order-parcial"))).data()!;
+    expect(order.convertedToPointId).toBeUndefined();
+  });
+
+  it("#568: entrega COMPLETA convierte — cada pieza una sola vez y el historial se conserva", async () => {
+    const before = {
+      p1: (await getDoc(doc(holder.db, "products/p1"))).data()!.quantityOnHand,
+      cafe: (await getDoc(doc(holder.db, "products/p2"))).data()!.variants[0].quantityOnHand,
+    };
+    const res = await convert(operator.app, {
+      storeId: "pt-store", pointId: "pt-store__vitrina", orderId: "order-entregado",
+      physicalDate: "2026-11-21", intentId: "int-entregado",
+    });
+    expect(res.data).toMatchObject({ converted: true, entryCount: 2, units: 5 });
+
+    // El vínculo y el historial de entregas quedan INTACTOS en el pedido.
+    const order = (await getDoc(doc(holder.db, "orders/order-entregado"))).data()!;
+    expect(order.convertedToPointId).toBe("pt-store__vitrina");
+    expect(order.deliveries).toHaveLength(1);
+    expect(order.deliveries[0].lines).toEqual([
+      { productId: "p1", quantity: 2 },
+      { productId: "p2", variantId: "v-cafe", quantity: 3 },
+    ]);
+
+    // Cada pieza se cuenta UNA sola vez: entradas completas (5) y el almacén
+    // sin cambios (la reserva se transfiere, no se descuenta dos veces).
+    const entries = (await getDoc(doc(holder.db, `pointEntries/pe_int-entregado_0`))).data()!;
+    const entries2 = (await getDoc(doc(holder.db, `pointEntries/pe_int-entregado_1`))).data()!;
+    expect(entries).toMatchObject({ productId: "p1", quantity: 2, originOrderId: "order-entregado" });
+    expect(entries2).toMatchObject({ productId: "p2", variantId: "v-cafe", quantity: 3, originOrderId: "order-entregado" });
+    expect((await getDoc(doc(holder.db, "products/p1"))).data()!.quantityOnHand).toBe(before.p1);
+    expect((await getDoc(doc(holder.db, "products/p2"))).data()!.variants[0].quantityOnHand).toBe(before.cafe);
   });
 
   it("#524 guarda (dictamen de código): un punto con entradas rechaza la conversión con mensaje de operadora", async () => {

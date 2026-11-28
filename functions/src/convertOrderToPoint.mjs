@@ -123,9 +123,6 @@ export const convertOrderToFirstSurtido = onCall(
       if ((order.creditAppliedCents ?? 0) > 0) {
         throw new HttpsError("failed-precondition", "El pedido tiene crédito aplicado desde otro pedido.");
       }
-      if (Array.isArray(order.deliveries) && order.deliveries.length > 0) {
-        throw new HttpsError("failed-precondition", "El pedido ya registra entregas.");
-      }
       if (Array.isArray(order.incidents) && order.incidents.length > 0) {
         throw new HttpsError("failed-precondition", "El pedido tiene incidencias registradas.");
       }
@@ -134,6 +131,38 @@ export const convertOrderToFirstSurtido = onCall(
       const items = itemsOf(order);
       if (items.length === 0) {
         throw new HttpsError("failed-precondition", "El pedido no tiene piezas para surtir.");
+      }
+      // #568 (PO 28-nov): a COMPLETE delivery ledger no longer blocks the
+      // conversion — the pieces stayed at the point to sell later, and the
+      // order's reservation becomes the point's merchandise with its history
+      // intact. PENDING pieces still block: a converted order takes no
+      // further deliveries (#563), so they would strand. Dimension math
+      // mirrors the client's pendingDeliveries (ordered minus delivered).
+      const pendingByDimension = new Map();
+      for (const raw of items) {
+        const item = raw ?? {};
+        if (typeof item.productId !== "string" || !item.productId) continue;
+        const key = item.variantId ? `${item.productId}:${item.variantId}` : item.productId;
+        const quantity = Math.max(1, Math.round(Number(item.quantity) || 1));
+        pendingByDimension.set(key, (pendingByDimension.get(key) ?? 0) + quantity);
+      }
+      for (const event of Array.isArray(order.deliveries) ? order.deliveries : []) {
+        for (const line of Array.isArray(event.lines) ? event.lines : []) {
+          const key = line.variantId ? `${line.productId}:${line.variantId}` : line.productId;
+          const left = pendingByDimension.get(key);
+          if (left != null) {
+            pendingByDimension.set(key, Math.max(0, left - Math.max(0, Math.round(Number(line.quantity) || 0))));
+          }
+        }
+      }
+      const hasDeliveries = Array.isArray(order.deliveries) && order.deliveries.length > 0;
+      const pendingPieces = hasDeliveries ? [...pendingByDimension.values()].reduce((sum, n) => sum + n, 0) : 0;
+      if (pendingPieces > 0) {
+        throw new HttpsError(
+          "failed-precondition",
+          `Al pedido le faltan ${pendingPieces} ${pendingPieces === 1 ? "pieza" : "piezas"} por registrar su entrega. ` +
+            "Regístralas primero desde el pedido si también quedaron en el punto; si no llegaron al punto, su tratamiento sigue pendiente de Producto."
+        );
       }
       const products = new Map();
       for (const raw of items) {

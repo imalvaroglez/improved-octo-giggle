@@ -99,24 +99,52 @@ describe("orderConversionImpediments — «Usar como surtido inicial»", () => {
     expect(withCredit.reasons.join(" ")).toContain("crédito");
   });
 
-  it("rechaza pedidos con entregas o incidencias registradas", () => {
-    const withDelivery = orderConversionImpediments(
+  it("#568: entrega completa habilita la conversión; parcial la explica y bloquea", () => {
+    // Escenario del PO: TODAS las piezas del pedido quedaron en el punto.
+    const fullyDelivered = orderConversionImpediments(
       confirmedOrder({
         deliveries: [
           {
             id: "d1",
             orderId: "o1",
             storeId: "s1",
-            lines: [],
+            deliveredAt: "2026-11-20",
             recordedAt: NOW,
             by: "op",
+            lines: [
+              { productId: "p1", quantity: 2 },
+              { productId: "p2", variantId: "v-cafe", quantity: 3 },
+            ],
           } as unknown as NonNullable<Order["deliveries"]>[number],
         ],
       }),
       [product(), variantProduct()]
     );
-    expect(withDelivery.canConvert).toBe(false);
-    expect(withDelivery.reasons.join(" ")).toContain("entrega");
+    expect(fullyDelivered.canConvert).toBe(true);
+
+    // Sin entregas registradas sigue siendo el caso puro de #524.
+    expect(orderConversionImpediments(confirmedOrder(), [product(), variantProduct()]).canConvert).toBe(true);
+
+    // Entrega parcial: las piezas pendientes quedarían varadas (#563).
+    const partial = orderConversionImpediments(
+      confirmedOrder({
+        deliveries: [
+          {
+            id: "d1",
+            orderId: "o1",
+            storeId: "s1",
+            deliveredAt: "2026-11-20",
+            recordedAt: NOW,
+            by: "op",
+            lines: [{ productId: "p1", quantity: 1 }],
+          } as unknown as NonNullable<Order["deliveries"]>[number],
+        ],
+      }),
+      [product(), variantProduct()]
+    );
+    expect(partial.canConvert).toBe(false);
+    expect(partial.reasons.join(" ")).toContain("4 piezas por registrar su entrega");
+    expect(partial.reasons.join(" ")).toContain("pendiente de Producto");
 
     const withIncident = orderConversionImpediments(
       confirmedOrder({ incidents: [{ id: "i1", orderId: "o1", events: [] } as unknown as NonNullable<Order["incidents"]>[number]] }),

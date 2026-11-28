@@ -1,6 +1,7 @@
 import type { Order, PointEntry, Product } from "../types";
 import { orderAmountCents } from "./orderMoney";
 import { orderItems } from "./orders";
+import { pendingDeliveryPieces } from "./deliveries";
 import { isVariantProduct } from "./variants";
 
 // #524 — physical points of sale. Pure model + rules for the FIRST surtido
@@ -35,10 +36,13 @@ const ORDER_STATUS_LABEL: Partial<Record<string, string>> = {
 /**
  * Can this order become a point's first surtido? The rules (#524): the order
  * must be confirmed and free of money (anticipos, cobros, crédito aplicado),
- * deliveries, incidents and a prior conversion; every line must name an
+ * incidents and a prior conversion; every line must name an
  * existing product (and color, for variant designs) whose shelf is not
  * negative; a stale revision (concurrent edit) stops the whole conversion.
- * Nothing is mutated — the caller decides what to do with the verdict.
+ * #568 (PO 28-nov): a COMPLETE delivery ledger no longer blocks — the pieces
+ * stayed at the point to sell later — but pending pieces do (a converted
+ * order takes no further deliveries, #563). Nothing is mutated — the caller
+ * decides what to do with the verdict.
  */
 export function orderConversionImpediments(
   order: Order,
@@ -68,8 +72,17 @@ export function orderConversionImpediments(
   if ((order.creditAppliedCents ?? 0) > 0) {
     reasons.push("El pedido tiene crédito aplicado desde otro pedido.");
   }
-  if (order.deliveries && order.deliveries.length > 0) {
-    reasons.push("El pedido ya registra entregas.");
+  // #568 (PO 28-nov): a delivered order CAN become the first surtido when
+  // its pieces stayed at the point to sell later — but only with the ledger
+  // COMPLETE: a converted order takes no further deliveries (#563), so
+  // pending pieces would strand. The operator registers first what also
+  // arrived; pieces that never reached the point remain a Producto decision.
+  const pendingPieces = (order.deliveries ?? []).length > 0 ? pendingDeliveryPieces(order) : 0;
+  if (pendingPieces > 0) {
+    reasons.push(
+      `Al pedido le faltan ${pendingPieces} ${pendingPieces === 1 ? "pieza" : "piezas"} por registrar su entrega. ` +
+        "Regístralas primero desde el pedido si también quedaron en el punto; si no llegaron al punto, su tratamiento sigue pendiente de Producto."
+    );
   }
   if (order.incidents && order.incidents.length > 0) {
     reasons.push("El pedido tiene incidencias registradas.");
