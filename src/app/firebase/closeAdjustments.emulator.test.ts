@@ -107,6 +107,22 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#202 closes & ajustes (re
     await expect((await getDoc(doc(member, "profitDistributions/olivia__2026-11__d1"))).exists()).toBe(true);
   });
 
+  it("#594 exige la revisión vigente de puntos al sellar el periodo", async () => {
+    const owner = env.authenticatedContext("fer-uid").firestore();
+    const member = env.authenticatedContext("member-uid").firestore();
+    const revisionPath = "adminStores/olivia/pointCloseRevisions/2026-07";
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), revisionPath), { revision: 2 });
+    });
+    const id = "olivia__2026-07__v1";
+    const close = { id, storeId: "olivia", period: "2026-07", version: 1, createdBy: "fer-uid" };
+    const ref = doc(owner, "closes", id);
+    await expect(setDoc(ref, close)).rejects.toThrow();
+    await expect(setDoc(ref, { ...close, pointRevision: 1 })).rejects.toThrow();
+    await expect(setDoc(doc(member, revisionPath), { revision: 1 })).rejects.toThrow();
+    await expect(setDoc(ref, { ...close, pointRevision: 2 })).resolves.toBeUndefined();
+  });
+
   it("#458 r3: el PRIMER cierre de una tienda SÍ se autoriza (existencia por query, no get de doc nulo)", async () => {
     const owner = env.authenticatedContext("fer-uid").firestore();
     const snapshot = {
