@@ -203,11 +203,9 @@ export const convertOrderToFirstSurtido = onCall(
           "Este punto ya tiene mercancía: el surtido inicial sólo aplica a un punto vacío."
         );
       }
-      // Build the entries: one per product + color + talla + marked price
-      // (+ known cost), quantities merged across identical lines — the same
-      // grouping the client preview shows (src/lib/pointOfSale.ts). #461:
-      // the talla travels with the line's exact identity; two tallas of one
-      // color never merge even at the same price.
+      // Build the entries: one per product + color + marked price (+ known
+      // cost), quantities merged across identical lines — the same grouping
+      // the client preview shows (src/lib/pointOfSale.ts).
       const grouped = new Map();
       for (const raw of items) {
         const item = raw ?? {};
@@ -217,6 +215,8 @@ export const convertOrderToFirstSurtido = onCall(
         if (quantity <= 0) continue;
         const markedPriceCents = orderAmountCents(Math.max(0, Number(item.unitPrice ?? 0)), 1);
         const rawCost = item.cost === undefined || item.cost === null ? undefined : orderAmountCents(Math.max(0, Number(item.cost)), 1);
+        // #461: the talla travels with the line's exact identity; two
+        // tallas of one color never merge even at the same price.
         const key = [item.productId, item.variantId ?? "", item.variantSizeId ?? "", markedPriceCents, rawCost ?? "-"].join("|");
         const existing = grouped.get(key);
         if (existing) existing.quantity += quantity;
