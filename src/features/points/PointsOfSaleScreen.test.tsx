@@ -212,7 +212,7 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(mocks.convertOrderToFirstSurtido.mock.calls[0][0].physicalDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
-  it("#568: pedido con entrega COMPLETA es elegible y la vista previa concilia entregado/pendiente", () => {
+  it("#568: pedido con entrega COMPLETA es elegible y la vista previa exige la confirmación de Fer", async () => {
     state.points = [
       { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
     ];
@@ -243,7 +243,86 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(screen.getByText(/registra entregas \(5 piezas\)/)).toBeTruthy();
     expect(screen.getByText(/cada pieza se cuenta una sola vez/)).toBeTruthy();
     expect(screen.getByText(/historial de entregas queda consultable/)).toBeTruthy();
+    // La confirmación explícita gobierna el guardado: sin ella, el botón no
+    // se puede siquiera pulsar y el callable NO se llama.
+    const surtir = screen.getByRole("button", { name: /Surtir 5 piezas/ });
+    expect(surtir).toBeDisabled();
+    const confirmacion = screen.getByRole("checkbox", { name: /quedaron en este punto para venderse después/ });
+    fireEvent.click(confirmacion);
     expect(screen.getByRole("button", { name: /Surtir 5 piezas/ })).not.toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /Surtir 5 piezas/ }));
+    await screen.findByText(/Surtido inicial listo/i);
+    expect(mocks.convertOrderToFirstSurtido).toHaveBeenCalledTimes(1);
+    expect(mocks.convertOrderToFirstSurtido.mock.calls[0][0]).toMatchObject({
+      orderId: "order-ok",
+      piecesStayedAtPoint: true,
+    });
+  });
+
+  it("#568 (contrato 28-nov): pedido «Entregado» con registro completo aparece en el selector y se surte confirmado", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    // El flujo real de Pedidos: al registrar la última pieza el pedido queda
+    // «Entregado» — y aun así Fer puede incorporarlo al punto.
+    state.orders = [
+      {
+        ...orderDoc("order-flujo", { orderStatus: "delivered" }),
+        deliveries: [
+          {
+            id: "dev1", orderId: "order-flujo", storeId: "store_olivia", deliveredAt: "2026-11-20",
+            recordedAt: NOW, by: "fer",
+            lines: [
+              { productId: "p1", quantity: 2 },
+              { productId: "p2", variantId: "v-cafe", quantity: 3 },
+            ],
+          },
+        ],
+      } as Order,
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    expect(screen.getByText(/Listo para surtir/)).toBeTruthy();
+    fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
+    fireEvent.click(screen.getByRole("checkbox", { name: /quedaron en este punto para venderse después/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Surtir 5 piezas/ }));
+    await screen.findByText(/Surtido inicial listo/i);
+    expect(mocks.convertOrderToFirstSurtido).toHaveBeenCalledTimes(1);
+    expect(mocks.convertOrderToFirstSurtido.mock.calls[0][0]).toMatchObject({
+      orderId: "order-flujo",
+      piecesStayedAtPoint: true,
+    });
+  });
+
+  it("#568 (contrato 28-nov): cancelar la confirmación devuelve el guardado a deshabilitado (regresión #524 intacta)", () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.orders = [
+      {
+        ...orderDoc("order-ok"),
+        deliveries: [
+          {
+            id: "dev1", orderId: "order-ok", storeId: "store_olivia", deliveredAt: "2026-11-20",
+            recordedAt: NOW, by: "fer",
+            lines: [
+              { productId: "p1", quantity: 2 },
+              { productId: "p2", variantId: "v-cafe", quantity: 3 },
+            ],
+          },
+        ],
+      } as Order,
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
+    const confirmacion = screen.getByRole("checkbox", { name: /quedaron en este punto para venderse después/ });
+    fireEvent.click(confirmacion);
+    fireEvent.click(confirmacion); // Fer lo repiensa: desmarca.
+    expect(screen.getByRole("button", { name: /Surtir 5 piezas/ })).toBeDisabled();
+    expect(mocks.convertOrderToFirstSurtido).not.toHaveBeenCalled();
   });
 
   it("#568: pedido con entrega PARCIAL explica el bloqueo y la salida", () => {
@@ -313,7 +392,7 @@ describe("#524 review: candidatos con escala, búsqueda y fecha real", () => {
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
-    expect(screen.getByText("1 pedido(s) confirmado(s) abierto(s)")).toBeTruthy();
+    expect(screen.getByText("1 pedido(s) disponible(s)")).toBeTruthy();
     expect(screen.queryByText("Ya convertido")).toBeNull();
   });
 
@@ -326,9 +405,9 @@ describe("#524 review: candidatos con escala, búsqueda y fecha real", () => {
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
-    expect(screen.getByText("2 pedido(s) confirmado(s) abierto(s)")).toBeTruthy();
+    expect(screen.getByText("2 pedido(s) disponible(s)")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Buscar"), { target: { value: "maría" } });
-    expect(screen.getByText("1 pedido(s) confirmado(s) abierto(s)")).toBeTruthy();
+    expect(screen.getByText("1 pedido(s) disponible(s)")).toBeTruthy();
     expect(screen.getByText(/María/)).toBeTruthy();
     expect(screen.queryByText(/Lucía/)).toBeNull();
   });

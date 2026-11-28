@@ -41,20 +41,25 @@ const ORDER_STATUS_LABEL: Partial<Record<string, string>> = {
  * negative; a stale revision (concurrent edit) stops the whole conversion.
  * #568 (PO 28-nov): a COMPLETE delivery ledger no longer blocks — the pieces
  * stayed at the point to sell later — but pending pieces do (a converted
- * order takes no further deliveries, #563). Nothing is mutated — the caller
+ * order takes no further deliveries, #563). A «Entregado» order whose ledger
+ * is complete is eligible too (the Pedidos flow flips the status when the
+ * last piece is registered): BOTH cases require Fer's explicit confirmation
+ * (`piecesStayedAtPoint`) — status and delivered quantities alone do not
+ * prove where the merchandise ended up. Nothing is mutated — the caller
  * decides what to do with the verdict.
  */
 export function orderConversionImpediments(
   order: Order,
   products: Product[],
-  opts: { latestOrderRevision?: number } = {}
+  opts: { latestOrderRevision?: number; piecesStayedAtPoint?: boolean } = {}
 ): ConversionCheck {
   const reasons: string[] = [];
   const lineIssues: ConversionLineIssue[] = [];
+  const hasDeliveryLedger = (order.deliveries ?? []).length > 0;
 
-  if (order.orderStatus !== "confirmed") {
+  if (order.orderStatus !== "confirmed" && order.orderStatus !== "delivered") {
     reasons.push(
-      `El pedido debe estar confirmado para usarse como surtido (estado actual: ${
+      `El pedido debe estar confirmado — o entregado con su registro completo — para usarse como surtido (estado actual: ${
         ORDER_STATUS_LABEL[order.orderStatus ?? ""] ?? order.orderStatus
       }).`
     );
@@ -77,11 +82,20 @@ export function orderConversionImpediments(
   // COMPLETE: a converted order takes no further deliveries (#563), so
   // pending pieces would strand. The operator registers first what also
   // arrived; pieces that never reached the point remain a Producto decision.
-  const pendingPieces = (order.deliveries ?? []).length > 0 ? pendingDeliveryPieces(order) : 0;
+  const pendingPieces = hasDeliveryLedger ? pendingDeliveryPieces(order) : 0;
   if (pendingPieces > 0) {
     reasons.push(
       `Al pedido le faltan ${pendingPieces} ${pendingPieces === 1 ? "pieza" : "piezas"} por registrar su entrega. ` +
         "Regístralas primero desde el pedido si también quedaron en el punto; si no llegaron al punto, su tratamiento sigue pendiente de Producto."
+    );
+  }
+  // #568 (contrato 28-nov): with a delivery ledger on the table, the state
+  // and the delivered quantities do NOT prove the destination of the pieces —
+  // Fer's explicit confirmation is part of the save-time guard, both for
+  // «Confirmado» with a complete ledger and for «Entregado».
+  if (hasDeliveryLedger && opts.piecesStayedAtPoint !== true) {
+    reasons.push(
+      "Confirma que todas las piezas quedaron en este punto para venderse después; sin esa confirmación el pedido no se convierte."
     );
   }
   if (order.incidents && order.incidents.length > 0) {

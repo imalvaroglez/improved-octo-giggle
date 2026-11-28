@@ -77,8 +77,10 @@ describe("orderConversionImpediments — «Usar como surtido inicial»", () => {
     expect(check.lineIssues).toEqual([]);
   });
 
-  it("rechaza pedidos que no están confirmados", () => {
-    for (const orderStatus of ["preparing", "ready", "delivered", "asked", "quoted", "cancelled"] as const) {
+  it("rechaza pedidos que no están confirmados (ni entregados, #568)", () => {
+    // «delivered» salió de esta lista el 28-nov: con registro completo y la
+    // confirmación de Fer sí puede ser el surtido inicial (pruebas #568).
+    for (const orderStatus of ["preparing", "ready", "asked", "quoted", "cancelled"] as const) {
       const check = orderConversionImpediments(confirmedOrder({ orderStatus }), [product(), variantProduct()]);
       expect(check.canConvert).toBe(false);
       expect(check.reasons.join(" ")).toContain("confirmado");
@@ -118,11 +120,13 @@ describe("orderConversionImpediments — «Usar como surtido inicial»", () => {
           } as unknown as NonNullable<Order["deliveries"]>[number],
         ],
       }),
-      [product(), variantProduct()]
+      [product(), variantProduct()],
+      { piecesStayedAtPoint: true }
     );
     expect(fullyDelivered.canConvert).toBe(true);
 
-    // Sin entregas registradas sigue siendo el caso puro de #524.
+    // Sin entregas registradas sigue siendo el caso puro de #524: la
+    // confirmación explícita NO se exige (su recorrido se conserva intacto).
     expect(orderConversionImpediments(confirmedOrder(), [product(), variantProduct()]).canConvert).toBe(true);
 
     // Entrega parcial: las piezas pendientes quedarían varadas (#563).
@@ -152,6 +156,87 @@ describe("orderConversionImpediments — «Usar como surtido inicial»", () => {
     );
     expect(withIncident.canConvert).toBe(false);
     expect(withIncident.reasons.join(" ")).toContain("incidencia");
+  });
+
+  it("#568 (contrato 28-nov): un pedido «Entregado» con registro completo es elegible con la confirmación de Fer", () => {
+    // El flujo real de Pedidos: al registrar la última pieza el pedido pasa a
+    // «Entregado» en la misma operación — y aun así puede ser el surtido
+    // inicial cuando Fer confirma que las piezas quedaron en el punto.
+    const deliveredLedger = [
+      {
+        id: "d1",
+        orderId: "o1",
+        storeId: "s1",
+        deliveredAt: "2026-11-20",
+        recordedAt: NOW,
+        by: "op",
+        lines: [
+          { productId: "p1", quantity: 2 },
+          { productId: "p2", variantId: "v-cafe", quantity: 3 },
+        ],
+      } as unknown as NonNullable<Order["deliveries"]>[number],
+    ];
+
+    const delivered = orderConversionImpediments(
+      confirmedOrder({ orderStatus: "delivered", deliveries: deliveredLedger }),
+      [product(), variantProduct()],
+      { piecesStayedAtPoint: true }
+    );
+    expect(delivered.canConvert).toBe(true);
+
+    // Confirmado con registro completo: exige la MISMA confirmación (PO).
+    const confirmedLedger = orderConversionImpediments(
+      confirmedOrder({ deliveries: deliveredLedger }),
+      [product(), variantProduct()],
+      { piecesStayedAtPoint: true }
+    );
+    expect(confirmedLedger.canConvert).toBe(true);
+  });
+
+  it("#568 (contrato 28-nov): sin la confirmación explícita el guardado rechaza — no basta el estado", () => {
+    const deliveredLedger = [
+      {
+        id: "d1",
+        orderId: "o1",
+        storeId: "s1",
+        deliveredAt: "2026-11-20",
+        recordedAt: NOW,
+        by: "op",
+        lines: [
+          { productId: "p1", quantity: 2 },
+          { productId: "p2", variantId: "v-cafe", quantity: 3 },
+        ],
+      } as unknown as NonNullable<Order["deliveries"]>[number],
+    ];
+
+    // «Entregado» sin confirmar: el estado y las piezas entregadas por sí
+    // solos NO acreditan el destino de la mercancía.
+    for (const orderStatus of ["delivered", "confirmed"] as const) {
+      const check = orderConversionImpediments(
+        confirmedOrder({ orderStatus, deliveries: deliveredLedger }),
+        [product(), variantProduct()]
+      );
+      expect(check.canConvert).toBe(false);
+      expect(check.reasons.join(" ")).toContain("Confirma que todas las piezas quedaron en este punto");
+    }
+
+    // Un pedido «Entregado» con piezas pendientes no existe en el flujo real
+    // (el estado sólo pasa con el registro completo), pero el modelo sigue
+    // explicando las piezas varadas si los datos llegaran así.
+    const partialDelivered = orderConversionImpediments(
+      confirmedOrder({
+        orderStatus: "delivered",
+        deliveries: [
+          { ...deliveredLedger[0], lines: [{ productId: "p1", quantity: 1 }] } as unknown as NonNullable<
+            Order["deliveries"]
+          >[number],
+        ],
+      }),
+      [product(), variantProduct()],
+      { piecesStayedAtPoint: true }
+    );
+    expect(partialDelivered.canConvert).toBe(false);
+    expect(partialDelivered.reasons.join(" ")).toContain("4 piezas por registrar su entrega");
   });
 
   it("rechaza un pedido ya convertido (solo una vez)", () => {

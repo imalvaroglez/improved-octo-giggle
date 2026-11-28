@@ -120,6 +120,11 @@ export function PointsOfSaleScreen() {
   const [surtidoOrder, setSurtidoOrder] = useState<Order | null>(null);
   const [pickingOrder, setPickingOrder] = useState(false);
   const [physicalDate, setPhysicalDate] = useState(todayIso());
+  // #568 (contrato 28-nov): Fer's explicit confirmation that every piece of
+  // the picked order stayed at the point to sell later. Only asked (and only
+  // sent) when the order carries a delivery ledger; reset on every pick so a
+  // previous confirmation never leaks into a new preview.
+  const [piecesStayed, setPiecesStayed] = useState(false);
   // #524 corte capture: per-row sold quantities, write-off rows, live plan.
   const [cutOpen, setCutOpen] = useState(false);
   const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
@@ -462,12 +467,20 @@ export function PointsOfSaleScreen() {
   const [orderQuery, setOrderQuery] = useState("");
   // #524 review (Mayor 1): candidates are the OPEN confirmed orders, newest
   // first, with a search — never an arbitrary cap over a set that grows with
-  // every conversion (the 1.11.0 class of defect).
+  // every conversion (the 1.11.0 class of defect). #568 (contrato 28-nov):
+  // «Entregado» orders join the list — the Pedidos flow flips the status when
+  // the last piece is registered, and such an order can still be the first
+  // surtido when Fer confirms the pieces stayed at the point.
   const candidateOrders = useMemo(() => {
     if (surtidoOrder !== null || !openPoint) return [];
     const needle = orderQuery.trim().toLowerCase();
     return state.orders
-      .filter((o) => o.storeId === storeId && o.orderStatus === "confirmed" && !o.convertedToPointId)
+      .filter(
+        (o) =>
+          o.storeId === storeId &&
+          (o.orderStatus === "confirmed" || o.orderStatus === "delivered") &&
+          !o.convertedToPointId
+      )
       .filter(
         (o) =>
           needle === "" ||
@@ -500,6 +513,9 @@ export function PointsOfSaleScreen() {
         : [],
     [surtidoOrder, openPoint, state.products, storeId, physicalDate]
   );
+  // #568 (contrato 28-nov): the preview asks for the destination confirmation
+  // exactly when the order carries delivery evidence.
+  const needsPiecesStayed = (surtidoOrder?.deliveries ?? []).length > 0;
 
   async function confirmConversion() {
     if (!surtidoOrder || !openPoint) return;
@@ -515,6 +531,14 @@ export function PointsOfSaleScreen() {
       toast.error("La fecha física de entrega no es una fecha real.");
       return;
     }
+    // #568 (contrato 28-nov): a ledger on the order means the delivered
+    // quantities alone prove nothing — the save carries Fer's explicit
+    // confirmation or it does not happen at all.
+    const hasDeliveryLedger = (surtidoOrder.deliveries ?? []).length > 0;
+    if (hasDeliveryLedger && !piecesStayed) {
+      toast.error("Confirma que todas las piezas quedaron en este punto para venderse después.");
+      return;
+    }
     setBusy(true);
     try {
       const result = await convertOrderToFirstSurtido({
@@ -523,6 +547,7 @@ export function PointsOfSaleScreen() {
         orderId: surtidoOrder.id,
         physicalDate,
         intentId,
+        ...(hasDeliveryLedger ? { piecesStayedAtPoint: true } : {}),
       });
       toast.success(
         result.converted
@@ -1320,7 +1345,8 @@ export function PointsOfSaleScreen() {
         title="Usar como surtido inicial"
       >
         <p className="text-sm text-on-surface-soft">
-          Elige un pedido confirmado sin cobros: sus piezas reservadas pasan a este punto con el precio y el costo que ya trae.
+          Elige un pedido confirmado sin cobros — o entregado completo, si sus piezas quedaron en el punto —: sus piezas
+          reservadas pasan a este punto con el precio y el costo que ya trae.
         </p>
         <TextField
           label="Buscar"
@@ -1328,13 +1354,18 @@ export function PointsOfSaleScreen() {
           value={orderQuery}
           onChange={(e) => setOrderQuery(e.target.value)}
         />
-        <p className="text-xs text-on-surface-soft">{candidateOrders.length} pedido(s) confirmado(s) abierto(s)</p>
+        <p className="text-xs text-on-surface-soft">{candidateOrders.length} pedido(s) disponible(s)</p>
         <div className="space-y-1">
           {candidateOrders.length === 0 ? (
-            <p className="text-sm text-on-surface-soft">No hay pedidos confirmados disponibles.</p>
+            <p className="text-sm text-on-surface-soft">No hay pedidos disponibles para surtir.</p>
           ) : (
             candidateOrders.map((order) => {
-              const check = orderConversionImpediments(order, state.products.filter((p) => p.storeId === storeId));
+              // Optimistic verdict: the explicit destination confirmation is
+              // asked later, in the preview — here it only hides real
+              // impediments (money, pending pieces, incidents…).
+              const check = orderConversionImpediments(order, state.products.filter((p) => p.storeId === storeId), {
+                piecesStayedAtPoint: true,
+              });
               return (
                 <Button
                   key={order.id}
@@ -1343,6 +1374,7 @@ export function PointsOfSaleScreen() {
                   className="flex w-full flex-wrap items-baseline justify-between gap-2 text-left text-sm"
                   onClick={() => {
                     setIntentId(uid());
+                    setPiecesStayed(false);
                     setSurtidoOrder(order);
                   }}
                 >
@@ -1368,7 +1400,10 @@ export function PointsOfSaleScreen() {
         footer={
           <>
             <Button variant="ghost" onClick={() => setSurtidoOrder(null)}>Cancelar</Button>
-            <Button disabled={busy || previewEntries.length === 0 || !isRealDate(physicalDate)} onClick={() => void confirmConversion()}>
+            <Button
+              disabled={busy || previewEntries.length === 0 || !isRealDate(physicalDate) || (needsPiecesStayed && !piecesStayed)}
+              onClick={() => void confirmConversion()}
+            >
               Surtir {previewEntries.reduce((sum, e) => sum + e.quantity, 0)} piezas
             </Button>
           </>
@@ -1383,13 +1418,22 @@ export function PointsOfSaleScreen() {
             </p>
             {/* #568 (PO 28-nov): the delivered-pieces scenario — reconcile the
                 delivery ledger IN the preview: every piece is counted once
-                (reservation → point merchandise) and the history survives. */}
+                (reservation → point merchandise) and the history survives.
+                The destination of the pieces is NOT implied by the ledger:
+                Fer confirms it explicitly before the save. */}
             {(surtidoOrder.deliveries ?? []).length > 0 ? (
-              <p className="rounded-xl bg-surface p-3 text-xs text-on-surface ring-1 ring-edge">
-                Este pedido registra entregas ({orderItems(surtidoOrder).filter((item) => item.productId).reduce((sum, item) => sum + item.quantity, 0)} piezas):
-                quedaron en el punto para venderse después. Con el surtido, la reserva completa se vuelve mercancía del
-                punto — cada pieza se cuenta una sola vez — y el historial de entregas queda consultable en el pedido.
-              </p>
+              <div className="space-y-2 rounded-xl bg-surface p-3 text-xs text-on-surface ring-1 ring-edge">
+                <p>
+                  Este pedido registra entregas ({orderItems(surtidoOrder).filter((item) => item.productId).reduce((sum, item) => sum + item.quantity, 0)} piezas).
+                  Con el surtido, la reserva completa se vuelve mercancía del punto — cada pieza se cuenta una sola
+                  vez — y el historial de entregas queda consultable en el pedido.
+                </p>
+                <CheckboxField
+                  label="Confirmo que todas las piezas quedaron en este punto para venderse después"
+                  checked={piecesStayed}
+                  onChange={setPiecesStayed}
+                />
+              </div>
             ) : null}
             <div className="space-y-1">
               {previewEntries.map((entry, index) => (

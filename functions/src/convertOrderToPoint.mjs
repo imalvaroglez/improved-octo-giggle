@@ -56,10 +56,15 @@ function isoNow() {
 
 /**
  * Convert a confirmed order into a point's first surtido.
- * data: { storeId, pointId, orderId, physicalDate, intentId }
+ * data: { storeId, pointId, orderId, physicalDate, intentId, piecesStayedAtPoint }
  * physicalDate: the real delivery date (YYYY-MM-DD) the pieces entered the
  * point. Returns { converted, entryCount, units } — or
  * { converted: false, alreadyConverted: true } on an idempotent retry.
+ * #568 (PO 28-nov): an «Entregado» order whose delivery ledger is COMPLETE
+ * is eligible too (the Pedidos flow flips the status when the last piece is
+ * registered); whenever the order carries deliveries, piecesStayedAtPoint
+ * must be Fer's EXPLICIT confirmation that every piece stayed at the point —
+ * status and delivered quantities alone prove nothing about the destination.
  */
 export const convertOrderToFirstSurtido = onCall(
   {
@@ -71,13 +76,16 @@ export const convertOrderToFirstSurtido = onCall(
     minInstances: 0,
   },
   async (req) => {
-    const { storeId, pointId, orderId, physicalDate, intentId } = req.data ?? {};
+    const { storeId, pointId, orderId, physicalDate, intentId, piecesStayedAtPoint } = req.data ?? {};
     if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
     if (typeof pointId !== "string" || !pointId) throw new HttpsError("invalid-argument", "Falta el punto de venta.");
     if (typeof orderId !== "string" || !orderId) throw new HttpsError("invalid-argument", "Falta el pedido.");
     if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
     if (typeof physicalDate !== "string" || !DATE_RE.test(physicalDate)) {
       throw new HttpsError("invalid-argument", "La fecha física no es válida.");
+    }
+    if (piecesStayedAtPoint !== undefined && typeof piecesStayedAtPoint !== "boolean") {
+      throw new HttpsError("invalid-argument", "La confirmación de las piezas no es válida.");
     }
 
     const db = getFirestore();
@@ -111,8 +119,15 @@ export const convertOrderToFirstSurtido = onCall(
       if (order.convertedToPointId) {
         throw new HttpsError("failed-precondition", "El pedido ya fue convertido a un punto de venta; solo puede convertirse una vez.");
       }
-      if (order.orderStatus !== "confirmed") {
-        throw new HttpsError("failed-precondition", "Solo un pedido confirmado puede usarse como surtido inicial.");
+      // #568 (contrato 28-nov): «Entregado» con registro completo también
+      // puede ser el surtido inicial — el flujo de Pedidos pasa el pedido a
+      // «Entregado» al registrar la última pieza, y Fer no debe deshacer ese
+      // registro para poder surtir el punto.
+      if (order.orderStatus !== "confirmed" && order.orderStatus !== "delivered") {
+        throw new HttpsError(
+          "failed-precondition",
+          "Solo un pedido confirmado — o entregado con su registro completo — puede usarse como surtido inicial."
+        );
       }
       if ((order.deposit ?? 0) > 0) {
         throw new HttpsError("failed-precondition", "El pedido tiene un anticipo registrado; no puede convertirse.");
@@ -162,6 +177,15 @@ export const convertOrderToFirstSurtido = onCall(
           "failed-precondition",
           `Al pedido le faltan ${pendingPieces} ${pendingPieces === 1 ? "pieza" : "piezas"} por registrar su entrega. ` +
             "Regístralas primero desde el pedido si también quedaron en el punto; si no llegaron al punto, su tratamiento sigue pendiente de Producto."
+        );
+      }
+      // #568 (contrato 28-nov): with a delivery ledger, the save itself must
+      // carry Fer's explicit confirmation — the state and the quantities do
+      // NOT prove the pieces stayed at the point. Without it, nothing moves.
+      if (hasDeliveries && piecesStayedAtPoint !== true) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Confirma que todas las piezas quedaron en este punto para venderse después; sin esa confirmación el pedido no se convierte."
         );
       }
       const products = new Map();

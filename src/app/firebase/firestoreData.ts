@@ -3411,6 +3411,8 @@ export function rankingConfirmationId(storeId: string, year: number, month: numb
  * checks the call shape so an obvious client bug fails fast with a clear
  * message instead of a callable round-trip. Idempotent per intentId: a
  * retry after success reports alreadyConverted and writes nothing.
+ * #568 (PO 28-nov): when the order carries a delivery ledger, the callable
+ * requires Fer's explicit confirmation that every piece stayed at the point.
  */
 export async function convertOrderToFirstSurtidoTx(params: {
   storeId: string;
@@ -3418,13 +3420,14 @@ export async function convertOrderToFirstSurtidoTx(params: {
   orderId: string;
   physicalDate: string;
   intentId: string;
+  piecesStayedAtPoint?: boolean;
 }): Promise<ConvertOrderResult> {
-  const { storeId, pointId, orderId, physicalDate, intentId } = params;
+  const { storeId, pointId, orderId, physicalDate, intentId, piecesStayedAtPoint } = params;
   if (!storeId || !pointId || !orderId || !intentId) {
     throw new Error("La conversión necesita tienda, punto, pedido e identificador de intento.");
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(physicalDate)) {
     throw new Error("La fecha física de entrega no es válida.");
   }
-  return convertOrderTrusted({ storeId, pointId, orderId, physicalDate, intentId });
+  return convertOrderTrusted({ storeId, pointId, orderId, physicalDate, intentId, piecesStayedAtPoint });
 }

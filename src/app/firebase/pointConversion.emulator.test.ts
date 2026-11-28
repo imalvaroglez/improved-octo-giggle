@@ -11,10 +11,11 @@ import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
+import { registerDeliveryTx } from "./firestoreData";
 
-const holder = vi.hoisted(() => ({ db: null as any }));
+const holder = vi.hoisted(() => ({ db: null as any, uid: null as string | null }));
 vi.mock("./config", () => ({
-  getFirebase: () => ({ db: holder.db }),
+  getFirebase: () => ({ db: holder.db, auth: { currentUser: { uid: holder.uid } } }),
   isFirebaseConfigured: () => true,
   FIREBASE_EMULATOR_ENABLED: true,
 }));
@@ -119,8 +120,18 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
         id: "pt-store__vitrina", storeId: "pt-store", name: "Vitrina sur", active: true,
         createdAt: NOW, updatedAt: NOW,
       });
+      // #568 (contrato 28-nov): the obligatory regression starts from the
+      // NORMAL Pedidos flow — a confirmed order with NO deliveries yet.
+      await setDoc(doc(fs, "orders/order-flujo"), orderDoc("order-flujo"));
+      await setDoc(doc(fs, "points/pt-store__fluja"), {
+        id: "pt-store__fluja", storeId: "pt-store", name: "Vitrina recepción", active: true,
+        createdAt: NOW, updatedAt: NOW,
+      });
     });
-    holder.db = env.authenticatedContext("tx-user").firestore();
+    // The delivery writer must run AS the operator the event is signed by
+    // (rules: entry.by == request.auth.uid) — same person as the conversion.
+    holder.db = env.authenticatedContext(operator.uid).firestore();
+    holder.uid = operator.uid;
   });
   afterAll(async () => {
     await env?.cleanup();
@@ -218,7 +229,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
     };
     const res = await convert(operator.app, {
       storeId: "pt-store", pointId: "pt-store__vitrina", orderId: "order-entregado",
-      physicalDate: "2026-11-21", intentId: "int-entregado",
+      physicalDate: "2026-11-21", intentId: "int-entregado", piecesStayedAtPoint: true,
     });
     expect(res.data).toMatchObject({ converted: true, entryCount: 2, units: 5 });
 
@@ -257,5 +268,81 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
       storeId: "pt-store", pointId: "pt-store__ocupado", orderId: "order-clean2",
       physicalDate: "2026-11-21", intentId: "guard-1",
     })).rejects.toThrow(/vac[ií]o|mercanc[ií]a/i);
+  });
+
+  // ── #568 (contrato 28-nov): la regresión OBLIGATORIA — el recorrido real
+  // desde Pedidos, sin sembrar el estado a mano. La última pieza se registra
+  // con el escritor de producción (registerDeliveryTx), el pedido pasa a
+  // «Entregado» en la misma operación, y SOLO con la confirmación explícita
+  // de Fer el pedido se convierte en el surtido inicial del punto. ──────────
+  it("#568 contrato: registra la última pieza desde Pedidos (→ «Entregado») y la conversión exige la confirmación de Fer", async () => {
+    const before = {
+      p1: (await getDoc(doc(holder.db, "products/p1"))).data()!.quantityOnHand,
+      cafe: (await getDoc(doc(holder.db, "products/p2"))).data()!.variants[0].quantityOnHand,
+    };
+
+    // 1) El flujo normal de Pedidos: Fer registra la entrega de TODAS las
+    //    piezas (con el saldo pendiente confirmado, como en la hoja real).
+    const updated = await registerDeliveryTx({
+      orderId: "order-flujo",
+      storeId: "pt-store",
+      delivery: {
+        id: "dev-flujo",
+        orderId: "order-flujo",
+        storeId: "pt-store",
+        deliveredAt: "2026-11-20",
+        recordedAt: NOW,
+        by: operator.uid,
+        lines: [
+          { productId: "p1", quantity: 2 },
+          { productId: "p2", variantId: "v-cafe", quantity: 3 },
+        ],
+      },
+      confirmDeliveredWithBalance: true,
+    });
+    expect(updated.orderStatus).toBe("delivered");
+    expect(updated.deliveries).toHaveLength(1);
+
+    // 2) Sin la confirmación explícita, el guardado rechaza y NO queda rastro.
+    await expect(
+      convert(operator.app, {
+        storeId: "pt-store", pointId: "pt-store__fluja", orderId: "order-flujo",
+        physicalDate: "2026-11-21", intentId: "int-flujo-sin-confirmar",
+      })
+    ).rejects.toThrow(/Confirma que todas las piezas quedaron en este punto/);
+    const untouched = (await getDoc(doc(holder.db, "orders/order-flujo"))).data()!;
+    expect(untouched.convertedToPointId).toBeUndefined();
+    expect(
+      (await getDoc(doc(holder.db, "pointOperations/conv_int-flujo-sin-confirmar"))).exists()
+    ).toBe(false);
+
+    // 3) Con la confirmación: convierte — historial intacto, almacén sin
+    //    cambios, cada pieza contada una sola vez.
+    const res = await convert(operator.app, {
+      storeId: "pt-store", pointId: "pt-store__fluja", orderId: "order-flujo",
+      physicalDate: "2026-11-21", intentId: "int-flujo", piecesStayedAtPoint: true,
+    });
+    expect(res.data).toMatchObject({ converted: true, entryCount: 2, units: 5 });
+    const order = (await getDoc(doc(holder.db, "orders/order-flujo"))).data()!;
+    expect(order.convertedToPointId).toBe("pt-store__fluja");
+    expect(order.orderStatus).toBe("delivered");
+    expect(order.deliveries).toHaveLength(1);
+    expect(order.deliveries[0].lines).toEqual([
+      { productId: "p1", quantity: 2 },
+      { productId: "p2", variantId: "v-cafe", quantity: 3 },
+    ]);
+    expect((await getDoc(doc(holder.db, "pointEntries/pe_int-flujo_0"))).data()!).toMatchObject({
+      productId: "p1", quantity: 2, originOrderId: "order-flujo",
+    });
+    expect((await getDoc(doc(holder.db, "products/p1"))).data()!.quantityOnHand).toBe(before.p1);
+    expect((await getDoc(doc(holder.db, "products/p2"))).data()!.variants[0].quantityOnHand).toBe(before.cafe);
+
+    // 4) Un reintento no duplica entradas (idempotencia por intento).
+    const retry = await convert(operator.app, {
+      storeId: "pt-store", pointId: "pt-store__fluja", orderId: "order-flujo",
+      physicalDate: "2026-11-21", intentId: "int-flujo", piecesStayedAtPoint: true,
+    });
+    expect(retry.data).toMatchObject({ converted: false, alreadyConverted: true });
+    expect((await getDoc(doc(holder.db, "pointEntries/pe_int-flujo_0"))).data()!.quantity).toBe(2);
   });
 });
