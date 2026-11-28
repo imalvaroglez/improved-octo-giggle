@@ -22,17 +22,17 @@ import {
   Money,
   Screen,
   ScreenHeader,
+  StatRow,
   SelectField,
   TabList,
   TextField,
   TextArea,
-  StatRow,
   useToast,
 } from "../../design-system";
 import { navigate } from "../../lib/router";
 import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
-import { loadClosesForStore } from "../../app/firebase/firestoreData";
+import { loadClosesForStore, updatePointCommission } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
 import { orderTotals } from "../../lib/orders";
 import { formatMoneyExact, parseAmount } from "../../lib/money";
@@ -80,6 +80,8 @@ import { orderReference } from "../../lib/orders";
 import {
   buildFirstSurtidoFromOrder,
   consumeFromEntries,
+  commissionFromPercent,
+  commissionPercentText,
   corteUndoImpediments,
   orderConversionImpediments,
   planCorte,
@@ -292,6 +294,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [stocking, setStocking] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
   // #524 annulment: the latest unpaid corte, with the open-month check.
+  const [historyPeriod, setHistoryPeriod] = useState("");
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [detailCutId, setDetailCutId] = useState<string | null>(null);
+  const [editingCommission, setEditingCommission] = useState<PointOfSale | null>(null);
+  const [suggestedRateText, setSuggestedRateText] = useState("");
   const [annulling, setAnnulling] = useState<string | null>(null);
   const [annulMotive, setAnnulMotive] = useState("");
   // #594: a refusal reads INSIDE its dialog (the floating notice stays under the veil).
@@ -304,6 +311,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [correctQtyByRow, setCorrectQtyByRow] = useState<Record<string, string>>({});
   const [correctBajas, setCorrectBajas] = useState<Array<{ rowKey: string; qty: string; reason: string }>>([]);
   const [correctQuery, setCorrectQuery] = useState("");
+  const [correctRateText, setCorrectRateText] = useState("");
   const [correctMotive, setCorrectMotive] = useState("");
   const [correctError, setCorrectError] = useState<string | null>(null);
   const [correctIntentId, setCorrectIntentId] = useState("");
@@ -368,23 +376,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   );
 
 
-  const effectiveCommission = useMemo(() => {
-    // An EMPTY field is "use the point's suggestion" — Number("") === 0, so
-    // parse only real input (#524: the rate is confirmed per corte).
-    const text = commissionPct.trim();
-    if (text !== "") {
-      const pct = Number(text.replace(",", "."));
-      if (Number.isFinite(pct) && pct >= 0 && pct <= 100) return pct / 100;
-    }
-    return openPoint?.commissionRate ?? 0.2;
-  }, [commissionPct, openPoint?.commissionRate]);
+  const pointRate = openPoint?.commissionRate ?? 0.2;
+  const suggestedCommission = commissionPercentText(pointRate, openPoint?.commissionRateDecimal);
+  const cutRate = commissionFromPercent(commissionPct || suggestedCommission);
 
   const cutLines = useMemo(() => (selection?.lines ?? []).map(({ quantity, ...line }) => ({
     ...line, soldQty: quantity,
   })), [selection]);
-  const cutPlan = useMemo(() => cutOpen
-    ? planCorte(confirmEntries, cutLines, selection?.writeOffs ?? [], effectiveCommission, cutDate)
-    : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, confirmEntries, effectiveCommission]);
+  // #599: the rate reaches the plan as its exact decimal text; an unreadable
+  // rate leaves no plan, so nothing can be confirmed with it.
+  const cutPlan = useMemo(() => cutOpen && cutRate
+    ? planCorte(confirmEntries, cutLines, selection?.writeOffs ?? [], cutRate.decimal, cutDate)
+    : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, confirmEntries, cutRate?.decimal]);
 
   // The point's price level drives every suggested label price (#569: the
   // stocking dialog resolves each variant's own/shared price with it).
@@ -472,6 +475,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const pointCortes = useMemo(() => pointOperations.filter((op) => op.kind === "corte"), [pointOperations]);
   // #583: the undo motive (anulación o corrección) rides on the evidence op —
   // the registro keeps it consultable next to the corte it rewrote.
+  const historyPeriods = [...new Set(pointCortes.map((cut) => cut.effectiveDate?.slice(0, 7) ?? "").filter(Boolean))].sort().reverse();
+  const historyCuts = pointCortes.filter((cut) =>
+    (includeArchived || cut.status !== "anulado") && (!historyPeriod || cut.effectiveDate?.startsWith(historyPeriod))
+  );
+  const detailCut = pointCortes.find((cut) => cut.id === detailCutId);
+  const entryById = useMemo(() => new Map(pointEntries.map((entry) => [entry.id, entry])), [pointEntries]);
   const undoMotiveByCorte = useMemo(() => {
     const map = new Map<string, string>();
     for (const op of pointOperations) {
@@ -518,9 +527,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     ) : [],
     [correctTarget, correctedEntries, reductionOnly, originalSaleQty]
   );
-  const correctCommission = correctTarget?.commissionRate ?? openPoint?.commissionRate ?? 0.2;
+  const correctRate = commissionFromPercent(correctRateText);
   const correctPlan = useMemo(() => {
-    if (!correctTarget) return null;
+    if (!correctTarget || !correctRate) return null;
     const lines = correctRows
       .map((row) => ({ row, sold: Number(correctQtyByRow[row.key] ?? "") }))
       .filter((item) => Number.isFinite(item.sold) && item.sold > 0)
@@ -547,8 +556,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     // #594: the server re-derives a recapture from the entries available on the
     // cut's date; the preview counts that same shelf. A reduction keeps the
     // recorded lots whatever their date.
-    return planCorte(correctedEntries, lines, writeOffs, correctCommission, reductionOnly ? undefined : correctTarget.effectiveDate);
-  }, [correctTarget, correctRows, correctQtyByRow, correctBajas, correctedEntries, correctCommission, reductionOnly]);
+    return planCorte(correctedEntries, lines, writeOffs, correctRate.decimal, reductionOnly ? undefined : correctTarget.effectiveDate);
+  }, [correctTarget, correctRows, correctQtyByRow, correctBajas, correctedEntries, correctRate?.decimal, reductionOnly]);
   const correctHasInput = useMemo(
     () => Object.values(correctQtyByRow).some((value) => Number(value) > 0) || correctBajas.some((baja) => Number(baja.qty) > 0),
     [correctQtyByRow, correctBajas]
@@ -833,8 +842,23 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     );
   }
 
+  async function saveSuggestedCommission() {
+    const rate = commissionFromPercent(suggestedRateText);
+    if (!editingCommission || !rate || busy) return;
+    setBusy(true);
+    try {
+      await updatePointCommission(editingCommission, rate);
+      setEditingCommission(null);
+      toast.success("Comisión del punto actualizada.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "No se pudo guardar la comisión.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function confirmCut() {
-    if (!openPoint || !cutPlan || cutPlan.errors.length > 0) return;
+    if (!openPoint || !cutRate || !cutPlan || cutPlan.errors.length > 0) return;
     setBusy(true);
     try {
       const result = await registerPointCut({
@@ -842,7 +866,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         pointId: openPoint.id,
         intentId: cutAttempt?.intentId ?? "",
         effectiveDate: cutDate,
-        commissionRate: effectiveCommission,
+        commissionRate: cutRate.rate,
+        commissionRateDecimal: cutRate.decimal,
         lines: cutLines,
         writeOffs: selection?.writeOffs ?? [],
         expectedWriteOffAllocations: cutPlan.writeOffAllocations,
@@ -974,6 +999,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         reason: writeOff.reason,
       }))
     );
+    setCorrectRateText(corte.commissionRate === undefined ? "" : commissionPercentText(corte.commissionRate, corte.commissionRateDecimal));
     setCorrectQuery("");
     setCorrectMotive("");
     setCorrectIntentId(uid());
@@ -982,7 +1008,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   async function confirmCorrectCut() {
-    if (!openPoint || !correctTarget || !correctEligibility?.canUndo || invalidCorrection || !correctPlan || correctPlan.errors.length > 0 || !correctMotive.trim()) return;
+    if (!openPoint || !correctTarget || !correctRate || !correctEligibility?.canUndo || invalidCorrection || !correctPlan || correctPlan.errors.length > 0 || !correctMotive.trim()) return;
     setBusy(true);
     try {
       const lines = correctRows
@@ -1014,6 +1040,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         corteId: correctTarget.id,
         intentId: correctIntentId,
         motive: correctMotive.trim(),
+        ...(correctRateText === commissionPercentText(correctTarget.commissionRate ?? -1, correctTarget.commissionRateDecimal)
+          ? {} : { commissionRate: correctRate.rate, commissionRateDecimal: correctRate.decimal }),
         lines,
         writeOffs,
       });
@@ -1188,6 +1216,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 >
                   Editar punto
                 </Button>
+                <Button variant="ghost" size="sm" onClick={() => {
+                  setSuggestedRateText(suggestedCommission);
+                  setEditingCommission(openPoint);
+                }}>Comisión del punto</Button>
               </div>
             </div>
             {openSummary ? (
@@ -1273,7 +1305,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         setConfirmEntries(!fresh && cutAttempt?.snapshot ? cutAttempt.snapshot : pointEntries);
                         if (fresh) {
                           setCutDate(todayIso());
-                          setCommissionPct(String((openPoint.commissionRate ?? 0.2) * 100));
+                          setCommissionPct(suggestedCommission);
                           setCutObservations("");
                           setCutAttempt({ intentId: uid(), snapshot: null });
                         }
@@ -1300,7 +1332,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               pointCortes.length > 0 ? (
               <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
                 <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
-                {pointCortes.map((corte) => {
+                <div className="flex flex-wrap items-end gap-3">
+                  <SelectField label="Periodo" value={historyPeriod} onChange={setHistoryPeriod}
+                    options={[{ value: "", label: "Todos los periodos" }, ...historyPeriods.map((period) => ({ value: period, label: period }))]} />
+                  <CheckboxField label="Mostrar anulados y reemplazados" checked={includeArchived} onChange={setIncludeArchived} />
+                </div>
+                {historyCuts.length === 0 && <p className="text-sm text-on-surface-soft">No hay cortes con este filtro.</p>}
+                {historyCuts.map((corte) => {
                   // Cobro is SEPARATE (#583 code review): every pendiente_de_cobro
                   // corte keeps its payment path (the server only needs the payment's
                   // own month open — later movements never block charging).
@@ -1311,6 +1349,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
                         <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
                       </span>
+                      <span>{(corte.lines ?? []).reduce((sum, line) => sum + line.soldQty, 0)} piezas</span>
+                      {corte.totals && (
+                        <span className="text-on-surface-soft">
+                          Venta <Money exact amount={pesos(corte.totals.grossSaleCents)} /> · Comisión <Money exact amount={pesos(corte.totals.commissionCents)} />
+                        </span>
+                      )}
+                      <Button variant="ghost" onClick={() => setDetailCutId(corte.id)}>Ver detalle del corte</Button>
                       {corte.status === "pendiente_de_cobro" ? (
                         <Button
                           size="sm"
@@ -1559,8 +1604,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           </div>
         ) : null}
       </Dialog>
-      {/* #581: renombrar el punto — sólo el nombre; el resto del contrato
-          (tarifa, comisión, estado) espera las decisiones de Producto. */}
+      {/* #581: renombrar el punto — sólo el nombre; tarifa y estado esperan
+          las decisiones de Producto. La comisión sugerida se edita aparte (#599). */}
       <Dialog
         open={editingPoint !== null && editingPoint.id === openPoint?.id}
         onClose={() => { if (!busy) setEditingPoint(null); }}
@@ -1611,6 +1656,70 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           onChange={(e) => { setEditName(e.target.value); setEditError(null); }}
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
         />
+      </Dialog>
+      <Dialog open={!!editingCommission} title="Comisión del punto" onClose={() => setEditingCommission(null)}
+        footer={<>
+          <Button variant="ghost" onClick={() => setEditingCommission(null)}>Cancelar</Button>
+          <Button disabled={busy || !commissionFromPercent(suggestedRateText)} onClick={() => void saveSuggestedCommission()}>Guardar</Button>
+        </>}>
+        <TextField label="Comisión sugerida (%)" inputMode="decimal" value={suggestedRateText}
+          onChange={(event) => setSuggestedRateText(event.target.value)} />
+        <p className="mt-2 text-sm">Se usa como sugerencia para los cortes nuevos.</p>
+      </Dialog>
+      <Dialog open={!!detailCut} title="Detalle del corte" wide onClose={() => setDetailCutId(null)}
+        footer={<Button variant="ghost" onClick={() => setDetailCutId(null)}>Cerrar</Button>}>
+        {detailCut && (
+          <div className="space-y-3">
+            <p>{formatDate(detailCut.effectiveDate ?? "")} · {corteStatusLabel(detailCut)}</p>
+            <ul className="space-y-2">
+              {(detailCut.lines ?? []).map((line, index) => {
+                const allocations = detailCut.saleAllocations?.find((group) => group.lineIndex === index)?.allocations ?? [];
+                const sample = entryById.get(allocations[0]?.entryId);
+                const name = sample?.productName ?? state.products.find((product) => product.id === line.productId)?.name ?? "Producto";
+                const variantName = sample?.variantColor;
+                return (
+                  <li key={index} className="border-b border-rule pb-2">
+                    <p className="font-semibold">{name}{variantName ? ` · ${variantName}` : ""}</p>
+                    <p>{line.soldQty} piezas × {formatMoneyExact(pesos(line.markedPriceCents))} = {formatMoneyExact(pesos(line.soldQty * line.markedPriceCents))}</p>
+                    {allocations.map((allocation) => {
+                      const entry = entryById.get(allocation.entryId);
+                      return <p key={allocation.entryId} className="text-xs">
+                        {allocation.quantity} de la entrega del {entry ? formatDate(entry.entryDate) : "día pendiente"} · {entry?.unitCostCents === undefined ? "Costo pendiente" : `${formatMoneyExact(pesos(entry.unitCostCents))} por pieza`}
+                      </p>;
+                    })}
+                  </li>
+                );
+              })}
+              {detailCut.writeOffs?.map((loss, index) => (
+                <li key={`loss-${index}`}>Baja · {loss.qty} piezas · {loss.reason}</li>
+              ))}
+            </ul>
+            {detailCut.totals && <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <StatRow label="Venta bruta"><Money exact amount={pesos(detailCut.totals.grossSaleCents)} /></StatRow>
+              <StatRow label={`Comisión${detailCut.commissionRate === undefined ? "" : ` (${commissionPercentText(detailCut.commissionRate, detailCut.commissionRateDecimal)}%)`}`}>
+                <Money exact amount={pesos(detailCut.totals.commissionCents)} />
+              </StatRow>
+              <StatRow label={`Neto para ${activeStore.name}`}><Money exact amount={pesos(detailCut.totals.netCents)} /></StatRow>
+              <StatRow label="Costo de mercancía vendida">
+                {detailCut.totals.soldCostCents === null ? "Costo pendiente" : <Money exact amount={pesos(detailCut.totals.soldCostCents)} />}
+              </StatRow>
+              <StatRow label="Ganancia después de comisión">
+                {detailCut.totals.soldCostCents === null ? "Costo pendiente" : <Money exact amount={pesos(detailCut.totals.netCents - detailCut.totals.soldCostCents)} />}
+              </StatRow>
+              {!!detailCut.writeOffs?.length && <StatRow label="Resultado después de bajas">
+                {detailCut.totals.resultCents === null ? "Costo pendiente" : <Money exact amount={pesos(detailCut.totals.resultCents)} />}
+              </StatRow>}
+            </dl>}
+            <p className="font-semibold">Cobros registrados</p>
+            {pointOperations.filter((operation) => operation.kind === "cobro" && operation.corteId === detailCut.id).map((payment) => (
+              <p key={payment.id}>{formatDate(payment.date ?? "")} · {payment.method === "cash" ? "Efectivo" : "Transferencia"} ·
+                {payment.amountCents === undefined ? "Importe pendiente" : <Money exact amount={pesos(payment.amountCents)} />}
+              </p>
+            ))}
+            {!pointOperations.some((operation) => operation.kind === "cobro" && operation.corteId === detailCut.id) && <p>Sin cobros registrados.</p>}
+            {undoMotiveByCorte.has(detailCut.id) && <p>{undoMotiveByCorte.get(detailCut.id)}</p>}
+          </div>
+        )}
       </Dialog>
       <Dialog
         open={!!annulTarget}
@@ -1686,11 +1795,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               {originalPieces === 1 ? "pieza" : "piezas"}
               {originalBajas > 0 ? ` + ${originalBajas} de baja` : ""} · neto{" "}
               <Money exact amount={pesos(correctTarget.totals?.netCents ?? 0)} />. La corrección reemplaza la captura
-              en un solo paso: la fecha efectiva y la comisión se conservan, el original queda anulado y vinculado.
+              en un solo paso. El corte original queda vinculado para consultar su historial.
             </p>
             {reductionOnly && <p className="text-sm">Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.</p>}
             {correctError && <p role="alert" className="text-sm text-danger">{correctError}</p>}
             {invalidCorrection && <p role="alert" className="text-sm text-danger">Revisa las cantidades. Usa piezas enteras y respeta las cantidades del corte original cuando haya movimientos posteriores.</p>}
+            <TextField
+              label="Comisión del corte (%)"
+              inputMode="decimal"
+              value={correctRateText}
+              onChange={(event) => setCorrectRateText(event.target.value)}
+            />
+            {!correctRate && <p role="alert" className="text-sm text-danger">Escribe un porcentaje entre 0 y 100.</p>}
             <TextField
               label="Buscar"
               placeholder="Nombre o clave…"
@@ -1822,6 +1938,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <Button
               disabled={
                 busy ||
+                !cutRate ||
                 (!cutLines.length && !selection?.writeOffs?.length) ||
                 !isRealDate(cutDate) ||
                 !cutPlan ||
@@ -1879,10 +1996,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <TextField
               label="Comisión (%)"
               inputMode="decimal"
+              placeholder={suggestedCommission}
               value={commissionPct}
               onChange={(event) => setCommissionPct(event.target.value)}
             />
           </div>
+          {!cutRate && <p role="alert" className="text-sm text-danger">Escribe un porcentaje entre 0 y 100.</p>}
           <TextArea
             label="Observaciones"
             maxLength={500}
@@ -1901,7 +2020,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   <Money exact amount={pesos(cutPlan.totals.grossSaleCents)} />
                 </StatRow>
                 {/* #598 «tasa en el resumen»: the applied rate, never the point's suggestion unannounced. */}
-                <StatRow label={`Comisión (${Number((effectiveCommission * 100).toFixed(2))}%)`}>
+                <StatRow label={`Comisión (${commissionPercentText(cutRate?.rate ?? pointRate, cutRate?.decimal)}%)`}>
                   <Money exact amount={pesos(cutPlan.totals.commissionCents)} />
                 </StatRow>
                 <StatRow label={`Neto para ${activeStore.name}`}>

@@ -1327,6 +1327,19 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(screen.getByRole("button", { name: "Anular corte" })).toBeTruthy();
   });
 
+  it("explica el neto histórico desde las líneas y los importes guardados", () => {
+    withCorteOf3();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
+    const detail = screen.getByRole("dialog", { name: "Detalle del corte" });
+    expect(within(detail).getByText(/Cartera de piel · Café/)).toBeTruthy();
+    expect(within(detail).getByText(/Venta bruta/)).toBeTruthy();
+    expect(within(detail).getByText(/Neto para Olivia/)).toBeTruthy();
+    expect(within(detail).getAllByText("$1,632.00").length).toBeGreaterThan(0);
+  });
+
   it("recupera la captura original: cantidad por variante, disponibilidad restaurada y resumen original", () => {
     withCorteOf3();
     mount();
@@ -1373,6 +1386,22 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     // La fecha y la comisión viven en el original: el cliente no las re-envía.
     expect(mocks.correctPointCut.mock.calls[0][0].effectiveDate).toBeUndefined();
     expect(mocks.correctPointCut.mock.calls[0][0].commissionRate).toBeUndefined();
+  });
+
+  it("permite editar la comisión guardada y acepta cero en una corrección", async () => {
+    withCorteOf3();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    const input = screen.getByLabelText("Comisión del corte (%)");
+    expect(input).toHaveValue("20");
+    fireEvent.change(input, { target: { value: "0" } });
+    expect(screen.getByText(/Corregido: 3 piezas.*neto \$2,040/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Comisión acordada" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+    await screen.findByText(/Corte corregido/i);
+    expect(mocks.correctPointCut).toHaveBeenCalledWith(expect.objectContaining({ commissionRate: 0, commissionRateDecimal: "0.00" }));
   });
 
   it("corregir la variante: mover una pieza de Café a Negra viaja en las líneas", async () => {
@@ -1542,6 +1571,8 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    // #599: anulados y reemplazados stay hidden until the operator asks for them.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" }));
     expect(screen.getByText(/Este corte ya está anulado\. Motivo: Eran 2 piezas, no 3/)).toBeTruthy();
   });
 

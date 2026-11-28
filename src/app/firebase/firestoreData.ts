@@ -623,6 +623,27 @@ function pointCloseConflict(): Error {
   return error;
 }
 
+export async function updatePointCommission(
+  point: Pick<PointOfSale, "id" | "storeId" | "commissionRate" | "commissionRateDecimal">,
+  commission: { rate: number; decimal: string }
+): Promise<void> {
+  const { db } = getFirebase();
+  const ref = doc(db, "points", point.id);
+  await runTransaction(db, async (tx) => {
+    const current = await tx.get(ref);
+    if (!current.exists() || current.get("storeId") !== point.storeId) throw new Error("No se encontró este punto.");
+    if (current.get("commissionRate") !== point.commissionRate ||
+      current.get("commissionRateDecimal") !== point.commissionRateDecimal) {
+      throw new Error("La comisión del punto cambió. Vuelve a abrir la configuración para revisarla.");
+    }
+    tx.update(ref, {
+      commissionRate: commission.rate,
+      commissionRateDecimal: commission.decimal,
+      updatedAt: new Date().toISOString(),
+    });
+  });
+}
+
 /** #458: authorize the official close — IDEMPOTENT by deterministic doc id:
  * a retry (double click, reconnect) lands on the same doc and returns the
  * authorized snapshot without a second write. Firestore rules enforce

@@ -469,6 +469,7 @@ export type PointOfSale = {
   priceTierId?: string;
   /** Suggested commission fraction (0–1) confirmed per corte; pilot: 20%. */
   commissionRate?: number;
+  commissionRateDecimal?: string;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -495,6 +496,7 @@ export type PointOperation = {
   observations?: string;
   effectiveDate?: string;
   commissionRate?: number;
+  commissionRateDecimal?: string;
   lines?: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>;
   writeOffs?: Array<{ productId: string; variantId?: string; markedPriceCents: number; qty: number; reason: string }>;
   saleAllocations?: Array<{ lineIndex: number; allocations: Array<{ entryId: string; quantity: number }> }>;

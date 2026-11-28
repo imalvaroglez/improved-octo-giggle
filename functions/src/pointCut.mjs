@@ -118,19 +118,28 @@ function bumpPointCloseRevision(tx, db, storeId, date) {
   tx.set(ref, { revision: FieldValue.increment(1) }, { merge: true });
 }
 
+function requireCutCommission(rate, decimal) {
+  if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0 || rate > 1) {
+    throw new HttpsError("invalid-argument", "La comisión debe estar entre 0% y 100%.");
+  }
+  if (decimal !== undefined && (typeof decimal !== "string" ||
+    !/^(?:0(?:\.\d{1,26})?|1(?:\.0{1,26})?)$/.test(decimal) || Number(decimal) !== rate)) {
+    throw new HttpsError("invalid-argument", "Revisa el porcentaje de comisión.");
+  }
+  return decimal ?? rate;
+}
+
 export const registerPointCut = onCall(
   { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
   async (req) => {
-    const { storeId, pointId, intentId, effectiveDate, commissionRate, observations, expectedSaleAllocations, expectedWriteOffAllocations } = req.data ?? {};
+    const { storeId, pointId, intentId, effectiveDate, commissionRate, commissionRateDecimal, observations, expectedSaleAllocations, expectedWriteOffAllocations } = req.data ?? {};
     const lines = Array.isArray(req.data?.lines) ? req.data.lines : [];
     const writeOffs = Array.isArray(req.data?.writeOffs) ? req.data.writeOffs : [];
     if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
     if (typeof pointId !== "string" || !pointId) throw new HttpsError("invalid-argument", "Falta el punto de venta.");
     if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
     if (!isRealDate(effectiveDate)) throw new HttpsError("invalid-argument", "La fecha efectiva del corte no es una fecha real.");
-    if (typeof commissionRate !== "number" || !Number.isFinite(commissionRate) || commissionRate < 0 || commissionRate > 1) {
-      throw new HttpsError("invalid-argument", "La comisión debe ser una fracción entre 0 y 1.");
-    }
+    const effectiveRate = requireCutCommission(commissionRate, commissionRateDecimal);
     if (lines.length === 0 && writeOffs.length === 0) {
       throw new HttpsError("invalid-argument", "El corte no tiene ventas ni bajas.");
     }
@@ -161,7 +170,7 @@ export const registerPointCut = onCall(
       // Fresh evidence — the plan is re-derived server-side, never trusted.
       const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
       const entries = entriesSnap.docs.map((docSnap) => docSnap.data());
-      const plan = planCortePort(entries, lines, writeOffs, commissionRate, effectiveDate);
+      const plan = planCortePort(entries, lines, writeOffs, effectiveRate, effectiveDate);
       if (plan.errors.length > 0) {
         throw new HttpsError("failed-precondition", plan.errors.join(" "));
       }
@@ -208,6 +217,7 @@ export const registerPointCut = onCall(
         effectiveDate,
         ...(observations?.trim() ? { observations: observations.trim() } : {}),
         commissionRate,
+        ...(commissionRateDecimal === undefined ? {} : { commissionRateDecimal }),
         lines,
         writeOffs,
         saleAllocations: plan.saleAllocations,
@@ -577,10 +587,12 @@ export const correctPointCut = onCall(
       // that month keeps both sides out of reach (cierre cut parity).
       const sealed = await sealedPeriods(tx, db, storeId);
       assertOpenPeriod(sealed, corteSnap.get("effectiveDate"), "corregir un corte de un mes cerrado");
-      const commissionRate = corteSnap.get("commissionRate");
-      if (typeof commissionRate !== "number" || !Number.isFinite(commissionRate) || commissionRate < 0 || commissionRate > 1) {
-        throw new HttpsError("failed-precondition", "El corte original no conserva una comisión válida; no se puede corregir.");
-      }
+      const suppliedRate = req.data.commissionRate;
+      const commissionRate = suppliedRate ?? corteSnap.get("commissionRate");
+      const commissionRateDecimal = suppliedRate === undefined
+        ? corteSnap.get("commissionRateDecimal")
+        : req.data.commissionRateDecimal;
+      const effectiveRate = requireCutCommission(commissionRate, commissionRateDecimal);
 
       const cut = corteSnap.data();
       const ops = await tx.get(db.collection("pointOperations").where("pointId", "==", pointId));
@@ -606,7 +618,7 @@ export const correctPointCut = onCall(
       if (saleAllocations && writeOffAllocations) {
         const totalAvailable = adjusted.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
         const consumed = lines.reduce((sum, line) => sum + line.soldQty, 0) + writeOffs.reduce((sum, line) => sum + line.qty, 0);
-        plan = summarizeCutAllocations(entries, lines, saleAllocations, writeOffAllocations, commissionRate, totalAvailable - consumed);
+        plan = summarizeCutAllocations(entries, lines, saleAllocations, writeOffAllocations, effectiveRate, totalAvailable - consumed);
       } else {
         // The chain's own steps (annulled originals and their corrections)
         // are not later movements of the cut being corrected.
@@ -620,7 +632,7 @@ export const correctPointCut = onCall(
         if (laterMovement) {
           throw new HttpsError("failed-precondition", "Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte.");
         }
-        plan = planCortePort(adjusted, lines, writeOffs, commissionRate, cut.effectiveDate);
+        plan = planCortePort(adjusted, lines, writeOffs, effectiveRate, cut.effectiveDate);
       }
       if (plan.errors.length > 0) {
         throw new HttpsError("failed-precondition", plan.errors.join(" "));
@@ -655,6 +667,7 @@ export const correctPointCut = onCall(
         replacesCorteId: corteId,
         effectiveDate: corteSnap.get("effectiveDate"),
         commissionRate,
+        ...(commissionRateDecimal === undefined ? {} : { commissionRateDecimal }),
         lines,
         writeOffs,
         saleAllocations: plan.saleAllocations,
