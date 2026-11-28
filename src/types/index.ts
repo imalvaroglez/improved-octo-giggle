@@ -515,7 +515,7 @@ export type PointOperation = {
   id: string;
   storeId: string;
   pointId: string;
-  kind: "first_surtido" | "surtido" | "retiro" | "corte" | "cobro" | "anulacion";
+  kind: "first_surtido" | "surtido" | "retiro" | "corte" | "cobro" | "anulacion" | "correccion";
   intentionId?: string;
   confirmedBy: string;
   confirmedAt: string;
@@ -531,7 +531,7 @@ export type PointOperation = {
   /** #461: lines/write-offs carry the exact color×talla combination they
    * moved — same dimension key as the point entries they consume. */
   lines?: Array<{ productId: string; variantId?: string; variantSizeId?: string; markedPriceCents: number; soldQty: number }>;
-  writeOffs?: Array<{ productId: string; variantId?: string; variantSizeId?: string; qty: number; reason: string }>;
+  writeOffs?: Array<{ productId: string; variantId?: string; variantSizeId?: string; markedPriceCents?: number; qty: number; reason: string }>;
   saleAllocations?: Array<{ lineIndex: number; allocations: Array<{ entryId: string; quantity: number }> }>;
   writeOffAllocations?: Array<{ lineIndex: number; allocations: Array<{ entryId: string; quantity: number }> }>;
   totals?: {
@@ -551,8 +551,14 @@ export type PointOperation = {
   amountCents?: number;
   method?: "cash" | "transfer";
   date?: string;
-  // anulacion
+  // anulacion / correccion
   motive?: string;
+  /** #583 correccion: the replacement corte this original points to. */
+  replacedByCorteId?: string;
+  /** #583 correccion: on the replacement corte, the original it corrects. */
+  replacesCorteId?: string;
+  /** #583 correccion: the corte the correction op rewrote (newCorteId links forward). */
+  newCorteId?: string;
   // retiro: which entries the returned pieces left (FIFO evidence).
   entryAllocations?: Array<{ entryId: string; quantity: number }>;
   originOperationId?: string;
@@ -591,6 +597,43 @@ export type PointEntry = {
   originOrderId?: string;
   createdAt: string;
   updatedAt: string;
+};
+
+/** #524 Exhibidores tab — one fixture piece (display furniture) assigned to a
+ * point of sale. Operational registry ONLY, separate from cash, cortes,
+ * monthly close and merchandise inventory. One doc per piece (grouped by
+ * delivery line in the UI); the ONLY writers are the trusted callables, so
+ * rules deny every client write. Money is exact cents; `unitCostCents`
+ * absent = valuation pending. Physical dates are day-granularity. */
+export type PointExhibitor = {
+  id: string;
+  storeId: string;
+  pointId: string;
+  /** Delivery intent id: groups every piece of one entrega. */
+  deliveryId: string;
+  /** Row within the entrega — pieces of a row share name and unit cost. */
+  lineIndex: number;
+  /** Row name snapshot («Tabla plegable»), readable after any rename. */
+  name: string;
+  /** Physical delivery date (YYYY-MM-DD). */
+  deliveredAt: string;
+  /** True when the entrega carried the «Entrega de apertura» flag. */
+  opening: boolean;
+  /** Known unit cost, cents; absent = pending valuation. */
+  unitCostCents?: number;
+  /** Who registered the entrega (uid), stamped by the callable. */
+  deliveredBy: string;
+  createdAt: string;
+  updatedAt?: string;
+  /** Cost confirmation evidence; once set, the cost is immutable audit. */
+  costConfirmedBy?: string;
+  costConfirmedAt?: string;
+  /** Physical withdrawal date; absent = still assigned to the point. */
+  withdrawnAt?: string;
+  /** Who withdrew the piece (uid). */
+  withdrawnBy?: string;
+  /** Groups the pieces of one withdrawal intent. */
+  withdrawalIntentionId?: string;
 };
 
 /** How money was received. "unknown" is ONLY for the inherited legacy deposit
@@ -696,7 +739,13 @@ export type OrderIncidentEvent = {
     | "returned_to_sale"
     /** #203: the pending refund was actually handed back to the clienta
      * (releases the credit block exactly once; detail.refundExecutedCents). */
-    | "refund_executed";
+    | "refund_executed"
+    /** #560: the clienta backed out BEFORE any fact happened — nothing was
+     * received, replaced or refunded. The incident stays in history with who,
+     * when and why (detail.reason, mandatory); the agreed-but-unexecuted
+     * resolution stops having effects and the line no longer blocks the
+     * editor. Rejected once any executed fact exists (confirmed and beyond). */
+    | "closed_no_change";
   /** Event-specific evidence (amounts in exact cents, ids, motive). */
   detail?: Record<string, string | number>;
 };
@@ -1213,11 +1262,13 @@ export type AppState = {
   supplierLinks?: SupplierProductLink[];
   /** #132: confirmed monthly reseller rankings (append-only, owner-only). */
   rankingConfirmations?: RankingConfirmation[];
-  /** #524: physical points of sale (config), their stock entries and the
-   * auditable operation evidence (cortes, cobros, anulaciones, conversiones). */
+  /** #524: physical points of sale (config), their stock entries, the
+   * auditable operation evidence (cortes, cobros, anulaciones, conversiones)
+   * and the Exhibidores registry (operational, separate from money flows). */
   points: PointOfSale[];
   pointEntries: PointEntry[];
   pointOperations: PointOperation[];
+  pointExhibitors: PointExhibitor[];
 };
 
 export type { SupplierProductLink };

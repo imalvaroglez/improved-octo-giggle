@@ -1,5 +1,98 @@
 [
   {
+    "version": "1.24.4",
+    "date": "2026.11.28",
+    "title": "Captura más clara al surtir un punto",
+    "notes": [
+      "Puntos de venta. En «Surtir del almacén», cada producto o variante muestra la cantidad, el precio de etiqueta y «Agregar» en la misma fila cuando usas una computadora.",
+      "«Piezas para surtir» aparece debajo de los resultados. Puedes seguir buscando mientras revisas lo que agregaste y surtir todas las piezas con una sola confirmación."
+    ]
+  },
+  {
+    "version": "1.24.3",
+    "date": "2026.11.27",
+    "title": "Corrige el corte de tu punto sin volver a capturar",
+    "notes": [
+      "Puntos de venta. Si capturaste mal un corte —por ejemplo, anotaste 3 piezas vendidas y eran 2—, ahora lo corriges desde la ficha del punto: cada corte aparece en una lista con su fecha, estado e importe, y «Corregir corte» te regresa la captura tal como la hiciste.",
+      "Antes de confirmar ves qué cambia: cuántas piezas quedan en el punto y el monto nuevo por cobrar, junto al original. Escribes el motivo y el corte queda corregido en un solo paso, sin anular y recapturar todo.",
+      "El corte original no se pierde: queda marcado como corregido, con su motivo a la vista y ligado al reemplazo. Si el corte ya tiene cobro, ya hubo movimientos después o el mes ya está cerrado, la ficha te lo explica en lugar de ofrecer la corrección.",
+      "El cobro sigue disponible para todo corte pendiente, aunque ya no se pueda corregir; y la anulación sigue ahí para cortes capturados dos veces."
+    ]
+  },
+  {
+    "version": "1.24.2",
+    "date": "2026.11.27",
+    "title": "Recuperas tu captura si el pedido ya estaba guardado",
+    "notes": [
+      "Pedidos. Si al guardar un pedido nuevo la app te avisa que ya está guardado —porque un guardado anterior quedó a medias—, el aviso ya no habla de «otro dispositivo»: ves el pedido guardado (folio, clienta, estado, piezas y total) y tu captura sigue abierta e intacta.",
+      "Al volver a guardar, ese mismo pedido se actualiza con lo que tienes en pantalla: sin duplicados y sin apartar existencias dos veces. Repetir un guardado ya confirmado no crea otro pedido.",
+      "Una edición realmente desactualizada sigue bloqueada, pero ahora puedes consultar la versión vigente sin perder tu captura."
+    ]
+  },
+  {
+    "version": "1.24.1",
+    "date": "2026.11.27",
+    "title": "Surtido directo con variantes y captura en lote",
+    "notes": [
+      "Puntos de venta. Para llenar un punto desde el almacén, «Surtir del almacén» es ahora la acción principal de la ficha: buscas por producto o color y cada diseño aparece una sola vez, con sus variantes en renglones propios — existencia, cantidad, precio sugerido y «Agregar».",
+      "Lo que agregas se queda visible en «Piezas para surtir» mientras cambias de búsqueda: editas cantidades y precios, quitas renglones y confirmas todo el conjunto en una sola operación. Si un renglón está mal, la app te dice qué corregir y no se mueve ninguna pieza.",
+      "En escritorio la ventana es más ancha para ver resultados y captura al mismo tiempo; en el celular se acomoda en una sola columna. El punto queda abierto tras surtir, listo para cortes y retiros."
+    ]
+  },
+  {
+    "version": "1.24.0",
+    "date": "2026.11.27",
+    "title": "Los adeudos anteriores, a la vista al cobrar",
+    "notes": [
+      "Cobros. Al consultar cuánto cobrar, junto al saldo del pedido ves cuánto viene de pedidos anteriores de la misma clienta y cuánto queda por cobrar en total — en el editor del pedido y en la hoja de Cobros.",
+      "Cada adeudo muestra el pedido que lo originó, con su referencia, estado e importe, y «Ver pedido» te lleva directo a él. El total descuenta una sola vez el saldo a favor disponible de la clienta.",
+      "Sólo visibilidad: no se registran cobros ni se mueve deuda; cada cobro sigue viviendo en su propio pedido."
+    ]
+  },
+  {
+    "version": "1.23.1",
+    "date": "2026.11.26",
+    "title": "Estrategia recuerda tus cambios y el arranque avisa si falla",
+    "notes": [
+      "Estrategia. Puedes retomar los cambios sin guardar de tu tabla de precios al volver a la categoría o recargar. Si la tabla cambió en otra sesión, Store OS conserva tu borrador y te pide confirmar antes de reemplazarla.",
+      "Inicio de sesión. Si Store OS no puede cargar tus tiendas, muestra un aviso claro y te ofrece «Reintentar»."
+    ]
+  },
+  {
+    "version": "1.23.0",
+    "date": "2026.11.26",
+    "title": "Puntos de venta físicos",
+    "notes": [
+      "Llega «Puntos de venta» en el menú Ventas para tiendas con inventario: cada punto muestra sus piezas, su último corte y lo pendiente de cobrar, y su ficha reúne el corte, el surtido desde el almacén, el retiro y el historial.",
+      "Con «Usar como surtido inicial» un pedido confirmado se vuelve el primer surtido de un punto, tras revisar en una vista previa punto, fecha, piezas y precios. El pedido queda como historial con la leyenda «Mercancía en …» y sale de «Falta cobrar».",
+      "En cada visita, «Registrar corte» parte de las existencias del punto: capturas sólo lo vendido y las bajas con motivo, y ves qué piezas quedan, venta bruta, comisión, neto a cobrar y resultado. «Registrar cobro» guarda el cobro en su fecha real, en el momento o después.",
+      "La pestaña «Exhibidores» lleva el mobiliario que entregas a cada punto: costo de apertura, costo de lo asignado y retiro de piezas con su historial.",
+      "El Cierre mensual suma la venta de los puntos con su comisión como gasto y las bajas como pérdida; los Cobros y la Caja registrada incluyen lo cobrado en cada punto."
+    ]
+  },
+  {
+    "version": "1.22.0",
+    "date": "2026.11.26",
+    "title": "Cerrar un cambio que no se realizó",
+    "notes": [
+      "En la incidencia de un pedido, «Cerrar sin cambio» deja sin efecto la solución acordada cuando la clienta desistió antes de que pasara algo: pide el motivo y guarda quién la cerró y cuándo.",
+      "Tras cerrarla, el renglón que se había agregado solo para ese cambio vuelve a poder quitarse, y el resumen del pedido muestra «A favor» junto a Total, Recibido y Saldo para ver el efecto antes de guardar.",
+      "El cobro original no se toca. Si la clienta ya recibió la pieza, el reemplazo o su reembolso, la incidencia sigue protegida y no se puede cerrar así."
+    ]
+  },
+  {
+    "version": "1.21.2",
+    "date": "2026.11.25",
+    "title": "Pedidos a un toque y cambio de tienda sin bloqueos",
+    "notes": [
+      "En Inicio, tocar la tarjeta de un pedido abre ese pedido exacto; «← Inicio» te regresa sin pasar por la lista.",
+      "«Preparar» pide confirmación con folio, clienta y productos —con sus cantidades— antes de avanzar el pedido, en Inicio y en Pedidos; cancelar lo deja igual.",
+      "«Marcar listo» avisa qué pedido guardó, como ya ocurría en la lista.",
+      "El menú de «Cambiar tienda» se cierra al tocar fuera o con Escape; elegir tu tienda ya no deja la app trabada.",
+      "Con el selector «¿Quién opera hoy?» abierto, una actualización desde otra sesión ya no te cambia de tienda."
+    ]
+  },
+  {
     "version": "1.21.1",
     "date": "2026.11.23",
     "title": "Precios por categoría más claros",

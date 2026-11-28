@@ -44,17 +44,28 @@ import type {
   RegisterPointCutPaymentResult,
   AnnulPointCutParams,
   AnnulPointCutResult,
+  CorrectPointCutParams,
+  CorrectPointCutResult,
 } from "./firebase/pointFunctions";
 import {
   registerPointCutTrusted,
   registerPointCutPaymentTrusted,
   annulPointCutTrusted,
+  correctPointCutTrusted,
   stockPointTrusted,
   withdrawFromPointTrusted,
+  deliverExhibitorsTrusted,
+  confirmExhibitorCostTrusted,
+  withdrawExhibitorsTrusted,
   type StockPointLine,
   type StockPointResult,
   type WithdrawLine,
   type WithdrawResult,
+  type DeliverExhibitorLine,
+  type DeliverExhibitorsResult,
+  type ConfirmExhibitorCostResult,
+  type WithdrawExhibitorLine,
+  type WithdrawExhibitorsResult,
 } from "./firebase/pointFunctions";
 import {
   ensureStoreFinancials,
@@ -311,8 +322,15 @@ export function reducer(state: AppState, action: Action): AppState {
           return reconcileOrderPayments(business, current);
         }),
       } : action.state;
-      return state.activeStoreId && incoming.stores.some((s) => s.id === state.activeStoreId)
-        ? { ...incoming, activeStoreId: state.activeStoreId } : incoming;
+      // #543: with the stores already loaded, an EMPTY selection means the
+      // person is choosing right now («Cambiar tienda» opened the chooser).
+      // A sync landing in that instant used to close it and put her in a
+      // store she did not pick. The first load (no stores yet) still takes
+      // the synced selection.
+      const choosing = !state.activeStoreId && state.stores.length > 0;
+      return choosing || (state.activeStoreId && incoming.stores.some((s) => s.id === state.activeStoreId))
+        ? { ...incoming, activeStoreId: state.activeStoreId }
+        : incoming;
     }
     case "UPSERT_SUPPLIER_LINK": {
       // #211: replace-by-id — an idempotent retry never duplicates.
@@ -475,11 +493,40 @@ type StoreContextValue = {
   registerPointCutPayment: (params: RegisterPointCutPaymentParams) => Promise<RegisterPointCutPaymentResult>;
   /** #524: annul the latest unpaid corte (motive required). */
   annulPointCut: (params: AnnulPointCutParams) => Promise<AnnulPointCutResult>;
+  /** #583: correct the latest unpaid corte's capture in one atomic
+   * replacement (motive required; date/commission stay the original's). */
+  correctPointCut: (params: CorrectPointCutParams) => Promise<CorrectPointCutResult>;
   /** #524: move available warehouse pieces to the point (label price
    * confirmed by the operator); republishes public availability after. */
-  stockPoint: (params: { storeId: string; pointId: string; physicalDate: string; lines: StockPointLine[] }) => Promise<StockPointResult>;
+  stockPoint: (params: { storeId: string; pointId: string; physicalDate: string; intentId: string; lines: StockPointLine[] }) => Promise<StockPointResult>;
   /** #524: return sellable pieces from the point to their exact variant. */
-  withdrawFromPoint: (params: { storeId: string; pointId: string; lines: WithdrawLine[] }) => Promise<WithdrawResult>;
+  withdrawFromPoint: (params: { storeId: string; pointId: string; intentId: string; lines: WithdrawLine[] }) => Promise<WithdrawResult>;
+  /** #524 Exhibidores: register one fixture delivery (rows of name + pieces
+   * + optional unit cost; apertura flag) through the trusted callable. */
+  deliverPointExhibitors: (params: {
+    storeId: string;
+    pointId: string;
+    intentId: string;
+    physicalDate: string;
+    opening: boolean;
+    lines: DeliverExhibitorLine[];
+  }) => Promise<DeliverExhibitorsResult>;
+  /** #524 Exhibidores: seal the pending unit cost of pieces (immutable once
+   * confirmed; same value = idempotent no-op). */
+  confirmExhibitorCost: (params: {
+    storeId: string;
+    pointId: string;
+    items: Array<{ exhibitorId: string; unitCostCents: number }>;
+  }) => Promise<ConfirmExhibitorCostResult>;
+  /** #524 Exhibidores: retire assigned pieces (oldest of each row first),
+   * keeping the full history. Operational registry only. */
+  withdrawPointExhibitors: (params: {
+    storeId: string;
+    pointId: string;
+    intentId: string;
+    physicalDate: string;
+    lines: WithdrawExhibitorLine[];
+  }) => Promise<WithdrawExhibitorsResult>;
   deleteExpense: (expenseId: string) => Promise<void>;
   assignExpense: (
     expense: LooseExpense,
@@ -1424,10 +1471,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // stale edit of THIS order aborts with StaleOrderError. Local state
       // commits only on success, so a failed save leaves no phantom order and
       // the retry the toast invites replays the FULL delta set.
+      // #552: an EXPLICIT expectedRevision (even null — "I believe I'm
+      // creating") is the caller's contract; ?? would swallow that null and
+      // substitute the shell's revision, turning a recoverable already-saved
+      // create into a misleading cross-device conflict.
+      const callerRevision = options && "expectedRevision" in options ? options.expectedRevision : undefined;
       const result = await saveOrderWithStockTx(
         currentUser,
         nextOrder,
-        options?.expectedRevision ?? (prev ? (order.revision ?? 0) : null),
+        callerRevision !== undefined ? callerRevision : prev ? (order.revision ?? 0) : null,
         options?.mutationId ?? uid("mutation"),
         {
           confirmDeliveredWithBalance: options?.confirmDeliveredWithBalance,
@@ -1726,9 +1778,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       requireAuthenticatedUser();
       return annulPointCutTrusted(params);
     },
+    correctPointCut: async (params) => {
+      requireAuthenticatedUser();
+      return correctPointCutTrusted(params);
+    },
     stockPoint: async (params) => {
       requireAuthenticatedUser();
-      const result = await stockPointTrusted({ ...params, intentId: uid() });
+      const result = await stockPointTrusted(params);
       // #524: warehouse stock moved — keep the public catalog's availability
       // in step (retryable alone through the sync notice, never blocking the
       // movement itself).
@@ -1743,7 +1799,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     withdrawFromPoint: async (params) => {
       requireAuthenticatedUser();
-      const result = await withdrawFromPointTrusted({ ...params, intentId: uid() });
+      const result = await withdrawFromPointTrusted(params);
       const store = state.stores.find((candidate) => candidate.id === params.storeId);
       if (store && result.withdrawn) {
         const changed = [...new Set(params.lines.map((line) => line.productId))];
@@ -1752,6 +1808,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         );
       }
       return result;
+    },
+    // #524 Exhibidores: operational registry — no stock, no public catalog
+    // projection, no money path. The pieces land via the entity listeners.
+    deliverPointExhibitors: async (params) => {
+      requireAuthenticatedUser();
+      return deliverExhibitorsTrusted(params);
+    },
+    confirmExhibitorCost: async (params) => {
+      requireAuthenticatedUser();
+      return confirmExhibitorCostTrusted(params);
+    },
+    withdrawPointExhibitors: async (params) => {
+      requireAuthenticatedUser();
+      return withdrawExhibitorsTrusted(params);
     },
     saveExpense: async (expense) => {
       requireAuthenticatedUser();
@@ -1809,7 +1879,8 @@ export function emptyAppState(): AppState {
   return { stores: [], activeStoreId: null, products: [], categories: [], suppliers: [], purchases: [], customers: [], orders: [], expenses: [],
   points: [],
   pointEntries: [],
-  pointOperations: [], supplierLinks: [] };
+  pointOperations: [],
+  pointExhibitors: [], supplierLinks: [] };
 }
 
 export function useStore(): StoreContextValue {

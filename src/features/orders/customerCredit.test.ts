@@ -6,6 +6,7 @@ import {
   ordersForCustomer,
   pendingCents,
   planCreditApplications,
+  priorDebtsView,
 } from "./customerCredit";
 import type { Order } from "../../types";
 
@@ -166,5 +167,185 @@ describe("ordersForCustomer + customerBalanceSummary (the clienta view)", () => 
     const rowB = summary.orders.find((o) => o.orderId === "b")!;
     expect(rowB.pendingCents).toBe(18500);
     expect(rowB.creditAppliedCents).toBe(1500);
+  });
+});
+
+// ── #560: la corrección del renglón tras el cierre «Sin cambio» ──────────────
+describe("corrección del renglón tras cierre sin cambio (#560)", () => {
+  const closedNoChangeIncident = {
+    id: "inc1",
+    lineId: "l30",
+    productId: "p30",
+    productName: "Aro cambio",
+    quantity: 1,
+    reason: "Piedra fallada",
+    originalUnitPriceCents: 3000,
+    events: [
+      { id: "e1", kind: "opened" as const, at: "2026-11-20T10:00:00Z", by: "fer" },
+      { id: "e2", kind: "closed_no_change" as const, at: "2026-11-21T10:00:00Z", by: "fer", detail: { reason: "La clienta ya no quiere el cambio" } },
+    ],
+  };
+
+  it("regresión $790 cobrados $820: al retirar el renglón de $30 quedan $60 de excedente; con $30 ya aplicados, quedan $30", () => {
+    // Antes de corregir: total $790, recibido $820 → saldo a favor $30.
+    const uncorrected = priced("a", 790, 820, "2026-11-20T10:00:00Z");
+    expect(creditAvailableCents(uncorrected)).toBe(3000);
+    // Los $30 ya se aplicaron a otro pedido → nada disponible todavía.
+    expect(creditAvailableCents({ ...uncorrected, creditConsumedCents: 3000 })).toBe(0);
+    // Tras el cierre sin cambio la operadora retira el renglón: total $760.
+    // El cobro original queda intacto → excedente real $60, $30 adicionales.
+    const corrected = priced("a", 760, 820, "2026-11-20T10:00:00Z", {
+      incidents: [closedNoChangeIncident] as Order["incidents"],
+    });
+    expect(creditAvailableCents(corrected)).toBe(6000);
+    expect(creditAvailableCents({ ...corrected, creditConsumedCents: 3000 })).toBe(3000);
+  });
+
+  it("el reembolso acordado y luego anulado por el cierre no bloquea el crédito", () => {
+    const anulledRefund = priced("a", 760, 820, "2026-11-20T10:00:00Z", {
+      incidents: [{
+        ...closedNoChangeIncident,
+        resolution: { kind: "refund", saleAdjustmentUnitCents: 3000, refundOwedCents: 3000, destination: "refund_pending" },
+      }] as Order["incidents"],
+    });
+    expect(creditAvailableCents(anulledRefund)).toBe(6000);
+  });
+
+  it("el crédito reconciliado se aplica al siguiente pedido elegible (#189)", () => {
+    const corrected = priced("a", 760, 820, "2026-11-20T10:00:00Z", {
+      creditConsumedCents: 3000,
+      incidents: [closedNoChangeIncident] as Order["incidents"],
+    });
+    const next = priced("n", 50, 0, "2026-11-22T10:00:00Z");
+    expect(planCreditApplications([next, corrected])).toEqual([
+      { fromOrderId: "a", toOrderId: "n", amountCents: 3000 },
+    ]);
+    // Tras la aplicación (acumuladores espejo #189 escritos en la misma
+    // transacción), el destino debe $20 y el plan queda vacío (idempotente).
+    const applied = { ...next, creditAppliedCents: 3000 };
+    const consumed = { ...corrected, creditConsumedCents: 6000 };
+    expect(pendingCents(applied)).toBe(2000);
+    expect(planCreditApplications([applied, consumed])).toEqual([]);
+  });
+});
+
+// ── #559: adeudos anteriores al consultar cuánto cobrar ─────────────────────
+describe("priorDebtsView (#559)", () => {
+  // The reported case: a prior $850 order with $750 received left $100 owed;
+  // consulting a NEW $350 order must show both figures next to its saldo.
+  const prior = priced("prior", 850, 750, "2026-11-20T10:00:00Z"); // pending 10000
+
+  it("the reported case: the $100 prior debt is a traceable row, oldest first", () => {
+    const view = priorDebtsView([prior], "store_a", "clienta_1", "nuevo");
+    expect(view.priorPendingCents).toBe(10000);
+    expect(view.rows).toEqual([{ orderId: "prior", orderStatus: "confirmed", pendingCents: 10000 }]);
+  });
+
+  it("each prior order counts once (partial payments included) and the current order is excluded", () => {
+    const older = priced("older", 200, 0, "2026-11-18T10:00:00Z");
+    const newer = priced("newer", 100, 40, "2026-11-25T10:00:00Z"); // partial payment → pending 6000
+    const current = priced("current", 350, 0, "2026-11-26T10:00:00Z");
+    const view = priorDebtsView([prior, older, newer, current], "store_a", "clienta_1", "current");
+    expect(view.rows.map((row) => row.orderId)).toEqual(["older", "prior", "newer"]);
+    expect(view.priorPendingCents).toBe(20000 + 10000 + 6000);
+  });
+
+  it("settled, cancelled and converted priors are not adeudos; delivered with authorized balance IS", () => {
+    const settled = priced("settled", 300, 300, "2026-11-19T10:00:00Z");
+    const cancelled = priced("cx", 500, 0, "2026-11-19T11:00:00Z", { orderStatus: "cancelled" });
+    const converted = priced("cv", 500, 0, "2026-11-19T12:00:00Z", { convertedToPointId: "point_x" });
+    const deliveredWithBalance = priced("dwb", 400, 250, "2026-11-19T13:00:00Z", {
+      orderStatus: "delivered",
+      deliveredWithBalanceCents: 15000,
+    });
+    const view = priorDebtsView([settled, cancelled, converted, deliveredWithBalance], "store_a", "clienta_1", "actual");
+    expect(view.rows.map((row) => row.orderId)).toEqual(["dwb"]);
+    expect(view.rows[0].orderStatus).toBe("delivered");
+    expect(view.priorPendingCents).toBe(15000);
+  });
+
+  it("never mixes clientas or stores", () => {
+    const otherStore = { ...priced("os", 900, 0, "2026-11-19T10:00:00Z"), storeId: "store_b" };
+    const otherCustomer = { ...priced("oc", 900, 0, "2026-11-19T10:00:00Z"), customerId: "clienta_2" };
+    expect(priorDebtsView([otherStore, otherCustomer], "store_a", "clienta_1", "actual").rows).toEqual([]);
+  });
+
+  it("exposes her OTHER orders' available credit so the caller nets it exactly once (#189)", () => {
+    const surplus = priced("surplus", 100, 115, "2026-11-01T10:00:00Z"); // credit 1500
+    const debt = priced("debt", 200, 0, "2026-11-02T10:00:00Z"); // pending 20000
+    const view = priorDebtsView([surplus, debt], "store_a", "clienta_1", "actual");
+    expect(view.priorPendingCents).toBe(20000);
+    expect(view.priorCreditCents).toBe(1500);
+  });
+
+  it("credit already applied to a prior order is never counted twice", () => {
+    // The surplus was consumed by the prior debt: its pending is already net
+    // of the application, and the consumed credit is not available again.
+    const surplus = priced("s", 100, 115, "2026-11-01T10:00:00Z", { creditConsumedCents: 1500 });
+    const debt = priced("d", 200, 0, "2026-11-02T10:00:00Z", { creditAppliedCents: 1500 }); // pending 18500
+    const view = priorDebtsView([surplus, debt], "store_a", "clienta_1", "actual");
+    expect(view.priorPendingCents).toBe(18500);
+    expect(view.priorCreditCents).toBe(0);
+  });
+
+  it("a converted order's stray credit is not surfaced as available (#524)", () => {
+    const convertedSurplus = priced("cs", 100, 115, "2026-11-01T10:00:00Z", { convertedToPointId: "p" });
+    expect(priorDebtsView([convertedSurplus], "store_a", "clienta_1", "actual").priorCreditCents).toBe(0);
+  });
+
+  it("nets to exactly the clienta view's netCents — allocation-independent (#189)", () => {
+    // Whatever order the oldest-first compensation lands on, the TOTAL the
+    // operator must collect is the same: Σ pending − Σ available credit.
+    const current = priced("current", 350, 0, "2026-11-26T10:00:00Z");
+    const orders = [prior, priced("favor", 100, 115, "2026-11-01T10:00:00Z"), current];
+    const view = priorDebtsView(orders, "store_a", "clienta_1", "current");
+    const panelTotal = view.priorPendingCents + pendingCents(current)
+      - view.priorCreditCents - creditAvailableCents(current);
+    expect(panelTotal).toBe(customerBalanceSummary(orders, "store_a", "clienta_1").netCents); // 350 + 100 − 15
+  });
+});
+
+// ── #524: a converted order is history — it never gives, receives or owes credit
+describe("converted orders stay out of the saldo a favor compensation (#524)", () => {
+  const origin = priced("origin", 760, 820, "2026-11-01T10:00:00Z"); // credit 6000
+  // Its sale and cobro live in the point's cut; on paper it still "owes" 500000.
+  const converted = priced("converted", 5000, 0, "2026-11-02T10:00:00Z", { convertedToPointId: "point_a" });
+  const next = priced("next", 500, 0, "2026-11-03T10:00:00Z"); // the real debt: pending 50000
+
+  it("the credit reaches the next real order, never the converted one (release repro)", () => {
+    // Older than `next`, the converted order used to soak up the $60 first.
+    expect(planCreditApplications([origin, converted, next])).toEqual([
+      { fromOrderId: "origin", toOrderId: "next", amountCents: 6000 },
+    ]);
+  });
+
+  it("a converted order holding a surplus never acts as a credit source", () => {
+    const convertedCredit = priced("cc", 100, 115, "2026-11-01T10:00:00Z", { convertedToPointId: "point_a" }); // surplus 1500
+    expect(planCreditApplications([convertedCredit, next])).toEqual([]);
+  });
+
+  it("the clienta view reports it like a cancelled order: nothing pending, no credit, no totals", () => {
+    const summary = customerBalanceSummary([origin, converted, next], "store_a", "clienta_1");
+    expect(summary.orders.map((o) => o.orderId)).toEqual(["origin", "converted", "next"]); // still listed as history
+    expect(summary.orders.find((o) => o.orderId === "converted")).toMatchObject({ pendingCents: 0, creditCents: 0 });
+    expect(summary.pendingCents).toBe(50000); // `next` only
+    expect(summary.creditCents).toBe(6000); // `origin` only
+    expect(summary.netCents).toBe(44000);
+  });
+
+  it("a stray application that landed on a converted order is evidence, never debt", () => {
+    // Written before this rule existed (the release repro): origin's $60 sits
+    // on the converted order. It stays visible for its restitution through
+    // releaseCredit, without turning the converted order into what she owes.
+    const stray = customerBalanceSummary(
+      [{ ...origin, creditConsumedCents: 6000 }, { ...converted, creditAppliedCents: 6000 }, next],
+      "store_a", "clienta_1",
+    );
+    expect(stray.orders.find((o) => o.orderId === "converted")).toMatchObject({
+      pendingCents: 0, creditCents: 0, creditAppliedCents: 6000,
+    });
+    expect(stray.pendingCents).toBe(50000); // `next` only
+    expect(stray.creditCents).toBe(0); // origin's surplus is parked on the converted order
+    expect(stray.netCents).toBe(50000);
   });
 });

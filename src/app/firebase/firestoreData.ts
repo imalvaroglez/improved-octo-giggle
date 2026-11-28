@@ -68,11 +68,13 @@ import { applyCreditTrusted, releaseCreditTrusted } from "./creditFunctions";
 import { convertOrderTrusted, type ConvertOrderResult } from "./pointFunctions";
 import { IncidentEvidenceError, agreedSolutionStuckReason, incidentEvidenceError, incidentState } from "../../features/orders/incidents";
 import { reconcileIncidentMoney, restitutionReleasedCents } from "../../features/orders/incidentMoney";
-import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOfSale, PointOperation } from "../../types";
+import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOfSale, PointExhibitor, PointOperation } from "../../types";
 import { formatMoneyExact, publicPrice } from "../../lib/money";
 import { tiersForStore, defaultTier } from "../../lib/pricing";
 
 /** Private writes may succeed before this public projection is denied/fails. */
+import { emptySnapshotFromCacheIsFailure, STARTUP_LOAD_ERROR } from "./startupOutage";
+
 export class PublicCatalogProjectionError extends Error {
   readonly originalError?: unknown;
 
@@ -90,8 +92,9 @@ export class PublicCatalogProjectionError extends Error {
 
 export const COLLECTIONS = ["stores", "products", "categories", "suppliers", "purchases", "customers", "orders", "expenses", "points"] as const;
 // #524: point-of-sale config (client-savable via saveEntity) + evidence
-// (callable-only writes; never in COLLECTIONS).
-const POINT_LISTENERS = ["points", "pointEntries", "pointOperations"] as const;
+// (callable-only writes; never in COLLECTIONS) — merchandise entries and
+// operations, plus the Exhibidores registry (pointExhibitors).
+const POINT_LISTENERS = ["points", "pointEntries", "pointOperations", "pointExhibitors"] as const;
 type CollectionName = (typeof COLLECTIONS)[number];
 
 /** Load all cloud data visible to the user. */
@@ -104,10 +107,14 @@ export async function loadCloudState(user: AppUser): Promise<AppState> {
   let stores: Store[] = [];
   if (user.role === "super_admin") {
     const snap = await getDocs(collection(db, "stores"));
+    // #554: an empty answer served from cache means the backend was
+    // unreachable and nothing is cached — a load FAILURE, not "no stores".
+    if (emptySnapshotFromCacheIsFailure(snap)) throw new Error(STARTUP_LOAD_ERROR);
     stores = snap.docs.map((d) => ({ ...(d.data() as Store), id: d.id }));
   } else {
     const q = query(collection(db, "stores"), where("memberUids", "array-contains", user.uid));
     const snap = await getDocs(q);
+    if (emptySnapshotFromCacheIsFailure(snap)) throw new Error(STARTUP_LOAD_ERROR);
     stores = snap.docs.map((d) => ({ ...(d.data() as Store), id: d.id }));
   }
 
@@ -116,7 +123,7 @@ export async function loadCloudState(user: AppUser): Promise<AppState> {
   // Fetch each entity collection scoped to the accessible stores. For a
   // super_admin this is the full collection (no `in`-query size limit); for
   // members it remains scoped to their store set.
-  async function forStores<T extends { storeId: string }>(name: "products" | "categories" | "suppliers" | "purchases" | "customers" | "orders" | "expenses" | "supplierLinks" | "rankingConfirmations" | "points" | "pointEntries" | "pointOperations"): Promise<T[]> {
+  async function forStores<T extends { storeId: string }>(name: "products" | "categories" | "suppliers" | "purchases" | "customers" | "orders" | "expenses" | "supplierLinks" | "rankingConfirmations" | "points" | "pointEntries" | "pointOperations" | "pointExhibitors"): Promise<T[]> {
     if (storeIds.length === 0) return [];
     const q = user.role === "super_admin"
       ? collection(db, name)
@@ -125,7 +132,7 @@ export async function loadCloudState(user: AppUser): Promise<AppState> {
     return snap.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
   }
 
-  const [products, categories, suppliers, purchases, customers, orders, expenses, supplierLinks, rankingConfirmations, points, pointEntries, pointOperations] = await Promise.all([
+  const [products, categories, suppliers, purchases, customers, orders, expenses, supplierLinks, rankingConfirmations, points, pointEntries, pointOperations, pointExhibitors] = await Promise.all([
     forStores<Product>("products"),
     forStores<Category>("categories"),
     forStores<Supplier>("suppliers"),
@@ -136,10 +143,11 @@ export async function loadCloudState(user: AppUser): Promise<AppState> {
     // #211: confirmed supplier-code associations, same store scoping.
     forStores<SupplierProductLink>("supplierLinks" as never),
     forStores<RankingConfirmation>("rankingConfirmations" as never),
-    // #524: points of sale and their stock evidence.
+    // #524: points of sale, their stock evidence and the Exhibidores registry.
     forStores<PointOfSale>("points"),
     forStores<PointEntry>("pointEntries"),
     forStores<PointOperation>("pointOperations"),
+    forStores<PointExhibitor>("pointExhibitors"),
   ]);
 
   return {
@@ -157,6 +165,7 @@ export async function loadCloudState(user: AppUser): Promise<AppState> {
     points,
     pointEntries,
     pointOperations,
+    pointExhibitors,
   };
 }
 
@@ -207,7 +216,19 @@ export function subscribeCloudState(
   let tornDown = false;
 
   // Stores listener is always live — storesQ is already role-scoped above.
-  unsubscribers.push(onSnapshot(storesQ, triggerReload, onError));
+  // #554: an empty-from-cache delivery (backend unreachable, nothing cached)
+  // is an error to surface, never a "0 stores" ready state.
+  unsubscribers.push(onSnapshot(
+    storesQ,
+    (snap) => {
+      if (emptySnapshotFromCacheIsFailure(snap)) {
+        onError?.(new Error(STARTUP_LOAD_ERROR));
+        return;
+      }
+      triggerReload();
+    },
+    onError
+  ));
 
   // Members use storeId-filtered listeners because Firestore rules cannot use
   // rules as filters. Super_admins can use full collection listeners because
@@ -782,11 +803,26 @@ export async function retainStoreEvidence(_user: AppUser, storeId: string): Prom
   });
 }
 
-/** The order changed on another device after this editor loaded it. */
+/** The order changed on another device after this editor loaded it. #552:
+ * carries the CANONICAL current order (read inside the same transaction) so
+ * the editor can offer "consult the current version" without extra reads —
+ * absent when the doc belongs to another store (its data must not leak). */
 export class StaleOrderError extends Error {
-  constructor() {
+  constructor(public readonly current?: Order) {
     super("El pedido cambió en otro dispositivo. Vuelve a entrar para ver la versión reciente.");
     this.name = "StaleOrderError";
+  }
+}
+
+/** #552: a «Nuevo pedido» save that finds the order ALREADY stored — this
+ * draft's own earlier save committed, then the session lost the response or
+ * the operator kept editing. NOT a cross-device conflict: the transaction
+ * answers with the saved order so the editor can describe the verified
+ * state and reconcile the pending capture onto it. */
+export class OrderAlreadySavedError extends Error {
+  constructor(public readonly current: Order) {
+    super("Este pedido ya está guardado.");
+    this.name = "OrderAlreadySavedError";
   }
 }
 
@@ -944,7 +980,11 @@ export async function saveOrderWithStockTx(
     if (previous && previous.storeId !== order.storeId) throw new StaleOrderError();
     if (previous?.lastMutationId === mutationId) return { order: previous, stock: [] };
     if (previous ? expectedRevision == null || (previous.revision ?? 0) !== expectedRevision : expectedRevision != null) {
-      throw new StaleOrderError();
+      // #552: a create that finds the doc already stored is this draft's own
+      // earlier save, not a cross-device conflict — answer with the saved
+      // order so the editor can reconcile the pending capture.
+      if (previous && expectedRevision == null) throw new OrderAlreadySavedError(previous);
+      throw new StaleOrderError(previous);
     }
     // #368: the line an incident sits on is EVIDENCE of the agreed solution
     // (piece, quantity, historical price sustain the sale adjustment — and
@@ -1053,6 +1093,9 @@ export async function saveOrderWithStockTx(
       // #184: saleExpenses (loose-expense charges and supply consumptions)
       // belong to the expense transactions — same verbatim carry (review F1).
       saleExpenses: Array.isArray(docData?.saleExpenses) ? (docData.saleExpenses as Order["saleExpenses"]) : undefined,
+      // #524: the point link belongs to the conversion callable — an ordinary
+      // save carries it verbatim and can never drop or invent it.
+      convertedToPointId: typeof docData?.convertedToPointId === "string" ? docData.convertedToPointId : undefined,
     };
     next.paymentStatus = paymentStatusForOrder(next);
     // Received money per the doc: the stored accumulator plus the deposit in
@@ -2850,6 +2893,8 @@ export async function openIncidentTx(params: {
  * - written_off: the piece leaves quarantine (identifiable loss, no cash).
  * - refund_executed / provider_compensation: evidence only (money and its
  *   valuation belong to #123/#128-#129, never duplicated here).
+ * - closed_no_change (#560): evidence only (mandatory motive) — the clienta
+ *   backed out before any fact; rejected once anything was executed.
  * `resolution`/`replacement` ride along ONLY for resolution_agreed.
  */
 export async function applyIncidentEventTx(params: {
@@ -2879,9 +2924,29 @@ export async function applyIncidentEventTx(params: {
     const quantity = Math.max(1, Math.round(incident.quantity || 1));
     // ── Validity from derived state (fail closed on nonsense sequences). ──
     const kind = event.kind;
+    // #560: a closed-without-change incident is history — no further actions.
+    if (state.closedNoChange && kind !== "closed_no_change") {
+      throw new Error("Esta incidencia está cerrada sin cambio y no admite más acciones.");
+    }
+    if (kind === "closed_no_change") {
+      if (state.closedNoChange) {
+        throw new Error("Esta incidencia ya está cerrada sin cambio.");
+      }
+      // Only a NOTHING-happened incident may close this way: any executed
+      // fact (piece received, replacement delivered, refund handed back)
+      // keeps its protections and its own flow.
+      if (state.confirmed) {
+        throw new Error("Esta incidencia ya tiene hechos ejecutados (recepción de la pieza, reemplazo o reembolso). No se puede cerrar sin cambio.");
+      }
+      if (!String(event.detail?.reason ?? "").trim()) {
+        throw new Error("Escribe el motivo del cierre: la clienta desistió del cambio antes de que ocurriera algo.");
+      }
+    }
     if (kind === "resolution_agreed" && state.resolution && !state.confirmed) {
-      // Review 23-nov: an agreement that gets superseded leaves the terms it
-      // replaced on the new event — the history keeps what was agreed before.
+      // Review 23-nov (#461): an agreement that gets superseded leaves the
+      // terms it replaced on the new event — the history keeps what was
+      // agreed before. Runs before the re-agreement validation below so the
+      // superseded evidence rides the event that survives it.
       const superseded = incident.replacement;
       event.detail = {
         ...(event.detail ?? {}),
