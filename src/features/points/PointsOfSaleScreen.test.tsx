@@ -2,6 +2,8 @@
 // #524 — Ventas → Puntos de venta, first UI cut: the list with live
 // pieces/valuation, point creation with pilot defaults, and the
 // «Usar como surtido inicial» preview + trusted conversion call.
+import { useEffect, useState } from "react";
+import { matchRoute } from "../../lib/router";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, cleanup, within, waitFor } from "@testing-library/react";
 import { PointsOfSaleScreen } from "./PointsOfSaleScreen";
@@ -114,15 +116,26 @@ const orderDoc = (id: string, extra: Partial<Order> = {}): Order =>
 
 let state: ReturnType<typeof fixtureState>;
 
+function RoutedPoints() {
+  const [route, setRoute] = useState(() => matchRoute(window.location.pathname));
+  useEffect(() => {
+    const onPop = () => setRoute(matchRoute(window.location.pathname));
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  return <PointsOfSaleScreen openPointId={route.name === "admin" ? route.params.pointId ?? null : null} />;
+}
+
 function mount() {
   return render(
     <ToastProvider>
-      <PointsOfSaleScreen />
+      <RoutedPoints />
     </ToastProvider>
   );
 }
 
 beforeEach(() => {
+  window.history.replaceState({}, "", "/ventas/puntos");
   state = fixtureState();
   mocks.state = state;
   state.stores[0] = tieredStore();
@@ -351,6 +364,7 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
     ];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(screen.getByText("Cortes del punto")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
     expect(screen.getAllByText(/\$400/).length).toBeGreaterThan(0); // importe propuesto completo
@@ -465,6 +479,7 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     withCorte();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     fireEvent.click(screen.getByRole("button", { name: "Anular corte" }));
     expect(screen.getByText(/vuelven exactamente como estaban/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Motivo"), { target: { value: "Se capturó dos veces" } });
@@ -481,6 +496,7 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     mocks.closes = [{ period: "2026-11" }];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     // #583: el registro informa el impedimento en la fila — jamás ofrece una
     // confirmación que el servidor rechazaría.
     await screen.findByText(/cierre autorizado/i);
@@ -499,6 +515,7 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     state.pointOperations = [{ ...CORTE, status: "cobrado" as const }];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(screen.queryByRole("button", { name: "Anular corte" })).toBeNull();
   });
 });
@@ -551,6 +568,7 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     ];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     mocks.registerPointCutPayment.mockRejectedValueOnce(new Error("Network request failed"));
     fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
     fireEvent.click(screen.getAllByRole("button", { name: "Registrar cobro" }).slice(-1)[0]);
@@ -573,6 +591,7 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     ];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     fireEvent.click(screen.getByRole("button", { name: "Anular corte" }));
     fireEvent.change(screen.getByLabelText("Motivo"), { target: { value: "Error de captura" } });
     mocks.annulPointCut.mockRejectedValueOnce(new Error("Network request failed"));
@@ -683,7 +702,7 @@ describe("#524 Exhibidores: pestaña, entrega, costo y retiro", () => {
     expect(screen.getByText("Este punto todavía no tiene exhibidores")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Registrar entrega" })).toBeTruthy();
     // La pestaña Mercancía sigue disponible y es la predeterminada.
-    expect(screen.getByRole("tab", { name: "Mercancía" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Inventario" })).toBeTruthy();
   });
 
   it("misión viva: apertura $338 y asignado $338; retirar una tabla deja 338/324", () => {
@@ -794,7 +813,7 @@ describe("#524 Exhibidores: pestaña, entrega, costo y retiro", () => {
       { id: "pe1", storeId: "store_olivia", pointId: POINT_ID, productId: "p1", productName: "Perfume", entryDate: "2026-11-01", quantity: 5, consumedQty: 0, markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW, updatedAt: NOW } as PointEntry,
     ];
     openExhibidoresTab();
-    fireEvent.click(screen.getByRole("tab", { name: "Mercancía" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Inventario" }));
     // Valor al costo sigue siendo el de las ENTRADAS de mercancía (5 × $50).
     expect(screen.getByText(/Valor al costo/).textContent).toContain("250");
     expect(screen.getByText(/Valor al precio marcado/).textContent).toContain("500");
@@ -1037,6 +1056,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     withCorteOf3();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(screen.getByText("Cortes del punto")).toBeTruthy();
     expect(screen.getByText(/26 nov.*2026/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Corregir corte" })).toBeTruthy();
@@ -1047,6 +1067,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     withCorteOf3();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
     // La fila de Café vuelve a ver las 10 piezas (7 actuales + 3 del corte).
     expect(screen.getByText(/10 disponibles/)).toBeTruthy();
@@ -1066,6 +1087,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     withCorteOf3();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
     fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "2" } });
     // Efecto visible antes de confirmar: neto nuevo vs original.
@@ -1093,6 +1115,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     withCorteOf3();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
     fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "2" } });
     fireEvent.change(screen.getAllByLabelText("Vendidas")[1], { target: { value: "1" } });
@@ -1109,6 +1132,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     withCorteOf3();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
     fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "+ Agregar baja" }));
@@ -1130,6 +1154,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     ];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(screen.queryByRole("button", { name: "Corregir corte" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Anular corte" })).toBeNull();
     expect(screen.getByText(/movimientos posteriores/i)).toBeTruthy();
@@ -1143,6 +1168,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     mocks.closes = [{ period: "2026-11" }];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     await screen.findByText(/cierre autorizado/i);
     expect(screen.queryByRole("button", { name: "Corregir corte" })).toBeNull();
     expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeTruthy();
@@ -1153,6 +1179,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     state.pointOperations = [{ ...CORTE_3P, status: "cobrado" as const }];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(screen.queryByRole("button", { name: "Corregir corte" })).toBeNull();
     expect(screen.getByText(/cobro registrado/i)).toBeTruthy();
     // Sin cortes: la sección no existe (no es lo mismo «sin cortes» que «no elegible»).
@@ -1160,6 +1187,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     cleanup();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(screen.queryByText("Cortes del punto")).toBeNull();
   });
 
@@ -1172,6 +1200,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     ];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(screen.getByText(/Este corte ya está anulado\. Motivo: Eran 2 piezas, no 3/)).toBeTruthy();
   });
 
@@ -1179,6 +1208,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     withCorteOf3();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
     fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "2" } });
     fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Eran 2" } });
@@ -1197,6 +1227,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     withCorteOf3();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
     fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "2" } });
     fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Eran 2" } });
@@ -1219,6 +1250,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     withCorteOf3();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
     fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "2" } });
     fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Eran 2" } });
@@ -1284,7 +1316,7 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     fireEvent.click(screen.getByText("Vitrina fondo"));
   };
 
-  it("1a. seleccionar un punto abre su propia ficha y «Volver a puntos» regresa al listado", () => {
+  it("1a. seleccionar un punto abre su propia ficha y «Volver a puntos» regresa al listado", async () => {
     mount();
     expect(screen.getByText("Vitrina fondo")).toBeInTheDocument();
     expect(screen.getByText("Mostrador entrada")).toBeInTheDocument();
@@ -1293,8 +1325,29 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     expect(screen.queryByText("Mostrador entrada")).toBeNull();
     expect(screen.getByRole("button", { name: "Volver a puntos" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
-    expect(screen.getByText("Mostrador entrada")).toBeInTheDocument();
+    expect(await screen.findByText("Mostrador entrada")).toBeInTheDocument();
     expect(screen.getByText("Vitrina fondo")).toBeInTheDocument();
+  });
+
+  it("regresa al filtro del listado y devuelve el foco al punto de origen", async () => {
+    mount();
+    fireEvent.change(screen.getByLabelText("Buscar puntos"), { target: { value: "Vitrina" } });
+    expect(screen.queryByText("Mostrador entrada")).toBeNull();
+    abrirVitrina();
+    expect(window.location.pathname).toBe(`/ventas/puntos/${VITRINA}`);
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    expect(await screen.findByLabelText("Buscar puntos")).toHaveValue("Vitrina");
+    expect(screen.getByRole("button", { name: /Vitrina fondo/ })).toHaveFocus();
+    expect(screen.queryByText("Mostrador entrada")).toBeNull();
+  });
+
+  it("una visita directa abre solo ese punto y ofrece volver al listado", () => {
+    window.history.replaceState({}, "", `/ventas/puntos/${VITRINA}`);
+    mount();
+    expect(screen.queryByText("Mostrador entrada")).toBeNull();
+    expect(screen.getByText("Vitrina fondo")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    expect(screen.getByText("Mostrador entrada")).toBeInTheDocument();
   });
 
   it.each([0, 320])("1b. «Volver a puntos» restaura la posición %i tras volver al listado", async (target) => {
@@ -1418,7 +1471,7 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     expect(screen.getByText(/sin resultados/i)).toBeInTheDocument();
   });
 
-  it("4b. abrir → leer → surtir → volver conserva contexto, totales e historial", () => {
+  it("4b. abrir → leer → surtir → volver conserva contexto, totales e historial", async () => {
     mount();
     abrirVitrina();
     // Leer: totales del punto dentro de la ficha (15 = 4+3+4+2+2 disponibles).
@@ -1437,7 +1490,7 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     expect(mocks.stockPoint).not.toHaveBeenCalled();
     // Volver y reabrir: el contexto del punto se conserva.
     fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
-    expect(screen.getByText("Mostrador entrada")).toBeInTheDocument();
+    expect(await screen.findByText("Mostrador entrada")).toBeInTheDocument();
     abrirVitrina();
     expect(screen.getAllByText("Dorado champán").length).toBeGreaterThan(0);
   });
@@ -1539,7 +1592,7 @@ describe("#574 × #583 cruce: visita completa y corrección desde la ficha como 
 
     // 5. Volver: el listado reaparece con el segundo punto (control).
     fireEvent.click(enLaFicha());
-    expect(screen.getByText("Bodega")).toBeInTheDocument();
+    expect(await screen.findByText("Bodega")).toBeInTheDocument();
     expect(screen.getByText("Mostrador centro")).toBeInTheDocument();
   });
 
@@ -1564,6 +1617,7 @@ describe("#574 × #583 cruce: visita completa y corrección desde la ficha como 
     state.pointOperations = [CORTE_VIEJO, CORTE_ULTIMO];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(screen.getByText("Cortes del punto")).toBeInTheDocument();
     // Elegibilidad compartida: sólo el ÚLTIMO corte sin movimiento posterior
     // ofrece corregirse; el cobrado anterior no.
@@ -1586,10 +1640,25 @@ describe("#574 × #583 cruce: visita completa y corrección desde la ficha como 
     // El cruce con #574: tras corregir, la ficha sigue siendo la vista propia
     // y su búsqueda por variante sigue viva (nada regresó al listado solo).
     expect(screen.getByRole("button", { name: "Volver a puntos" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Inventario" }));
     fireEvent.change(screen.getByPlaceholderText("Producto o variante…"), { target: { value: "Negra" } });
     expect(screen.getAllByText("Negra").length).toBeGreaterThan(0);
     expect(screen.queryByText("Café")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
-    expect(screen.getByText("Mostrador centro")).toBeInTheDocument();
+    expect(await screen.findByText("Mostrador centro")).toBeInTheDocument();
   });
+});
+
+it("separa el inventario, los cortes y los exhibidores en la ficha", () => {
+  state.points = [{ id: "store_olivia__centro", storeId: "store_olivia", name: "Centro", active: true, createdAt: NOW, updatedAt: NOW }];
+  mount();
+  fireEvent.click(screen.getByText("Centro"));
+  expect(screen.getByRole("tab", { name: "Inventario", selected: true })).toBeInTheDocument();
+  expect(screen.getByText("Este punto todavía no tiene mercancía")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+  expect(screen.getByText("Todavía no hay cortes")).toBeInTheDocument();
+  expect(screen.queryByText("Este punto todavía no tiene mercancía")).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "Exhibidores" }));
+  expect(screen.getByText(/todavía no tiene exhibidores/i)).toBeInTheDocument();
+  expect(screen.queryByText("Todavía no hay cortes")).toBeNull();
 });

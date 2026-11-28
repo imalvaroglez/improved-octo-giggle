@@ -24,6 +24,7 @@ import {
   useToast,
 } from "../../design-system";
 import { slugify } from "../../lib/catalog";
+import { navigate } from "../../lib/router";
 import { landScrollTop } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
@@ -98,7 +99,7 @@ function isRealDate(text: string): boolean {
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
 }
 
-export function PointsOfSaleScreen() {
+export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null }) {
   const {
     state,
     activeStore,
@@ -115,16 +116,15 @@ export function PointsOfSaleScreen() {
   } = useStore();
   const toast = useToast();
   const [creating, setCreating] = useState(false);
+  const [pointListQuery, setPointListQuery] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
-  const [openPointId, setOpenPointId] = useState<string | null>(null);
   // #574: the ficha is its own view — remember where the list was so
   // «Volver a puntos» lands the operator back in the same position. The
   // restore runs AFTER the commit that re-mounts the list (effect with
   // verified re-landing): scrolling inside the click handler fires before
   // the re-flow and the position is lost (QA Mayor, trusted clicks 6/6).
-  const savedListScrollY = useRef(0);
-  const pendingRestoreY = useRef<number | null>(null);
+  const listReturn = useRef<{ pointId: string; scrollY: number } | null>(null);
   // #574: search the open ficha's entries by product or variant.
   const [fichaQuery, setFichaQuery] = useState("");
   const [surtidoOrder, setSurtidoOrder] = useState<Order | null>(null);
@@ -160,7 +160,7 @@ export function PointsOfSaleScreen() {
   const [payDate, setPayDate] = useState(todayIso());
   const [payMethod, setPayMethod] = useState<"cash" | "transfer">("cash");
   // #524 Exhibidores: the ficha's tab + delivery/cost/withdrawal capture.
-  const [pointTab, setPointTab] = useState<"mercancia" | "exhibidores">("mercancia");
+  const [pointTab, setPointTab] = useState<"mercancia" | "cortes" | "exhibidores">("mercancia");
   const [delivering, setDelivering] = useState(false);
   const [exhibDate, setExhibDate] = useState(todayIso());
   const [exhibOpening, setExhibOpening] = useState(false);
@@ -178,16 +178,20 @@ export function PointsOfSaleScreen() {
   // Restore after React has put the list back in the DOM. Zero is a saved
   // position too: the operator can scroll the detail after opening it.
   useEffect(() => {
-    const target = pendingRestoreY.current;
+    const target = listReturn.current;
     if (openPointId !== null || target === null) return;
-    pendingRestoreY.current = null;
-    landScrollTop(target);
+    listReturn.current = null;
+    document.getElementById(`open-point-${target.pointId}`)?.focus({ preventScroll: true });
+    landScrollTop(target.scrollY);
   }, [openPointId]);
 
   const storeId = activeStore?.id ?? "";
   const points = useMemo(
     () => state.points.filter((p) => p.storeId === storeId && p.active),
     [state.points, storeId]
+  );
+  const visiblePoints = points.filter((point) =>
+    point.name.toLocaleLowerCase("es-MX").includes(pointListQuery.trim().toLocaleLowerCase("es-MX"))
   );
   const summaries = useMemo(
     () => pointSummaries(state.pointEntries.filter((e) => e.storeId === storeId)),
@@ -444,6 +448,29 @@ export function PointsOfSaleScreen() {
       alive = false;
     };
   }, [openPoint, storeId]);
+  // The same shell stays mounted when the browser changes the point route.
+  useEffect(() => {
+    setFichaQuery("");
+    setPointTab("mercancia");
+    setCutOpen(false);
+    setSoldByRow({});
+    setBajas([]);
+    setCommissionPct("");
+    setCutQuery("");
+    setOnlyChanged(false);
+    setStocking(false);
+    setWithdrawing(false);
+    setWithdrawQty({});
+    setPickingOrder(false);
+    setSurtidoOrder(null);
+    setPayingCorte(null);
+    setAnnulling(null);
+    setCorrecting(null);
+    setDelivering(false);
+    setConfirmingCostKey(null);
+    setWithdrawingExhibitors(false);
+  }, [openPointId]);
+
   const annulTarget = pointOperations.find((op) => op.id === annulling) ?? null;
   const annulMonthSealed = annulTarget?.effectiveDate ? sealedPeriods.has(annulTarget.effectiveDate.slice(0, 7)) : false;
   const payingCorteOp = pointOperations.find((op) => op.id === payingCorte) ?? null;
@@ -460,21 +487,15 @@ export function PointsOfSaleScreen() {
     );
   }
 
-  // #574: opening a point swaps the list for its ficha and remembers the
-  // scroll position; «Volver a puntos» restores it and clears the search.
   function openPointById(id: string) {
-    // Only the list → ficha hop saves the position: creating a point from
-    // inside another ficha must not overwrite it with the ficha's own scroll
-    // (QA Menor 2 — «Volver a puntos» would land somewhere in the middle).
-    if (openPointId === null) savedListScrollY.current = window.scrollY;
-    setFichaQuery("");
-    setOpenPointId(id);
+    if (openPointId === null) listReturn.current = { pointId: id, scrollY: window.scrollY };
+    const fromPointList = openPointId === null || window.history.state?.fromPointList === true;
+    navigate(`/ventas/puntos/${encodeURIComponent(id)}`, { fromPointList }, openPointId !== null);
   }
 
   function backToPoints() {
-    pendingRestoreY.current = savedListScrollY.current;
-    setOpenPointId(null);
-    setFichaQuery("");
+    if (window.history.state?.fromPointList) window.history.back();
+    else navigate("/ventas/puntos");
   }
 
   async function createPoint() {
@@ -916,21 +937,31 @@ export function PointsOfSaleScreen() {
         action={<Button size="sm" onClick={() => setCreating(true)}>+ Nuevo punto</Button>}
       />
       <div className="space-y-4">
-        {!openPoint && points.length === 0 ? (
+        {openPointId !== null && !openPoint && (
+          <EmptyState title="Punto de venta no encontrado" action={<Button onClick={backToPoints}>Volver a puntos</Button>} />
+        )}
+        {openPointId === null && points.length > 0 && (
+          <TextField label="Buscar puntos" value={pointListQuery} onChange={(event) => setPointListQuery(event.target.value)} />
+        )}
+        {openPointId === null && points.length > 0 && visiblePoints.length === 0 && (
+          <EmptyState title="No hay coincidencias" subtitle="Prueba con otro nombre." />
+        )}
+        {openPointId === null && points.length === 0 ? (
           <EmptyState
             title="Aún no tienes puntos de venta"
             subtitle="Un punto de venta es un mostrador o vitrina donde dejas mercancía. Crea el primero y dale su surtido inicial."
             action={<Button onClick={() => setCreating(true)}>Crear el primer punto</Button>}
           />
         ) : null}
-        {!openPoint
-          ? points.map((point) => {
+        {openPointId === null
+          ? visiblePoints.map((point) => {
             const summary = summaries.get(point.id);
             return (
               <Card key={point.id} className="space-y-2">
                 <Button
                   variant="ghost"
                   className="flex w-full flex-wrap items-baseline justify-between gap-2 text-left"
+                  id={`open-point-${point.id}`}
                   onClick={() => openPointById(point.id)}
                 >
                   <span className="font-semibold text-ink">{point.name}</span>
@@ -982,12 +1013,14 @@ export function PointsOfSaleScreen() {
             <TabList
               id={`${openPoint.id}-ficha`}
               label="Secciones del punto"
+              appearance="underline"
               value={pointTab}
               items={[
-                { value: "mercancia", label: "Mercancía" },
+                { value: "mercancia", label: "Inventario" },
+                { value: "cortes", label: "Cortes" },
                 { value: "exhibidores", label: "Exhibidores" },
               ]}
-              onChange={(value) => setPointTab(value === "exhibidores" ? "exhibidores" : "mercancia")}
+              onChange={(value) => setPointTab(value === "exhibidores" || value === "cortes" ? value : "mercancia")}
             />
             <section id={`${openPoint.id}-ficha-panel`} role="tabpanel" aria-labelledby={`${openPoint.id}-ficha-tab-${pointTab}`} className="space-y-3">
             {pointTab === "mercancia" ? (
@@ -1018,57 +1051,6 @@ export function PointsOfSaleScreen() {
               >
                 {cutOpen ? "Cerrar captura" : "Registrar corte"}
               </Button>
-            ) : null}
-
-            {pointCortes.length > 0 ? (
-              <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
-                <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
-                {pointCortes.map((corte) => {
-                  // #583: eligibility mirrors the server's transactional
-                  // guard — the ficha never offers what it would reject.
-                  // Cobro is SEPARATE: every pendiente_de_cobro corte keeps
-                  // its payment path (the server only needs the payment's
-                  // own month open — later movements never block charging).
-                  const undo = corteUndoImpediments(corte, pointOperations, sealedPeriods);
-                  return (
-                    <div key={corte.id} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                      <span className="text-on-surface-soft">
-                        {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
-                        <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
-                      </span>
-                      {corte.status === "pendiente_de_cobro" ? (
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            setPayingCorte(corte.id);
-                            setPayIntentId(uid());
-                            setPayDate(todayIso());
-                          }}
-                        >
-                          Registrar cobro
-                        </Button>
-                      ) : null}
-                      {undo.canUndo ? (
-                        <span className="flex flex-wrap gap-2">
-                          <Button variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
-                            Corregir corte
-                          </Button>
-                          <Button variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulIntentId(uid()); }}>
-                            Anular corte
-                          </Button>
-                        </span>
-                      ) : (
-                        <span className="text-xs text-on-surface-soft">
-                          {undo.reasons[0]}
-                          {corte.status === "anulado" && undoMotiveByCorte.get(corte.id)
-                            ? ` Motivo: ${undoMotiveByCorte.get(corte.id)}`
-                            : ""}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
             ) : null}
 
             {cutOpen ? (
@@ -1331,6 +1313,57 @@ export function PointsOfSaleScreen() {
               </div>
             )}
               </>
+            ) : pointTab === "cortes" ? (
+              pointCortes.length > 0 ? (
+              <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
+                <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
+                {pointCortes.map((corte) => {
+                  // #583: eligibility mirrors the server's transactional
+                  // guard — the ficha never offers what it would reject.
+                  // Cobro is SEPARATE: every pendiente_de_cobro corte keeps
+                  // its payment path (the server only needs the payment's
+                  // own month open — later movements never block charging).
+                  const undo = corteUndoImpediments(corte, pointOperations, sealedPeriods);
+                  return (
+                    <div key={corte.id} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+                      <span className="text-on-surface-soft">
+                        {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
+                        <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
+                      </span>
+                      {corte.status === "pendiente_de_cobro" ? (
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            setPayingCorte(corte.id);
+                            setPayIntentId(uid());
+                            setPayDate(todayIso());
+                          }}
+                        >
+                          Registrar cobro
+                        </Button>
+                      ) : null}
+                      {undo.canUndo ? (
+                        <span className="flex flex-wrap gap-2">
+                          <Button variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
+                            Corregir corte
+                          </Button>
+                          <Button variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulIntentId(uid()); }}>
+                            Anular corte
+                          </Button>
+                        </span>
+                      ) : (
+                        <span className="text-xs text-on-surface-soft">
+                          {undo.reasons[0]}
+                          {corte.status === "anulado" && undoMotiveByCorte.get(corte.id)
+                            ? ` Motivo: ${undoMotiveByCorte.get(corte.id)}`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : <EmptyState title="Todavía no hay cortes" subtitle="Los cortes registrados aparecerán aquí." />
             ) : (
               <div className="space-y-3">
                 {pointExhibitorPieces.length === 0 ? (
