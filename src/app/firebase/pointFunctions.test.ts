@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("firebase/functions", () => ({ httpsCallable: () => mocks.call }));
 vi.mock("./functions", () => ({ functionsInstance: () => ({}) }));
 
-import { PointNameTakenError, savePointIdentityTrusted } from "./pointFunctions";
+import { PointNameTakenError, pointIdentityRefusal, savePointIdentityTrusted } from "./pointFunctions";
 
 const input = { action: "create" as const, storeId: "store_olivia", pointId: "store_olivia__vitrina", name: "Vitrina norte" };
 
@@ -38,5 +38,20 @@ describe("savePointIdentityTrusted", () => {
     const denied = Object.assign(new Error("No tienes acceso a esta tienda."), { code: "functions/permission-denied" });
     mocks.call.mockRejectedValueOnce(denied);
     await expect(savePointIdentityTrusted(input)).rejects.toBe(denied);
+  });
+});
+
+describe("pointIdentityRefusal", () => {
+  it("devuelve el motivo del nombre ocupado y el del servidor cuando viene explicado", () => {
+    expect(pointIdentityRefusal(new PointNameTakenError(), "genérico")).toBe("Ya existe un punto activo con ese nombre.");
+    expect(pointIdentityRefusal(
+      Object.assign(new Error("No tienes acceso a esta tienda."), { code: "functions/permission-denied" }), "genérico"))
+      .toBe("No tienes acceso a esta tienda.");
+  });
+
+  it("para un fallo sin explicación usa el mensaje de la pantalla", () => {
+    expect(pointIdentityRefusal(Object.assign(new Error("internal"), { code: "functions/internal" }), "genérico")).toBe("genérico");
+    expect(pointIdentityRefusal(new Error("network"), "genérico")).toBe("genérico");
+    expect(pointIdentityRefusal(undefined, "genérico")).toBe("genérico");
   });
 });
