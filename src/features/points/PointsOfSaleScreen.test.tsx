@@ -2272,12 +2272,15 @@ it("separa el inventario, los cortes y los exhibidores en la ficha", () => {
   fireEvent.click(screen.getByText("Centro"));
   expect(screen.getByRole("tab", { name: "Inventario", selected: true })).toBeInTheDocument();
   expect(screen.getByText("Este punto todavía no tiene mercancía")).toBeInTheDocument();
+  const inventario = screen.getByText("Este punto todavía no tiene mercancía");
   fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
   expect(screen.getByText("Todavía no hay cortes")).toBeInTheDocument();
-  expect(screen.queryByText("Este punto todavía no tiene mercancía")).toBeNull();
+  // El inventario sigue montado (su selección es la única captura), pero oculto.
+  expect(inventario.closest("[hidden]")).not.toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: "Exhibidores" }));
   expect(screen.getByText(/todavía no tiene exhibidores/i)).toBeInTheDocument();
   expect(screen.queryByText("Todavía no hay cortes")).toBeNull();
+  expect(inventario.closest("[hidden]")).not.toBeNull();
 });
 
 it("confirma un corte desde los productos seleccionados sin volver a capturarlos", async () => {
@@ -2300,4 +2303,66 @@ it("confirma un corte desde los productos seleccionados sin volver a capturarlos
     commissionRate: 0, lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
   }));
   expect(screen.getByLabelText("Seleccionar Perfume")).not.toBeChecked();
+});
+
+describe("#597/#598: la selección del inventario es la única captura", () => {
+  const point = { id: "store_olivia__centro", storeId: "store_olivia", name: "Centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW };
+  const FILA = "Perfume · Ámbar";
+  function entry(id: string, extra: Partial<PointEntry> = {}): PointEntry {
+    return {
+      id,
+      storeId: point.storeId,
+      pointId: point.id,
+      productId: "p1",
+      productName: "Perfume",
+      variantId: "v_amber",
+      variantColor: "Ámbar",
+      entryDate: "2026-11-01",
+      quantity: 5,
+      consumedQty: 0,
+      markedPriceCents: 10000,
+      unitCostCents: 4000,
+      createdAt: NOW,
+      updatedAt: NOW,
+      ...extra,
+    } as PointEntry;
+  }
+  beforeEach(() => {
+    state.points = [point];
+    state.pointEntries = [entry("pe-a")];
+    state.pointOperations = [];
+    state.pointExhibitors = [];
+    vi.clearAllMocks();
+  });
+
+  it("«Vendidas» lleva al corte y, al volver a Inventario, la selección y sus cantidades siguen ahí", async () => {
+    state.pointEntries = [entry("pe-a", { consumedQty: 1 })];
+    state.pointOperations = [{
+      id: "corte_previo",
+      storeId: point.storeId,
+      pointId: point.id,
+      kind: "corte",
+      effectiveDate: "2026-11-20",
+      confirmedAt: "2026-11-20T12:00:00.000Z",
+      status: "pendiente_de_cobro",
+      lines: [{ productId: "p1", variantId: "v_amber", markedPriceCents: 10000, soldQty: 1 }],
+      totals: { netCents: 8000 },
+    }] as never;
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` }));
+    fireEvent.change(screen.getAllByLabelText(`Piezas de ${FILA}`)[0], { target: { value: "3" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "1 vendida" })[0]);
+
+    // El enlace abre Cortes con el foco en el registro que vendió esa pieza.
+    await waitFor(() => expect(document.getElementById("cut-row-corte_previo")).toHaveFocus());
+    expect(screen.queryByRole("checkbox", { name: `Seleccionar ${FILA}` })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Inventario" }));
+
+    expect(await screen.findByRole("checkbox", { name: `Seleccionar ${FILA}` })).toBeChecked();
+    expect(screen.getAllByLabelText(`Piezas de ${FILA}`)[0]).toHaveValue("3");
+    expect(screen.getByText(/1 producto · 3 piezas/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Registrar corte" })).toBeEnabled();
+    expect(mocks.registerPointCut).not.toHaveBeenCalled();
+  });
 });

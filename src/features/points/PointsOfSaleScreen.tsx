@@ -1116,46 +1116,66 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               onChange={(value) => setPointTab(value === "exhibidores" || value === "cortes" ? value : "mercancia")}
             />
             <section id={`${openPoint.id}-ficha-panel`} role="tabpanel" aria-labelledby={`${openPoint.id}-ficha-tab-${pointTab}`} className="space-y-3">
-            {pointTab === "mercancia" ? (
-              pointEntries.length === 0 ? (
-                <EmptyState title="Este punto todavía no tiene mercancía"
-                  subtitle="Súrtelo del almacén o convierte un pedido confirmado."
-                  action={<div className="flex flex-wrap justify-center gap-2">
-                    <Button onClick={() => setStocking(true)}>Surtir del almacén</Button>
-                    <Button variant="secondary" onClick={() => {
-                      setSurtidoOrder(null);
-                      setPhysicalDate(todayIso());
-                      setPickingOrder(true);
-                    }}>Usar como surtido inicial</Button>
-                  </div>}
-                />
-              ) : (
-                <>
-                  <Button variant="secondary" onClick={() => setStocking(true)}>Surtir del almacén</Button>
-                  <PointInventory key={openPoint.id} entries={pointEntries} operations={pointOperations}
-                    clearSignal={selectionClearSignal} busy={busy || cutOpen || withdrawing}
-                    onRegisterCut={(selected) => {
-                      setSelection(selected);
-                      setConfirmEntries(pointEntries);
-                      setCutDate(todayIso());
-                      setCommissionPct(String((openPoint.commissionRate ?? 0.2) * 100));
-                      setCutObservations("");
-                      setCutIntentId(uid());
-                      setCutOpen(true);
-                    }}
-                    onWithdraw={(selected) => {
-                      setSelection(selected);
-                      setConfirmEntries(pointEntries);
-                      setWithdrawIntentId(uid());
-                      setWithdrawing(true);
-                    }}
-                    onViewCut={(id) => {
-                      setPointTab("cortes");
-                      requestAnimationFrame(() => document.getElementById(`cut-row-${id}`)?.focus());
-                    }} />
-                </>
-              )
-            ) : pointTab === "cortes" ? (
+              {/* The inventory stays mounted while another tab is shown (#597/#598):
+                  its selection is the only capture, and «Vendidas» leads to Cortes
+                  and back. `hidden` keeps it out of the page and the accessibility
+                  tree meanwhile. */}
+              <div hidden={pointTab !== "mercancia"} className="space-y-3">
+                {pointEntries.length === 0 ? (
+                  <EmptyState
+                    title="Este punto todavía no tiene mercancía"
+                    subtitle="Súrtelo del almacén o convierte un pedido confirmado."
+                    action={
+                      <div className="flex flex-wrap justify-center gap-2">
+                        <Button onClick={() => setStocking(true)}>Surtir del almacén</Button>
+                        <Button
+                          variant="secondary"
+                          onClick={() => {
+                            setSurtidoOrder(null);
+                            setPhysicalDate(todayIso());
+                            setPickingOrder(true);
+                          }}
+                        >
+                          Usar como surtido inicial
+                        </Button>
+                      </div>
+                    }
+                  />
+                ) : (
+                  <>
+                    <Button variant="secondary" onClick={() => setStocking(true)}>
+                      Surtir del almacén
+                    </Button>
+                    <PointInventory
+                      key={openPoint.id}
+                      entries={pointEntries}
+                      operations={pointOperations}
+                      clearSignal={selectionClearSignal}
+                      busy={busy || cutOpen || withdrawing}
+                      onRegisterCut={(selected) => {
+                        setSelection(selected);
+                        setConfirmEntries(pointEntries);
+                        setCutDate(todayIso());
+                        setCommissionPct(String((openPoint.commissionRate ?? 0.2) * 100));
+                        setCutObservations("");
+                        setCutIntentId(uid());
+                        setCutOpen(true);
+                      }}
+                      onWithdraw={(selected) => {
+                        setSelection(selected);
+                        setConfirmEntries(pointEntries);
+                        setWithdrawIntentId(uid());
+                        setWithdrawing(true);
+                      }}
+                      onViewCut={(id) => {
+                        setPointTab("cortes");
+                        requestAnimationFrame(() => document.getElementById(`cut-row-${id}`)?.focus());
+                      }}
+                    />
+                  </>
+                )}
+              </div>
+            {pointTab === "cortes" ? (
               pointCortes.length > 0 ? (
               <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
                 <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
