@@ -294,6 +294,32 @@ export function projectAdminStore(store: { id: string } & Record<string, unknown
 }
 
 /** Upsert a single entity doc. */
+export async function renamePointTx(input: {
+  storeId: string;
+  pointId: string;
+  expectedName: string;
+  name: string;
+}): Promise<PointOfSale | null> {
+  const name = input.name.trim();
+  if (!name) throw new Error("Escribe el nombre del punto.");
+  const { db } = getFirebase();
+  const ref = doc(db, "points", input.pointId);
+
+  return runTransaction(db, async (tx) => {
+    const snapshot = await tx.get(ref);
+    const current = snapshot.data() as PointOfSale | undefined;
+    if (!current || current.storeId !== input.storeId || !current.active) {
+      throw new Error("No se encontró el punto activo de esta tienda.");
+    }
+    if (current.name === name) return { ...current, id: ref.id };
+    if (current.name !== input.expectedName) return null;
+
+    const updatedAt = new Date().toISOString();
+    tx.update(ref, { name, updatedAt });
+    return { ...current, id: ref.id, name, updatedAt };
+  });
+}
+
 export async function saveEntity(
   _user: AppUser,
   name: CollectionName,

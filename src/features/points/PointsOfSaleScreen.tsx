@@ -23,7 +23,6 @@ import {
   TextField,
   useToast,
 } from "../../design-system";
-import { slugify } from "../../lib/catalog";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
 import { orderTotals } from "../../lib/orders";
@@ -102,6 +101,7 @@ export function PointsOfSaleScreen() {
     state,
     activeStore,
     savePoint,
+    renamePoint,
     convertOrderToFirstSurtido,
     registerPointCut,
     registerPointCutPayment,
@@ -125,7 +125,7 @@ export function PointsOfSaleScreen() {
   const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
   // #581: «Editar punto» — the rename travels with the current rules (same
   // point, same stock/movements; a name change produces no new amounts).
-  const [editingPoint, setEditingPoint] = useState(false);
+  const [editingPoint, setEditingPoint] = useState<{ id: string; expectedName: string } | null>(null);
   const [editName, setEditName] = useState("");
   const [cutQuery, setCutQuery] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
@@ -439,7 +439,7 @@ export function PointsOfSaleScreen() {
     try {
       const now = new Date().toISOString();
       const point: PointOfSale = {
-        id: `${storeId}__${slugify(clean) || uid()}`,
+        id: `${storeId}__${uid("point")}`,
         storeId,
         name: clean,
         // Pilot defaults (issue #524): Regular level and 20% commission,
@@ -921,7 +921,7 @@ export function PointsOfSaleScreen() {
                   size="sm"
                   onClick={() => {
                     setEditName(openPoint.name);
-                    setEditingPoint(true);
+                    setEditingPoint({ id: openPoint.id, expectedName: openPoint.name });
                   }}
                 >
                   Editar punto
@@ -1420,24 +1420,33 @@ export function PointsOfSaleScreen() {
       {/* #581: renombrar el punto — sólo el nombre; el resto del contrato
           (tarifa, comisión, estado) espera las decisiones de Producto. */}
       <Dialog
-        open={editingPoint && !!openPoint}
-        onClose={() => setEditingPoint(false)}
+        open={editingPoint !== null && editingPoint.id === openPoint?.id}
+        onClose={() => setEditingPoint(null)}
         title="Editar punto"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setEditingPoint(false)}>Cancelar</Button>
+            <Button variant="ghost" onClick={() => setEditingPoint(null)}>Cancelar</Button>
             <Button
-              disabled={busy || !editName.trim() || editName.trim() === openPoint?.name}
+              disabled={busy || !editName.trim() || editName.trim() === editingPoint?.expectedName}
               onClick={() => {
-                if (!openPoint) return;
+                if (!openPoint || editingPoint?.id !== openPoint.id) return;
                 const clean = editName.trim();
-                if (!clean || clean === openPoint.name) return;
+                if (!clean || clean === editingPoint.expectedName) return;
                 setBusy(true);
                 (async () => {
                   try {
-                    await savePoint({ ...openPoint, name: clean, updatedAt: new Date().toISOString() });
+                    const saved = await renamePoint({
+                      storeId: openPoint.storeId,
+                      pointId: openPoint.id,
+                      expectedName: editingPoint.expectedName,
+                      name: clean,
+                    });
+                    if (!saved) {
+                      toast.error("Otra sesión cambió el nombre. Cierra y vuelve a abrir Editar punto para revisarlo.");
+                      return;
+                    }
                     toast.success("Punto renombrado.");
-                    setEditingPoint(false);
+                    setEditingPoint(null);
                   } catch {
                     toast.error("No se pudo renombrar el punto. Intenta de nuevo.");
                   } finally {

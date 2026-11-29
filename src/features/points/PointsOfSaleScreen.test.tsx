@@ -12,6 +12,7 @@ import type { Order, PointEntry, Product, Store } from "../../types";
 const mocks = vi.hoisted(() => ({
   state: null as ReturnType<typeof fixtureState> | null,
   savePoint: vi.fn(),
+  renamePoint: vi.fn(),
   convertOrderToFirstSurtido: vi.fn(),
   registerPointCut: vi.fn(),
   registerPointCutPayment: vi.fn(),
@@ -40,6 +41,7 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
       state: mocks.state,
       activeStore: mocks.state?.stores.find((s) => s.id === mocks.state?.activeStoreId) ?? null,
       savePoint: mocks.savePoint,
+      renamePoint: mocks.renamePoint,
       convertOrderToFirstSurtido: mocks.convertOrderToFirstSurtido,
       registerPointCut: mocks.registerPointCut,
       registerPointCutPayment: mocks.registerPointCutPayment,
@@ -130,6 +132,8 @@ beforeEach(() => {
   state.orders = [orderDoc("order-ok"), orderDoc("order-paid", { paymentsReceivedCents: 5000 })];
   mocks.savePoint.mockReset();
   mocks.savePoint.mockResolvedValue(undefined);
+  mocks.renamePoint.mockReset();
+  mocks.renamePoint.mockResolvedValue(true);
   mocks.convertOrderToFirstSurtido.mockReset();
   mocks.convertOrderToFirstSurtido.mockResolvedValue({ converted: true, entryCount: 2, units: 5 });
   mocks.registerPointCut.mockReset();
@@ -169,7 +173,7 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     await screen.findByText(/creado/i);
     expect(mocks.savePoint).toHaveBeenCalledTimes(1);
     const saved = mocks.savePoint.mock.calls[0][0];
-    expect(saved.id).toBe("store_olivia__mostrador-centro");
+    expect(saved.id).toMatch(/^store_olivia__/);
     expect(saved.storeId).toBe("store_olivia");
     expect(saved.active).toBe(true);
     expect(saved.commissionRate).toBe(0.2);
@@ -212,6 +216,21 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(mocks.convertOrderToFirstSurtido.mock.calls[0][0].physicalDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
+  it("crear con el nombre anterior de un punto usa una identidad distinta", async () => {
+    const existingId = "store_olivia__mostrador-centro";
+    state.points = [{ id: existingId, storeId: "store_olivia", name: "Mostrador principal",
+      active: true, commissionRate: 0.3, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "Mostrador centro" } });
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+    await screen.findByText(/creado/i);
+    expect(mocks.savePoint).toHaveBeenCalledWith(expect.objectContaining({
+      id: expect.stringMatching(/^store_olivia__/), name: "Mostrador centro",
+    }));
+    expect(mocks.savePoint.mock.calls[0][0].id).not.toBe(existingId);
+  });
+
   it("#581: renombrar el punto desde la ficha — mismo punto, sin movimientos nuevos", async () => {
     state.points = [
       { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
@@ -227,10 +246,11 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(screen.getByText(/no genera movimientos ni importes/i)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
     await screen.findByText(/Punto renombrado/i);
-    const saved = mocks.savePoint.mock.calls[0][0];
-    expect(saved.id).toBe("store_olivia__mostrador"); // el MISMO punto
-    expect(saved.name).toBe("Mostrador principal");
-    expect(saved.commissionRate).toBe(0.2); // sin tocar el resto del contrato
+    expect(mocks.renamePoint).toHaveBeenCalledWith({
+      pointId: "store_olivia__mostrador", storeId: "store_olivia",
+      expectedName: "Mostrador centro", name: "Mostrador principal",
+    });
+    expect(mocks.savePoint).not.toHaveBeenCalled();
   });
 
   it("#581: cancelar el renombre no toca el punto", async () => {

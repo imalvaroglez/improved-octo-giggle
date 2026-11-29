@@ -1,7 +1,15 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { initializeTestEnvironment, type RulesTestEnvironment, type RulesTestContext } from "@firebase/rules-unit-testing";
 import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } from "firebase/firestore";
 import { readFileSync } from "node:fs";
+
+import { renamePointTx } from "./firestoreData";
+
+const runtime = vi.hoisted(() => ({ db: null as ReturnType<RulesTestContext["firestore"]> | null }));
+vi.mock("./config", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./config")>(),
+  getFirebase: () => ({ db: runtime.db }),
+}));
 
 // #524 — Firestore model of physical points of sale, first cut: `points` is a
 // private config entity scoped by store membership (categories idiom);
@@ -136,6 +144,37 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 puntos de venta (reg
       id: "pt-store__intruso", storeId: "pt-store", name: "Intruso", active: true,
     })).rejects.toThrow();
     await expect(updateDoc(doc(foreign, "points/pt-store__mostrador"), { name: "Ajeno" })).rejects.toThrow();
+  });
+
+  it("renombrar escribe el nombre sin alterar configuración reciente ni evidencia", async () => {
+    const owner = env.authenticatedContext("pt-owner").firestore();
+    runtime.db = owner;
+    const point = doc(owner, "points/pt-store__mostrador");
+    const evidence = ["pointEntries/pe1", "pointOperations/pop1", "pointExhibitors/pex1"]
+      .map((path) => doc(owner, path));
+    const originalEvidence = await Promise.all(evidence.map(async (ref) => (await getDoc(ref)).data()));
+    await updateDoc(point, { name: "Nombre anterior", commissionRate: 0, priceTierId: "t_new" });
+
+    const input = { storeId: "pt-store", pointId: point.id, expectedName: "Nombre anterior", name: "Nombre nuevo" };
+    const renamed = await renamePointTx(input);
+    expect(renamed).toMatchObject({ id: point.id, name: "Nombre nuevo", commissionRate: 0, priceTierId: "t_new" });
+    expect((await getDoc(point)).data()).toMatchObject({ name: "Nombre nuevo", commissionRate: 0, priceTierId: "t_new" });
+    expect(await renamePointTx(input)).toEqual(renamed);
+    expect(await renamePointTx({ ...input, name: "Otra edición" })).toBeNull();
+    expect(await Promise.all(evidence.map(async (ref) => (await getDoc(ref)).data()))).toEqual(originalEvidence);
+  });
+
+  it("el renombre rechaza tiendas ajenas y puntos desactivados", async () => {
+    const input = { storeId: "pt-store", pointId: "pt-store__vitrina", expectedName: "Vitrina plaza", name: "Otro nombre" };
+    runtime.db = env.authenticatedContext("pt-other").firestore();
+    await expect(renamePointTx(input)).rejects.toThrow();
+
+    const owner = env.authenticatedContext("pt-owner").firestore();
+    runtime.db = owner;
+    const point = doc(owner, "points/pt-store__vitrina");
+    await updateDoc(point, { active: false });
+    await expect(renamePointTx(input)).rejects.toThrow(/punto activo/i);
+    expect((await getDoc(point)).data()).toMatchObject({ name: "Vitrina plaza", active: false });
   });
 
   it("sin sesión no hay lecturas de puntos ni evidencia", async () => {
