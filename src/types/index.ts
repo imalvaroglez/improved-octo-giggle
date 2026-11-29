@@ -467,8 +467,10 @@ export type PointOfSale = {
   name: string;
   /** Label price level used when stocking the point (pilot: Regular). */
   priceTierId?: string;
-  /** Suggested commission fraction (0–1) confirmed per corte; pilot: 20%. */
+  /** Suggested commission fraction (0–1) confirmed per corte; pilot: 20%.
+   * Editing it (#599) is prospective only: registered cortes keep their own. */
   commissionRate?: number;
+  /** #599: the suggestion as its exact decimal text ("0.58"), once edited from the ficha. */
   commissionRateDecimal?: string;
   active: boolean;
   createdAt: string;
@@ -495,7 +497,9 @@ export type PointOperation = {
   // corte
   observations?: string;
   effectiveDate?: string;
+  /** The rate this corte was registered with — its historic rate (#599). */
   commissionRate?: number;
+  /** #599: that rate as its exact decimal text ("0.58"); absent before #599. */
   commissionRateDecimal?: string;
   lines?: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>;
   writeOffs?: Array<{ productId: string; variantId?: string; markedPriceCents: number; qty: number; reason: string }>;
