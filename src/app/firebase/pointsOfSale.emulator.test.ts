@@ -62,6 +62,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 puntos de venta (reg
         confirmedBy: "pt-owner",
         confirmedAt: "2026-11-21T00:00:00.000Z",
       });
+      await setDoc(doc(fs, "pointOperations/cut1"), {
+        id: "cut1", storeId: "pt-store", pointId: "pt-store__mostrador", kind: "corte",
+        status: "pendiente_de_cobro", effectiveDate: "2026-11-21",
+        totals: { grossSaleCents: 95000, commissionCents: 0, netCents: 95000 },
+      });
+      await setDoc(doc(fs, "products/p1"), { storeId: "pt-store", name: "Perfume", quantityOnHand: 3 });
       await setDoc(doc(fs, "pointExhibitors/pex1"), {
         id: "pex1",
         storeId: "pt-store",
@@ -149,7 +155,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 puntos de venta (reg
   it("reintentar un alta confirmada no reemplaza la configuración más reciente", async () => {
     const owner = env.authenticatedContext("pt-owner").firestore();
     runtime.db = owner;
-    const original = { id: "pt-store__new-intent", storeId: "pt-store", active: true, name: "Mesa del fondo",
+    const original = { id: `pt-store__${crypto.randomUUID()}`, storeId: "pt-store", active: true, name: "Mesa del fondo",
       commissionRate: 0.2, createdAt: "2026-11-21T00:00:00Z", updatedAt: "2026-11-21T00:00:00Z" };
     const ref = doc(owner, "points", original.id);
     expect(await createPointTx(original)).toEqual(original);
@@ -162,7 +168,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 puntos de venta (reg
     const owner = env.authenticatedContext("pt-owner").firestore();
     runtime.db = owner;
     const point = doc(owner, "points/pt-store__mostrador");
-    const evidence = ["pointEntries/pe1", "pointOperations/pop1", "pointExhibitors/pex1"]
+    const evidence = ["pointEntries/pe1", "pointOperations/pop1", "pointOperations/cut1", "pointExhibitors/pex1", "products/p1"]
       .map((path) => doc(owner, path));
     const originalEvidence = await Promise.all(evidence.map(async (ref) => (await getDoc(ref)).data()));
     await updateDoc(point, { name: "Nombre anterior", commissionRate: 0, priceTierId: "t_new" });
@@ -174,6 +180,24 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 puntos de venta (reg
     expect(await renamePointTx(input)).toEqual(renamed);
     expect(await renamePointTx({ ...input, name: "Otra edición" })).toBeNull();
     expect(await Promise.all(evidence.map(async (ref) => (await getDoc(ref)).data()))).toEqual(originalEvidence);
+  });
+
+  it("dos sesiones que corrigen el mismo nombre solo pueden guardar una edición", async () => {
+    const first = env.authenticatedContext("pt-owner").firestore();
+    const second = env.authenticatedContext("pt-owner").firestore();
+    const point = doc(first, "points/pt-store__rename-race");
+    await setDoc(point, { storeId: "pt-store", name: "Ubicación inicial", active: true, commissionRate: 0.15 });
+    const input = { storeId: "pt-store", pointId: point.id, expectedName: "Ubicación inicial" };
+    runtime.db = first;
+    const a = renamePointTx({ ...input, name: "Vitrina norte" });
+    runtime.db = second;
+    const b = renamePointTx({ ...input, name: "Vitrina sur" });
+
+    const results = await Promise.all([a, b]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect((await getDoc(point)).data()).toMatchObject({
+      name: results.find(Boolean)?.name, active: true, commissionRate: 0.15,
+    });
   });
 
   it("el renombre rechaza tiendas ajenas y puntos desactivados", async () => {
