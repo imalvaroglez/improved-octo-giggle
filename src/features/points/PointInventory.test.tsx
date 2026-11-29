@@ -153,11 +153,14 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     ];
     mountInventory({ entries });
     const header = screen.getByLabelText("Seleccionar todas las filas visibles") as HTMLInputElement;
+    const mobileHeader = screen.getByRole("checkbox", { name: "Seleccionar filas visibles" }) as HTMLInputElement;
     fireEvent.click(selectRow("Cartera de piel · Café"));
     expect(header.checked).toBe(false);
     expect(header.indeterminate).toBe(true);
+    expect(mobileHeader.indeterminate).toBe(true);
     expect(screen.getByText("1 producto · 1 pieza")).toBeTruthy();
-    fireEvent.click(header);
+    fireEvent.click(mobileHeader);
+    expect(mobileHeader.checked).toBe(true);
     expect(header.checked).toBe(true);
     expect(header.indeterminate).toBe(false);
     expect(screen.getByText("3 productos · 3 piezas")).toBeTruthy();
@@ -166,6 +169,22 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     expect(header.checked).toBe(false);
     expect(header.indeterminate).toBe(false);
     expect(screen.queryByRole("button", { name: "Registrar corte" })).toBeNull();
+  });
+
+  it("quitar la selección visible descarta también las bajas que se estaban capturando", () => {
+    const { onRegisterCut } = mountInventory({ entries: [entryOf("e1", { quantity: 5 })] });
+    fireEvent.click(selectRow("Cartera de piel"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Detalles" })[0]);
+    fireEvent.change(screen.getAllByLabelText("Piezas de baja")[0], { target: { value: "2" } });
+    fireEvent.change(screen.getAllByLabelText("Motivo de la baja")[0], { target: { value: "Daño" } });
+
+    const header = screen.getByLabelText("Seleccionar todas las filas visibles");
+    fireEvent.click(header);
+    fireEvent.click(header);
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+
+    expect(onRegisterCut).toHaveBeenCalledOnce();
+    expect(onRegisterCut.mock.calls[0][0].writeOffs).toBeUndefined();
   });
 
   it("Vendidas: sólo cortes activos, con vínculo al corte que la vendió; sin archivados", () => {

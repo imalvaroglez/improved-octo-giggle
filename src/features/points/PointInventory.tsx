@@ -216,6 +216,11 @@ export function PointInventory({
         for (const key of keys) delete next[key];
         return next;
       });
+      setLosses((prev) => {
+        const next = { ...prev };
+        for (const key of keys) delete next[key];
+        return next;
+      });
       return;
     }
     setExpanded((prev) => {
@@ -459,6 +464,14 @@ export function PointInventory({
 
           {/* Móvil: renglones etiquetados, sin scroll extra (#597). */}
           <div className="space-y-2 md:hidden">
+            {selectableVisible.length > 0 && (
+              <CheckboxField
+                label="Seleccionar filas visibles"
+                checked={allChecked}
+                indeterminate={someChecked && !allChecked}
+                onChange={toggleHeader}
+              />
+            )}
             {visibleRows.map((row) => {
               const checked = isChecked(row.key);
               return (
@@ -504,7 +517,7 @@ export function PointInventory({
         <>
           {/* Barra de Pedidos: sigue el nav móvil medido y nunca tapa la
               última fila (el espaciador reserva su paso). */}
-          <div className="sticky z-20 bottom-[calc(var(--bottom-nav-height,3.5rem)+0.5rem)] md:bottom-2 rounded-xl bg-surface p-3 ring-1 ring-edge shadow-lift">
+          <div className="sticky z-20 bottom-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+0.5rem)] md:bottom-2 rounded-xl bg-surface p-3 ring-1 ring-edge shadow-lift">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-on-surface">
@@ -545,7 +558,7 @@ export function PointInventory({
               </p>
             ) : null}
           </div>
-          <div aria-hidden="true" className="h-[calc(var(--bottom-nav-height,3.5rem)+1.5rem)] md:hidden" />
+          <div aria-hidden="true" className="h-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+1.5rem)] md:hidden" />
         </>
       ) : null}
     </section>
