@@ -2417,6 +2417,30 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     });
   });
 
+  it("la confirmación nombra la pieza de cada baja y la tasa aplicada del resumen", async () => {
+    state.pointEntries = [
+      entry("pe-amber"),
+      entry("pe-rose", { productId: "p2", productName: "Broche", variantId: "v_rose", variantColor: "Rosa" }),
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    for (const fila of [FILA, "Broche · Rosa"]) fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${fila}` }));
+    // Escritorio y móvil renderizan cada fila: se abren todos los detalles.
+    while (screen.queryAllByRole("button", { name: "Detalles" }).length > 0) {
+      fireEvent.click(screen.getAllByRole("button", { name: "Detalles" })[0]);
+    }
+    for (const field of screen.getAllByLabelText("Piezas de baja")) fireEvent.change(field, { target: { value: "1" } });
+    for (const field of screen.getAllByLabelText("Motivo de la baja")) fireEvent.change(field, { target: { value: "Dañada" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    const dialogo = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(dialogo).getByText("Baja · Perfume · Ámbar · 1 pieza · Dañada")).toBeInTheDocument();
+    expect(within(dialogo).getByText("Baja · Broche · Rosa · 1 pieza · Dañada")).toBeInTheDocument();
+    // La tasa aplicada se lee en el resumen, también con decimales.
+    expect(within(dialogo).getByText("Comisión (20%)")).toBeInTheDocument();
+    fireEvent.change(within(dialogo).getByLabelText("Comisión (%)"), { target: { value: "12.5" } });
+    expect(within(dialogo).getByText("Comisión (12.5%)")).toBeInTheDocument();
+  });
+
   it("reabrir el diálogo de la misma selección conserva intención, fecha, comisión y observaciones; el reintento no duplica", async () => {
     mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
     mount();

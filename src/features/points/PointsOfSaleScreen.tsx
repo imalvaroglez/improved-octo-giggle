@@ -1809,11 +1809,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               );
             })}
           </ul>
-          {selection?.writeOffs?.map((loss, index) => (
-            <p key={index}>
-              Baja · {loss.qty} piezas · {loss.reason}
-            </p>
-          ))}
+          {selection?.writeOffs?.map((loss, index) => {
+            // Each baja names its piece: two losses with the same motive must
+            // still be told apart at the last step.
+            const lossEntry = confirmEntries.find(
+              (item) => item.productId === loss.productId && item.variantId === loss.variantId
+            );
+            return (
+              <p key={index}>
+                Baja · {lossEntry ? `${lossEntry.productName}${lossEntry.variantColor ? ` · ${lossEntry.variantColor}` : ""}` : "Producto"} ·{" "}
+                {loss.qty} {loss.qty === 1 ? "pieza" : "piezas"} · {loss.reason}
+              </p>
+            );
+          })}
           <div className="grid gap-2 sm:grid-cols-2">
             <TextField label="Fecha efectiva" type="date" value={cutDate} onChange={(event) => setCutDate(event.target.value)} />
             <TextField
@@ -1840,7 +1848,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 <StatRow label="Venta bruta">
                   <Money exact amount={pesos(cutPlan.totals.grossSaleCents)} />
                 </StatRow>
-                <StatRow label="Comisión">
+                {/* #598 «tasa en el resumen»: the applied rate, never the point's suggestion unannounced. */}
+                <StatRow label={`Comisión (${Number((effectiveCommission * 100).toFixed(2))}%)`}>
                   <Money exact amount={pesos(cutPlan.totals.commissionCents)} />
                 </StatRow>
                 <StatRow label={`Neto para ${activeStore.name}`}>
