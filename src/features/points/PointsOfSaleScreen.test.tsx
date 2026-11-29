@@ -717,6 +717,28 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     expect(mocks.annulPointCut).not.toHaveBeenCalled();
   });
 
+  it("#594: el diálogo resume las piezas y el importe que se anulan antes de pedir el motivo", () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.pointOperations = [{
+      ...CORTE, id: "corte_pieces",
+      lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 2 }],
+      writeOffs: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, qty: 1, reason: "Dañada en mostrador" }],
+      totals: { ...CORTE.totals, netCents: 100000 },
+    }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Anular corte" }));
+    const dialog = screen.getByRole("dialog", { name: "Anular corte" });
+    expect(within(dialog).getByText(/2 vendidas \+ 1 de baja/)).toBeTruthy();
+    expect(within(dialog).getByText(/\$1,000\.00/)).toBeTruthy();
+    expect(within(dialog).getByText(/Las 3 piezas vuelven exactamente como estaban/)).toBeTruthy();
+    expect(within(dialog).getByLabelText("Motivo")).toBeTruthy();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
   it("#594: el rechazo de la anulación se lee dentro del diálogo y conserva el motivo", async () => {
     withCorte();
     mocks.annulPointCut.mockRejectedValueOnce(

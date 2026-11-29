@@ -9,7 +9,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
-import { corteRefusal } from "./corteEdits";
+import { annulSummary, corteRefusal } from "./corteEdits";
 import {
   Badge,
   Button,
@@ -629,6 +629,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
 
   const annulTarget = pointOperations.find((op) => op.id === annulling) ?? null;
   const annulMonthSealed = annulTarget?.effectiveDate ? sealedPeriods.has(annulTarget.effectiveDate.slice(0, 7)) : false;
+  const annulPieces = annulTarget ? annulSummary(annulTarget) : null;
   const payingCorteOp = pointOperations.find((op) => op.id === payingCorte) ?? null;
 
   if (activeStore?.type !== "inventory_tiered") {
@@ -1830,10 +1831,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           ) : (
             <div className="space-y-2">
               {annulError && <p role="alert" className="text-sm text-danger">{annulError}</p>}
+              {/* #594: pieces and amounts of what goes back, before asking why. */}
               <p className="text-sm text-on-surface-soft">
-                Corte del {formatDate(annulTarget.effectiveDate ?? "")} · neto{" "}
-                <Money exact amount={pesos(annulTarget.totals?.netCents ?? 0)} />. Las piezas vendidas y dadas de baja
-                vuelven exactamente como estaban y podrás capturar el corte de nuevo.
+                Corte del {formatDate(annulTarget.effectiveDate ?? "")}
+                {annulPieces ? <> · {annulPieces.detail}</> : null} · neto{" "}
+                <Money exact amount={pesos(annulTarget.totals?.netCents ?? 0)} />.{" "}
+                {annulPieces
+                  ? annulPieces.returns
+                  : "Las piezas vendidas y dadas de baja vuelven exactamente como estaban y podrás capturar el corte de nuevo."}
               </p>
               <TextField
                 label="Motivo"
