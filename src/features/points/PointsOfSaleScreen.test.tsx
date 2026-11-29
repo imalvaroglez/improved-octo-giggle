@@ -4,6 +4,7 @@
 // «Usar como surtido inicial» preview + trusted conversion call.
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
+import { PointNameTakenError } from "../../app/firebase/pointFunctions";
 import { PointsOfSaleScreen } from "./PointsOfSaleScreen";
 import { ToastProvider } from "../../design-system";
 import { fixtureState } from "../../lib/testFixtures";
@@ -253,6 +254,22 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(mocks.savePoint).not.toHaveBeenCalled();
   });
 
+  it("renombrar a un nombre ocupado deja abierto el diálogo y conserva la captura", async () => {
+    state.points = [{ id: "store_olivia__p", storeId: "store_olivia", name: "Vitrina centro",
+      active: true, createdAt: NOW, updatedAt: NOW }];
+    mocks.renamePoint.mockRejectedValueOnce(new PointNameTakenError());
+    mount();
+    fireEvent.click(screen.getByText("Vitrina centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    const field = screen.getByLabelText(/Nombre del punto/);
+    fireEvent.change(field, { target: { value: "Vitrina norte" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+
+    expect(await screen.findByText(/Ya existe un punto activo/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Editar punto" })).toBeInTheDocument();
+    expect(field).toHaveValue("Vitrina norte");
+  });
+
   it("bloquea el cierre del diálogo mientras el renombre se guarda", () => {
     state.points = [{ id: "store_olivia__p", storeId: "store_olivia", name: "Vitrina centro",
       active: true, createdAt: NOW, updatedAt: NOW }];
@@ -280,7 +297,8 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(mocks.savePoint.mock.calls[0][0].id).toBe(mocks.savePoint.mock.calls[1][0].id);
   });
 
-  it("después de recargar, un punto activo con el mismo nombre evita un alta duplicada", async () => {
+  it("el alta muestra el nombre ocupado y conserva la captura", async () => {
+    mocks.savePoint.mockRejectedValueOnce(new PointNameTakenError());
     state.points = [{ id: "store_olivia__point_exists", storeId: "store_olivia", name: "Vitrina centro",
       active: true, createdAt: NOW, updatedAt: NOW }];
     mount();
@@ -289,7 +307,8 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
 
     expect(await screen.findByText(/Ya existe un punto activo/)).toBeInTheDocument();
-    expect(mocks.savePoint).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Nombre del punto")).toHaveValue("vitrina centro");
+    expect(mocks.savePoint).toHaveBeenCalledOnce();
   });
 
   it("#581: cancelar el renombre no toca el punto", async () => {

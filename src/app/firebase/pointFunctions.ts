@@ -6,6 +6,36 @@
 // transaction; this module is the typed client (creditFunctions idiom).
 import { httpsCallable } from "firebase/functions";
 import { functionsInstance } from "./functions";
+import type { PointOfSale } from "../../types";
+
+export type PointRename = { storeId: string; pointId: string; expectedName: string; name: string };
+
+export class PointNameTakenError extends Error {
+  constructor() {
+    super("Ya existe un punto activo con ese nombre.");
+  }
+}
+
+type PointIdentityInput = ({ action: "rename" } & PointRename) | {
+  action: "create";
+  storeId: string;
+  pointId: string;
+  name: string;
+  priceTierId?: string;
+};
+
+export async function savePointIdentityTrusted(input: PointIdentityInput): Promise<PointOfSale | null> {
+  const call = httpsCallable<PointIdentityInput, PointOfSale | null>(functionsInstance(), "savePointIdentity");
+  try {
+    return (await call(input)).data;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "functions/already-exists") {
+      throw new PointNameTakenError();
+    }
+    throw error;
+  }
+}
+
 
 export interface ConvertOrderParams {
   storeId: string;

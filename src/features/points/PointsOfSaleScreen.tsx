@@ -6,6 +6,7 @@
 // whole movement in one transaction. Cortes/cobros/anulación and manual
 // Surtir/Retirar arrive in later cuts.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PointNameTakenError } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
 import {
@@ -444,11 +445,6 @@ export function PointsOfSaleScreen() {
     const clean = name.trim();
     if (busy || !clean || !storeId) return;
     const attempt = creationAttempt.current;
-    const existing = points.find((point) => point.name.toLocaleLowerCase("es-MX") === clean.toLocaleLowerCase("es-MX"));
-    if (existing && existing.id !== attempt?.id) {
-      toast.error("Ya existe un punto activo con ese nombre. Ábrelo desde el listado.");
-      return;
-    }
     setBusy(true);
     try {
       const now = new Date().toISOString();
@@ -472,8 +468,9 @@ export function PointsOfSaleScreen() {
       setCreating(false);
       setName("");
       setOpenPointId(point.id);
-    } catch {
-      toast.error("No se pudo crear el punto de venta. Intenta de nuevo.");
+    } catch (error) {
+      toast.error(error instanceof PointNameTakenError
+        ? error.message : "No se pudo crear el punto de venta. Intenta de nuevo.");
     } finally {
       setBusy(false);
     }
@@ -1463,8 +1460,9 @@ export function PointsOfSaleScreen() {
                     }
                     toast.success("Punto renombrado.");
                     setEditingPoint(null);
-                  } catch {
-                    toast.error("No se pudo renombrar el punto. Intenta de nuevo.");
+                  } catch (error) {
+                    toast.error(error instanceof PointNameTakenError
+                      ? error.message : "No se pudo renombrar el punto. Intenta de nuevo.");
                   } finally {
                     setBusy(false);
                   }
