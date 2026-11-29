@@ -2370,8 +2370,8 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` }));
     fireEvent.change(screen.getAllByLabelText(`Piezas de ${FILA}`)[0], { target: { value: cantidad } });
   }
-  /** Un fallo sin código del servidor: como una respuesta perdida, no se sabe si se aplicó. */
-  const respuestaPerdida = () => new Error("internal [0]");
+  /** Como una respuesta perdida: el SDK sólo conoce su código, sin razón del servidor. */
+  const respuestaPerdida = () => Object.assign(new Error("internal [0]"), { code: "functions/internal" });
   const rechazoDelServidor = (mensaje: string) =>
     Object.assign(new Error(`${mensaje} [400]`), { code: "functions/failed-precondition" });
 
@@ -2455,6 +2455,8 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(1));
     const primera = mocks.registerPointCut.mock.calls[0][0];
     expect(primera).toMatchObject({ effectiveDate: "2026-11-15", commissionRate: 0.25, observations: "Cliente recogió en la tarde" });
+    // Sin razón del servidor se lee el texto propio, nunca el nombre técnico del código.
+    expect(await within(dialogo).findByRole("alert")).toHaveTextContent("No se pudo registrar el corte. Intenta de nuevo.");
 
     // «Volver a selección» y reabrir la MISMA operación: nada se reinicia.
     fireEvent.click(within(dialogo).getByRole("button", { name: "Volver a selección" }));

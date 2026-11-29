@@ -126,10 +126,15 @@ function outcomeIsUnknown(error: unknown): boolean {
   return !(typeof code === "string" && REFUSALS_BEFORE_WRITING.has(code));
 }
 
-/** The server's Spanish reason; the SDK appends the HTTP status ("… [400]"). */
+/** The server's Spanish reason; the SDK appends the HTTP status ("… [400]").
+ * When the server sent no reason (a lost response, a function that is not
+ * there), the SDK writes the code's own name as the message: that is no
+ * explanation for the operator, so the fallback is used. */
 function refusalText(error: unknown, fallback: string): string {
-  const message = error instanceof Error ? error.message : "";
-  return message ? message.replace(/\s+\[\d{3}\]$/, "") : fallback;
+  const code = (error as { code?: unknown } | null)?.code;
+  const bareCode = typeof code === "string" ? code.replace(/^functions\//, "") : null;
+  const message = error instanceof Error ? error.message.replace(/\s+\[\d+\]$/, "") : "";
+  return message && message !== bareCode ? message : fallback;
 }
 
 type PointListReturn = {
