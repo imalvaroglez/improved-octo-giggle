@@ -72,6 +72,7 @@ import {
   loadCardPayments,
   saveCardPayment,
   convertOrderToFirstSurtidoTx,
+  renamePointTx,
 } from "./firebase/firestoreData";
 import { effectiveOrderStatus, migrateOrder, paymentStatusForOrder } from "../lib/orders";
 import { deliveryWithBalanceBlocked, sameInstallmentPlan, uncoveredBalanceCents } from "../features/orders/installments";
@@ -474,6 +475,7 @@ type StoreContextValue = {
   saveExpense: (expense: LooseExpense) => Promise<void>;
   /** #524: create/update a point of sale (config doc, client-writable). */
   savePoint: (point: PointOfSale) => Promise<void>;
+  renamePoint: (input: Parameters<typeof renamePointTx>[0]) => Promise<boolean>;
   /** #524: convert a confirmed order into a point's first surtido (trusted
    * callable; idempotent per intentId). */
   convertOrderToFirstSurtido: (params: { storeId: string; pointId: string; orderId: string; physicalDate: string; intentId: string }) => Promise<ConvertOrderResult>;
@@ -1738,6 +1740,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const stamped = { ...point, updatedAt: nowIso() };
       await persistEntity("points", stamped);
       dispatch({ type: "UPSERT_POINT", point: stamped });
+    },
+    renamePoint: async (input) => {
+      requireAuthenticatedUser();
+      const point = await renamePointTx(input);
+      if (!point) return false;
+      dispatch({ type: "UPSERT_POINT", point });
+      return true;
     },
     convertOrderToFirstSurtido: async (params) => {
       requireAuthenticatedUser();

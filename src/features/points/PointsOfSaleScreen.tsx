@@ -23,7 +23,6 @@ import {
   TextField,
   useToast,
 } from "../../design-system";
-import { slugify } from "../../lib/catalog";
 import { navigate } from "../../lib/router";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
@@ -177,6 +176,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     activeStore,
     authUser,
     savePoint,
+    renamePoint,
     convertOrderToFirstSurtido,
     registerPointCut,
     registerPointCutPayment,
@@ -201,6 +201,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // #524 corte capture: per-row sold quantities, write-off rows, live plan.
   const [cutOpen, setCutOpen] = useState(false);
   const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
+  // #581: «Editar punto» — the rename travels with the current rules (same
+  // point, same stock/movements; a name change produces no new amounts).
+  const [editingPoint, setEditingPoint] = useState<{ id: string; expectedName: string } | null>(null);
+  const [editName, setEditName] = useState("");
   const [cutQuery, setCutQuery] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [cutDate, setCutDate] = useState(todayIso());
@@ -506,6 +510,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }, [openPoint, storeId]);
   // The same shell stays mounted when the browser changes the point route.
   useEffect(() => {
+    setEditingPoint(null);
+    setEditName("");
     setFichaQuery("");
     setPointTab("mercancia");
     setCutOpen(false);
@@ -561,7 +567,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     try {
       const now = new Date().toISOString();
       const point: PointOfSale = {
-        id: `${storeId}__${slugify(clean) || uid()}`,
+        id: `${storeId}__${uid("point")}`,
         storeId,
         name: clean,
         // Pilot defaults (issue #524): Regular level and 20% commission,
@@ -1018,9 +1024,21 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             </div>
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="font-semibold text-ink">{openPoint.name}</h3>
-              <span className="text-sm text-on-surface-soft">
-                {openSummary ? `${openSummary.units} piezas` : "Sin mercancía"}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm text-on-surface-soft">
+                  {openSummary ? `${openSummary.units} piezas` : "Sin mercancía"}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setEditName(openPoint.name);
+                    setEditingPoint({ id: openPoint.id, expectedName: openPoint.name });
+                  }}
+                >
+                  Editar punto
+                </Button>
+              </div>
             </div>
             {openSummary ? (
               <div className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
@@ -1124,7 +1142,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                             {row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} />
                           </p>
                         </div>
-                        <div className="w-28">
+                        <div className="w-24">
                           <TextField
                             label="Vendidas"
                             inputMode="numeric"
@@ -1593,6 +1611,56 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             </div>
           </div>
         ) : null}
+      </Dialog>
+      {/* #581: renombrar el punto — sólo el nombre; el resto del contrato
+          (tarifa, comisión, estado) espera las decisiones de Producto. */}
+      <Dialog
+        open={editingPoint !== null && editingPoint.id === openPoint?.id}
+        onClose={() => setEditingPoint(null)}
+        title="Editar punto"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setEditingPoint(null)}>Cancelar</Button>
+            <Button
+              disabled={busy || !editName.trim() || editName.trim() === editingPoint?.expectedName}
+              onClick={() => {
+                if (!openPoint || editingPoint?.id !== openPoint.id) return;
+                const clean = editName.trim();
+                if (!clean || clean === editingPoint.expectedName) return;
+                setBusy(true);
+                (async () => {
+                  try {
+                    const saved = await renamePoint({
+                      storeId: openPoint.storeId,
+                      pointId: openPoint.id,
+                      expectedName: editingPoint.expectedName,
+                      name: clean,
+                    });
+                    if (!saved) {
+                      toast.error("Otra sesión cambió el nombre. Cierra y vuelve a abrir Editar punto para revisarlo.");
+                      return;
+                    }
+                    toast.success("Punto renombrado.");
+                    setEditingPoint(null);
+                  } catch {
+                    toast.error("No se pudo renombrar el punto. Intenta de nuevo.");
+                  } finally {
+                    setBusy(false);
+                  }
+                })();
+              }}
+            >
+              Guardar
+            </Button>
+          </>
+        }
+      >
+        <TextField
+          label="Nombre del punto"
+          value={editName}
+          onChange={(e) => setEditName(e.target.value)}
+          hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
+        />
       </Dialog>
       <Dialog
         open={!!annulTarget}
