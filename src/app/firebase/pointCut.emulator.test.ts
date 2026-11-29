@@ -148,6 +148,23 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     })).rejects.toThrow(/ya tiene su cobro/i);
   });
 
+  it.each([
+    ["registerPointCut", { intentId: "cut-1", effectiveDate: "2026-11-21", commissionRate: 0.2,
+      lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }] }],
+    ["registerPointCutPayment", { intentId: "pay-1", corteId: "corte_cut-1", method: "cash", date: "2026-12-03" }],
+  ])("%s acota los reintentos a la tienda y al punto originales", async (operation, fields) => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "adminStores/pt-other"), { ownerUid: outsider.uid, memberUids: [outsider.uid] });
+      await setDoc(doc(fs, "points/pt-other__mostrador"), {
+        id: "pt-other__mostrador", storeId: "pt-other", name: "Otro punto", active: true,
+      });
+    });
+    await expect(callCut(outsider.app, operation, {
+      ...fields, storeId: "pt-other", pointId: "pt-other__mostrador",
+    })).rejects.toMatchObject({ code: "functions/already-exists" });
+  });
+
   it("anular un corte YA COBRADO se rechaza", async () => {
     await expect(callCut(operator.app, "annulPointCut", {
       storeId: "pt-store", pointId: PT, corteId: "corte_cut-1", intentId: "annul-1", motive: "Error de captura",
