@@ -294,6 +294,52 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(mocks.renamePoint).toHaveBeenCalledTimes(1);
   });
 
+  it("el motivo del rechazo se lee dentro del diálogo, junto al nombre", async () => {
+    state.points = [
+      { id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina centro", active: true, createdAt: NOW, updatedAt: NOW },
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador sur", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    mocks.savePoint.mockRejectedValueOnce(new PointNameTakenError());
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "Vitrina centro" } });
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+
+    const creation = await screen.findByRole("dialog", { name: "Nuevo punto de venta" });
+    expect(within(creation).getByText("Ya existe un punto activo con ese nombre.")).toBeInTheDocument();
+    expect(within(creation).getByLabelText(/Nombre del punto/)).toHaveAttribute("aria-invalid", "true");
+    // Writing again clears the reason.
+    fireEvent.change(within(creation).getByLabelText(/Nombre del punto/), { target: { value: "Caja" } });
+    expect(within(creation).queryByText("Ya existe un punto activo con ese nombre.")).toBeNull();
+    fireEvent.click(within(creation).getByRole("button", { name: "Cancelar" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Nuevo punto de venta" })).toBeNull());
+
+    mocks.renamePoint.mockRejectedValueOnce(new PointNameTakenError());
+    fireEvent.click(screen.getByText("Vitrina centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    const edition = screen.getByRole("dialog", { name: "Editar punto" });
+    fireEvent.change(within(edition).getByLabelText(/Nombre del punto/), { target: { value: "Mostrador sur" } });
+    fireEvent.click(within(edition).getByRole("button", { name: "Guardar" }));
+
+    expect(await within(edition).findByText("Ya existe un punto activo con ese nombre.")).toBeInTheDocument();
+    expect(within(edition).getByLabelText(/Nombre del punto/)).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("un rechazo del servidor con motivo se muestra tal cual dentro del diálogo", async () => {
+    mocks.renamePoint.mockRejectedValueOnce(
+      Object.assign(new Error("Otro cambio de puntos está en curso. Espera un momento y vuelve a intentar."), { code: "functions/aborted" }));
+    state.points = [{ id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina centro",
+      active: true, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByText("Vitrina centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    const dialog = screen.getByRole("dialog", { name: "Editar punto" });
+    fireEvent.change(within(dialog).getByLabelText(/Nombre del punto/), { target: { value: "Vitrina norte" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+
+    expect(await within(dialog).findByText(/Otro cambio de puntos está en curso/)).toBeInTheDocument();
+  });
+
   it("un nombre sólo con caracteres invisibles no se puede crear ni guardar", async () => {
     state.points = [{ id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina centro",
       active: true, createdAt: NOW, updatedAt: NOW }];
@@ -367,7 +413,7 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
 
     expect(await screen.findByText(/Ya existe un punto activo/)).toBeInTheDocument();
-    expect(screen.getByLabelText("Nombre del punto")).toHaveValue("vitrina centro");
+    expect(screen.getByLabelText(/Nombre del punto/)).toHaveValue("vitrina centro");
     expect(mocks.savePoint).toHaveBeenCalledOnce();
   });
 
