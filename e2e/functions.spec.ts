@@ -9,7 +9,13 @@ import { FIREBASE_DEV_STORAGE_BUCKET } from "../src/app/firebase/projectIds";
 // Direct callable authorization + safe-cleanup tests against the Functions
 // emulator. tesseract/mupdf load lazily AFTER these guards, so no OCR runs.
 
-const FN = `http://127.0.0.1:5001/${PROJECT}/us-east1/importPurchasePdf`;
+// Emulator hosts come from the environment (the private-port sessions set
+// them; CI and the shared emulator keep the defaults — same as CUT_BASE).
+const FUNCTIONS_HOST = process.env.FIREBASE_FUNCTIONS_EMULATOR_HOST || "127.0.0.1:5001";
+const AUTH_HOST = process.env.FIREBASE_AUTH_EMULATOR_HOST || "127.0.0.1:9099";
+const STORAGE_HOST = process.env.FIREBASE_STORAGE_EMULATOR_HOST || "127.0.0.1:9199";
+
+const FN = `http://${FUNCTIONS_HOST}/${PROJECT}/us-east1/importPurchasePdf`;
 
 async function callCallable(body: unknown, token?: string) {
   return fetch(FN, {
@@ -31,7 +37,7 @@ const BUCKET = FIREBASE_DEV_STORAGE_BUCKET;
 
 async function uploadPdf(storeId: string, name: string, token: string) {
   const res = await fetch(
-    `http://127.0.0.1:9199/v0/b/${BUCKET}/o/purchases%2F${storeId}%2F${name}.pdf?uploadType=media`,
+    `http://${STORAGE_HOST}/v0/b/${BUCKET}/o/purchases%2F${storeId}%2F${name}.pdf?uploadType=media`,
     { method: "POST", headers: { "Content-Type": "application/pdf", Authorization: `Bearer ${token}` }, body: MINIMAL_PDF }
   );
   return res.ok;
@@ -39,7 +45,7 @@ async function uploadPdf(storeId: string, name: string, token: string) {
 
 async function pdfExists(storeId: string, name: string, token: string) {
   const res = await fetch(
-    `http://127.0.0.1:9199/v0/b/${BUCKET}/o/purchases%2F${storeId}%2F${name}.pdf`,
+    `http://${STORAGE_HOST}/v0/b/${BUCKET}/o/purchases%2F${storeId}%2F${name}.pdf`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
   return res.ok;
@@ -70,7 +76,7 @@ test("@functions unauthenticated call → unauthenticated", async () => {
 test("@functions member of another store → permission-denied (no OCR)", async () => {
   // Sign up an account that belongs to NO store via the Auth emulator REST API.
   const r = await fetch(
-    "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=fake",
+    `http://${AUTH_HOST}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=fake`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
