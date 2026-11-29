@@ -61,7 +61,6 @@ import {
   withdrawExhibitorsTrusted,
   type StockPointLine,
   type StockPointResult,
-  type WithdrawLine,
   type WithdrawResult,
   type DeliverExhibitorLine,
   type DeliverExhibitorsResult,
@@ -494,7 +493,7 @@ type StoreContextValue = {
    * confirmed by the operator); republishes public availability after. */
   stockPoint: (params: { storeId: string; pointId: string; physicalDate: string; intentId: string; lines: StockPointLine[] }) => Promise<StockPointResult>;
   /** #524: return sellable pieces from the point to their exact variant. */
-  withdrawFromPoint: (params: { storeId: string; pointId: string; intentId: string; lines: WithdrawLine[] }) => Promise<WithdrawResult>;
+  withdrawFromPoint: (params: Parameters<typeof withdrawFromPointTrusted>[0]) => Promise<WithdrawResult>;
   /** #524 Exhibidores: register one fixture delivery (rows of name + pieces
    * + optional unit cost; apertura flag) through the trusted callable. */
   deliverPointExhibitors: (params: {

@@ -8,6 +8,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
+import { PointInventory } from "./PointInventory";
+import type { PointSelection } from "./pointInventoryModel";
 import { StockPointDialog } from "./StockPointDialog";
 import { annulSummary, corteRefusal } from "./corteEdits";
 import {
@@ -23,6 +25,8 @@ import {
   SelectField,
   TabList,
   TextField,
+  TextArea,
+  StatRow,
   useToast,
 } from "../../design-system";
 import { navigate } from "../../lib/router";
@@ -34,11 +38,6 @@ import { orderTotals } from "../../lib/orders";
 import { formatMoneyExact, parseAmount } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
 import { REGULAR_TIER_ID, tiersForStore } from "../../lib/pricing";
-
-/** Does any sellable row still have pieces? (drives «Registrar corte»). */
-function summaryHasStock(rows: Array<{ left: number }>): boolean {
-  return rows.some((row) => row.left > 0);
-}
 
 /** One sellable row per product + color + marked price with pieces left —
  * the shared aggregation of the corte capture and the #583 correction. */
@@ -80,6 +79,7 @@ import { uid } from "../../lib/ids";
 import { orderReference } from "../../lib/orders";
 import {
   buildFirstSurtidoFromOrder,
+  consumeFromEntries,
   corteUndoImpediments,
   orderConversionImpediments,
   planCorte,
@@ -220,13 +220,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // Keep the opening context for native Back/Forward until a new point is opened from the list.
   const listReturn = useRef<PointListReturn | null>(null);
   // #574: search the open ficha's entries by product or variant.
-  const [fichaQuery, setFichaQuery] = useState("");
   const [surtidoOrder, setSurtidoOrder] = useState<Order | null>(null);
   const [pickingOrder, setPickingOrder] = useState(false);
   const [physicalDate, setPhysicalDate] = useState(todayIso());
-  // #524 corte capture: per-row sold quantities, write-off rows, live plan.
+  // #597/#598 corte capture: the inventory selection is the only capture.
   const [cutOpen, setCutOpen] = useState(false);
-  const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
   // #581: «Editar punto» — the rename travels with the current rules (same
   // point, same stock/movements; a name change produces no new amounts).
   const [editingPoint, setEditingPoint] = useState<{ id: string; expectedName: string } | null>(null);
@@ -243,17 +241,17 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   useEffect(() => {
     if (editError) editNameRef.current?.focus();
   }, [editError]);
-  const [cutQuery, setCutQuery] = useState("");
-  const [onlyChanged, setOnlyChanged] = useState(false);
+  const [selection, setSelection] = useState<PointSelection | null>(null);
+  const [selectionClearSignal, setSelectionClearSignal] = useState(0);
+  const [confirmEntries, setConfirmEntries] = useState<PointEntry[]>([]);
+  const [cutObservations, setCutObservations] = useState("");
   const [cutDate, setCutDate] = useState(todayIso());
   const [commissionPct, setCommissionPct] = useState<string>("");
-  const [bajas, setBajas] = useState<Array<{ rowKey: string; qty: string; reason: string }>>([]);
   const [payingCorte, setPayingCorte] = useState<string | null>(null);
   // #524/#569 manual movements: warehouse → point (stocking) lives in
   // StockPointDialog; point → warehouse (retreat) stays here.
   const [stocking, setStocking] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
-  const [withdrawQty, setWithdrawQty] = useState<Record<string, string>>({});
   // #524 annulment: the latest unpaid corte, with the open-month check.
   const [annulling, setAnnulling] = useState<string | null>(null);
   const [annulMotive, setAnnulMotive] = useState("");
@@ -330,22 +328,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     [state.pointEntries, openPoint]
   );
 
-  // #574: the ficha's visible entries — the search narrows what the operator
-  // SEES, never the underlying historial (clearing the box brings it back).
-  const visibleEntries = useMemo(() => {
-    const needle = looseText(fichaQuery);
-    if (!needle) return pointEntries;
-    return pointEntries.filter(
-      (entry) =>
-        looseText(entry.productName).includes(needle) ||
-        looseText(entry.variantColor ?? "").includes(needle)
-    );
-  }, [pointEntries, fichaQuery]);
-
-  // #524 corte capture rows: one sellable row per product + color + marked
-  // price with pieces remaining (coexisting prices stay separate rows so the
-  // operator sells at the price she actually charged).
-  const cutRows = useMemo(() => sellableRows(pointEntries), [pointEntries]);
 
   const effectiveCommission = useMemo(() => {
     // An EMPTY field is "use the point's suggestion" — Number("") === 0, so
@@ -358,62 +340,28 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     return openPoint?.commissionRate ?? 0.2;
   }, [commissionPct, openPoint?.commissionRate]);
 
-  const cutPlan = useMemo(() => {
-    if (!cutOpen) return null;
-    const lines = cutRows
-      .map((row) => ({ row, sold: Number(soldByRow[row.key] ?? "") }))
-      .filter((item) => Number.isFinite(item.sold) && item.sold > 0)
-      .map((item) => ({
-        productId: item.row.entry.productId,
-        ...(item.row.entry.variantId ? { variantId: item.row.entry.variantId } : {}),
-        markedPriceCents: item.row.entry.markedPriceCents,
-        soldQty: Math.floor(item.sold),
-      }));
-    const writeOffs = bajas
-      .map((baja) => {
-        const row = cutRows.find((candidate) => candidate.key === baja.rowKey);
-        const qty = Number(baja.qty);
-        if (!row || !Number.isFinite(qty) || qty <= 0 || !baja.reason.trim()) return null;
-        return {
-          productId: row.entry.productId,
-          ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
-          markedPriceCents: row.entry.markedPriceCents,
-          qty: Math.floor(qty),
-          reason: baja.reason.trim(),
-        };
-      })
-      .filter((writeOff): writeOff is NonNullable<typeof writeOff> => writeOff !== null);
-    return planCorte(pointEntries, lines, writeOffs, effectiveCommission, cutDate);
-  }, [cutOpen, cutRows, soldByRow, bajas, pointEntries, effectiveCommission, cutDate]);
-
-  const cutHasInput = useMemo(
-    () => Object.values(soldByRow).some((value) => Number(value) > 0) || bajas.some((baja) => Number(baja.qty) > 0),
-    [soldByRow, bajas]
-  );
+  const cutLines = useMemo(() => (selection?.lines ?? []).map(({ quantity, ...line }) => ({
+    ...line, soldQty: quantity,
+  })), [selection]);
+  const cutPlan = useMemo(() => cutOpen
+    ? planCorte(confirmEntries, cutLines, selection?.writeOffs ?? [], effectiveCommission, cutDate)
+    : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, confirmEntries, effectiveCommission]);
 
   // The point's price level drives every suggested label price (#569: the
   // stocking dialog resolves each variant's own/shared price with it).
   const tierId = openPoint?.priceTierId ?? activeStore?.defaultTierId ?? "t_retail";
 
-  // Point rows for «Retirar»: per product + color (any price), pieces left.
-  const withdrawRows = useMemo(() => {
-    if (!withdrawing) return [];
-    const byDimension = new Map<string, { key: string; productId: string; variantId?: string; label: string; left: number }>();
-    for (const row of cutRows) {
-      const key = `${row.entry.productId}|${row.entry.variantId ?? ""}`;
-      const existing = byDimension.get(key);
-      if (existing) existing.left += row.left;
-      else
-        byDimension.set(key, {
-          key,
-          productId: row.entry.productId,
-          ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
-          label: row.label,
-          left: row.left,
-        });
-    }
-    return [...byDimension.values()];
-  }, [withdrawing, cutRows]);
+  const withdrawal = useMemo(() => (withdrawing ? selection?.dimensions ?? [] : []).map((dimension) => {
+    const entries = confirmEntries.filter((entry) =>
+      entry.productId === dimension.productId && entry.variantId === dimension.variantId);
+    const { allocations, shortUnits } = consumeFromEntries(entries, dimension.quantity);
+    const available = entries.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
+    const product = state.products.find((item) => item.id === dimension.productId && item.storeId === storeId);
+    const warehouse = dimension.variantId
+      ? product?.variants?.find((variant) => variant.id === dimension.variantId)?.quantityOnHand
+      : product?.quantityOnHand;
+    return { dimension, entries, allocations, shortUnits, available, warehouse };
+  }), [withdrawing, selection, confirmEntries, state.products, storeId]);
 
   const pointOperations = useMemo(
     () =>
@@ -603,17 +551,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   useEffect(() => {
     setEditingPoint(null);
     setEditName("");
-    setFichaQuery("");
+    setSelection(null);
     setPointTab("mercancia");
     setCutOpen(false);
-    setSoldByRow({});
-    setBajas([]);
     setCommissionPct("");
-    setCutQuery("");
-    setOnlyChanged(false);
     setStocking(false);
     setWithdrawing(false);
-    setWithdrawQty({});
     setPickingOrder(false);
     setSurtidoOrder(null);
     setPayingCorte(null);
@@ -805,37 +748,17 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     if (!openPoint || !cutPlan || cutPlan.errors.length > 0) return;
     setBusy(true);
     try {
-      const lines = cutRows
-        .map((row) => ({ row, sold: Number(soldByRow[row.key] ?? "") }))
-        .filter((item) => Number.isFinite(item.sold) && item.sold > 0)
-        .map((item) => ({
-          productId: item.row.entry.productId,
-          ...(item.row.entry.variantId ? { variantId: item.row.entry.variantId } : {}),
-          markedPriceCents: item.row.entry.markedPriceCents,
-          soldQty: Math.floor(item.sold),
-        }));
-      const writeOffs = bajas
-        .map((baja) => {
-          const row = cutRows.find((candidate) => candidate.key === baja.rowKey);
-          const qty = Number(baja.qty);
-          if (!row || !Number.isFinite(qty) || qty <= 0 || !baja.reason.trim()) return null;
-          return {
-            productId: row.entry.productId,
-            ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
-            markedPriceCents: row.entry.markedPriceCents,
-            qty: Math.floor(qty),
-            reason: baja.reason.trim(),
-          };
-        })
-        .filter((writeOff): writeOff is NonNullable<typeof writeOff> => writeOff !== null);
       const result = await registerPointCut({
         storeId,
         pointId: openPoint.id,
         intentId: cutIntentId,
         effectiveDate: cutDate,
         commissionRate: effectiveCommission,
-        lines,
-        writeOffs,
+        lines: cutLines,
+        writeOffs: selection?.writeOffs ?? [],
+        expectedWriteOffAllocations: cutPlan.writeOffAllocations,
+        ...(cutObservations.trim() ? { observations: cutObservations.trim() } : {}),
+        expectedSaleAllocations: cutPlan.saleAllocations,
       });
       const net = result.totals?.netCents;
       toast.success(
@@ -846,9 +769,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           : "Este corte ya estaba registrado; no se hizo ningún cambio."
       );
       setCutOpen(false);
-      setSoldByRow({});
-      setBajas([]);
-      setCommissionPct("");
+      setSelectionClearSignal((counter) => counter + 1);
+          setCommissionPct("");
       setCutDate(todayIso());
       setCutIntentId("");
     } catch (error) {
@@ -888,26 +810,22 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
 
   async function confirmWithdraw() {
     if (!openPoint) return;
-    const lines = withdrawRows
-      .map((row) => ({ row, qty: Number(withdrawQty[row.key] ?? "") }))
-      .filter((item) => Number.isFinite(item.qty) && item.qty > 0 && item.qty <= item.row.left)
-      .map((item) => ({
-        productId: item.row.productId,
-        ...(item.row.variantId ? { variantId: item.row.variantId } : {}),
-        qty: Math.floor(item.qty),
-      }));
-    if (lines.length === 0) return;
+    if (!withdrawal.length || withdrawal.some((item) => item.shortUnits > 0)) return;
+    const lines = withdrawal.map(({ dimension: { quantity, ...dimension } }) => ({ ...dimension, qty: quantity }));
     setBusy(true);
     try {
-      const result = await withdrawFromPoint({ storeId, pointId: openPoint.id, intentId: withdrawIntentId, lines });
+      const result = await withdrawFromPoint({
+        storeId, pointId: openPoint.id, intentId: withdrawIntentId, lines,
+        expectedAllocations: withdrawal.flatMap(({ allocations }) => allocations),
+      });
       toast.success(
         result.withdrawn
           ? `Retiro: ${result.units} piezas de vuelta al almacén.`
           : "Este retiro ya estaba aplicado; no se hizo ningún cambio."
       );
       setWithdrawing(false);
-      setWithdrawQty({});
-      setWithdrawIntentId("");
+      setSelectionClearSignal((counter) => counter + 1);
+        setWithdrawIntentId("");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "No se pudo retirar la mercancía.");
     } finally {
@@ -1199,298 +1117,44 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             />
             <section id={`${openPoint.id}-ficha-panel`} role="tabpanel" aria-labelledby={`${openPoint.id}-ficha-tab-${pointTab}`} className="space-y-3">
             {pointTab === "mercancia" ? (
-              <>
-            {openPoint ? (
-              <div className="flex flex-wrap gap-2">
-                {pointEntries.length > 0 ? (
-                  <Button variant="ghost" size="sm" onClick={() => setStocking(true)}>
-                    Surtir del almacén
-                  </Button>
-                ) : null}
-                {summaryHasStock(cutRows) ? (
-                  <Button variant="ghost" size="sm" onClick={() => { setWithdrawing(true); setWithdrawIntentId(uid()); }}>
-                    Retirar
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
-
-            {pointEntries.length > 0 && summaryHasStock(cutRows) ? (
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  if (!cutOpen) {
-                    setCutIntentId(uid());
-                    setFichaQuery("");
-                  }
-                  setCutOpen(!cutOpen);
-                  setCutDate(todayIso());
-                }}
-              >
-                {cutOpen ? "Cerrar captura" : "Registrar corte"}
-              </Button>
-            ) : null}
-
-            {cutOpen ? (
-              <div className="space-y-3 rounded-xl bg-surface p-3 ring-1 ring-edge">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <TextField
-                    label="Buscar"
-                    placeholder="Nombre o clave…"
-                    value={cutQuery}
-                    onChange={(e) => setCutQuery(e.target.value)}
-                  />
-                  <TextField
-                    label="Fecha efectiva"
-                    inputMode="numeric"
-                    placeholder="AAAA-MM-DD"
-                    value={cutDate}
-                    onChange={(e) => setCutDate(e.target.value)}
-                  />
-                  <TextField
-                    label="Comisión (%)"
-                    inputMode="decimal"
-                    placeholder={`${Math.round(effectiveCommission * 100)}`}
-                    value={commissionPct}
-                    onChange={(e) => setCommissionPct(e.target.value)}
-                  />
-                </div>
-                <CheckboxField
-                  label="Ver sólo filas con cambios"
-                  checked={onlyChanged}
-                  onChange={(checked) => setOnlyChanged(checked)}
-                />
-                <div className="space-y-1">
-                  {cutRows
-                    .filter((row) => {
-                      if (onlyChanged && !(Number(soldByRow[row.key] ?? "") > 0)) return false;
-                      const needle = cutQuery.trim().toLowerCase();
-                      if (!needle) return true;
-                      return (
-                        row.label.toLowerCase().includes(needle) ||
-                        (row.entry.productName.toLowerCase().includes(needle))
-                      );
-                    })
-                    .map((row) => (
-                      <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
-                          <p className="text-xs text-on-surface-soft">
-                            {row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} />
-                          </p>
-                        </div>
-                        <div className="w-24">
-                          <TextField
-                            label="Vendidas"
-                            inputMode="numeric"
-                            placeholder="0"
-                            value={soldByRow[row.key] ?? ""}
-                            onChange={(e) => setSoldByRow((prev) => ({ ...prev, [row.key]: e.target.value }))}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                </div>
-
-                <div className="space-y-2">
-                  <p className="text-sm font-semibold text-on-surface">Bajas (daño o pérdida)</p>
-                  {bajas.map((baja, index) => {
-                    return (
-                      <div key={index} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_5rem_1fr_auto] sm:items-end">
-                        <SelectField
-                          label="Pieza"
-                          value={baja.rowKey}
-                          onChange={(value) =>
-                            setBajas((prev) => prev.map((item, i) => (i === index ? { ...item, rowKey: value } : item)))
-                          }
-                          options={cutRows.map((candidate) => ({ value: candidate.key, label: candidate.label }))}
-                        />
-                        <TextField
-                          label="Cantidad"
-                          inputMode="numeric"
-                          placeholder="0"
-                          value={baja.qty}
-                          onChange={(e) => setBajas((prev) => prev.map((item, i) => (i === index ? { ...item, qty: e.target.value } : item)))}
-                        />
-                        <TextField
-                          label="Motivo"
-                          placeholder="p. ej. dañada en mostrador"
-                          value={baja.reason}
-                          onChange={(e) => setBajas((prev) => prev.map((item, i) => (i === index ? { ...item, reason: e.target.value } : item)))}
-                        />
-                        <Button variant="ghost" onClick={() => setBajas((prev) => prev.filter((_, i) => i !== index))}>
-                          Quitar
-                        </Button>
-                      </div>
-                    );
-                  })}
-                  <Button variant="ghost" size="sm" onClick={() => setBajas((prev) => [...prev, { rowKey: cutRows[0]?.key ?? "", qty: "", reason: "" }])}>
-                    + Agregar baja
-                  </Button>
-                </div>
-
-                {cutPlan ? (
-                  <div className="space-y-1 rounded-xl bg-paper p-3 ring-1 ring-edge text-sm">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <span className="text-on-surface-soft">Venta bruta</span>
-                      <span className="font-semibold text-on-surface"><Money exact amount={pesos(cutPlan.totals.grossSaleCents)} /></span>
-                    </div>
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <span className="text-on-surface-soft">Comisión ({Math.round(effectiveCommission * 100)}%)</span>
-                      <span className="font-semibold text-on-surface"><Money exact amount={pesos(cutPlan.totals.commissionCents)} /></span>
-                    </div>
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <span className="text-on-surface-soft">Neto a cobrar</span>
-                      <span className="font-semibold text-on-surface"><Money exact amount={pesos(cutPlan.totals.netCents)} /></span>
-                    </div>
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <span className="text-on-surface-soft">
-                        Resultado del corte
-                        {cutPlan.totals.resultCents === null ? " (costo pendiente)" : ""}
-                      </span>
-                      <span className="font-semibold text-on-surface">
-                        {cutPlan.totals.resultCents === null ? "—" : <Money exact amount={pesos(cutPlan.totals.resultCents)} />}
-                      </span>
-                    </div>
-                    <p className="text-xs text-on-surface-soft">
-                      Quedan {cutPlan.totals.remainingUnits} piezas en el punto.
-                      {cutPlan.totals.writeOffCostCents === null && cutPlan.writeOffAllocations.length > 0
-                        ? " La pérdida queda pendiente hasta completar el costo."
-                        : ""}
-                    </p>
-                    {cutPlan.errors.length > 0 ? (
-                      <p className="text-xs text-danger">{cutPlan.errors.join(" ")}</p>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                <Button
-                  full
-                  disabled={
-                    busy ||
-                    !cutHasInput ||
-                    !isRealDate(cutDate) ||
-                    !cutPlan ||
-                    cutPlan.errors.length > 0
-                  }
-                  onClick={() => void confirmCut()}
-                >
-                  Registrar corte
-                </Button>
-              </div>
-            ) : null}
-
-            {pointEntries.length === 0 ? (
-              <EmptyState
-                title="Este punto todavía no tiene mercancía"
-                subtitle="Súrtelo directamente del almacén eligiendo piezas y variantes, o convierte un pedido confirmado: las piezas reservadas pasan al punto con su precio y su costo."
-                action={
-                  <div className="flex flex-wrap justify-center gap-2">
+              pointEntries.length === 0 ? (
+                <EmptyState title="Este punto todavía no tiene mercancía"
+                  subtitle="Súrtelo del almacén o convierte un pedido confirmado."
+                  action={<div className="flex flex-wrap justify-center gap-2">
                     <Button onClick={() => setStocking(true)}>Surtir del almacén</Button>
-                    <Button
-                      variant="secondary"
-                      onClick={() => {
-                        setSurtidoOrder(null);
-                        setPhysicalDate(todayIso());
-                        setPickingOrder(true);
-                      }}
-                    >
-                      Usar como surtido inicial
-                    </Button>
-                  </div>
-                }
-              />
-            ) : (
-              <div className="space-y-3">
-                {/* #574 QA Menor 3: while the corte capture is open its own
-                    «Buscar» covers finding rows — a second field with the
-                    same label only breeds doubt about which one filters. */}
-                {!cutOpen ? (
-                  <TextField
-                    label="Buscar"
-                    placeholder="Producto o variante…"
-                    value={fichaQuery}
-                    onChange={(e) => setFichaQuery(e.target.value)}
-                  />
-                ) : null}
-                {visibleEntries.length === 0 ? (
-                  <p className="text-sm text-on-surface-soft">Sin resultados para esta búsqueda.</p>
-                ) : (
-                  <>
-                    {/* Escritorio: columnas con encabezados estables y cifras a la derecha. */}
-                    <div className="hidden overflow-x-auto md:block">
-                      <table className="w-full text-sm">
-                        <thead>
-                          <tr className="border-b border-rule text-left text-xs text-on-surface-soft">
-                            <th scope="col" className="py-2 pr-3 font-medium">Producto y variante</th>
-                            <th scope="col" className="px-2 py-2 text-right font-medium">Disponibles</th>
-                            <th scope="col" className="px-2 py-2 text-right font-medium">Precio marcado</th>
-                            <th scope="col" className="px-2 py-2 text-right font-medium">Costo unitario</th>
-                            <th scope="col" className="py-2 pl-2 text-right font-medium">Fecha de entrada</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {visibleEntries.map((entry) => {
-                            const left = Math.max(0, entry.quantity - entry.consumedQty);
-                            return (
-                              <tr key={entry.id} className="border-b border-rule last:border-0">
-                                <td className="py-2 pr-3">
-                                  <p className="font-medium text-on-surface">{entry.productName}</p>
-                                  {entry.variantColor ? (
-                                    <p className="text-xs text-on-surface-soft">{entry.variantColor}</p>
-                                  ) : null}
-                                </td>
-                                <td className="px-2 py-2 text-right text-on-surface">
-                                  {left}
-                                  {entry.consumedQty > 0 ? ` de ${entry.quantity}` : ""}
-                                </td>
-                                <td className="px-2 py-2 text-right font-semibold text-on-surface">
-                                  <Money exact amount={pesos(entry.markedPriceCents)} />
-                                </td>
-                                <td className="px-2 py-2 text-right text-on-surface-soft">
-                                  {entry.unitCostCents !== undefined ? formatMoneyExact(pesos(entry.unitCostCents)) : "costo pendiente"}
-                                </td>
-                                <td className="py-2 pl-2 text-right text-on-surface-soft">{formatDate(entry.entryDate)}</td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                    {/* Móvil: renglones compactos, etiquetas claras y variantes completas. */}
-                    <div className="space-y-2 md:hidden">
-                      {visibleEntries.map((entry) => {
-                        const left = Math.max(0, entry.quantity - entry.consumedQty);
-                        return (
-                          <div key={entry.id} className="border-b border-rule pb-2 last:border-0">
-                            <p className="text-sm font-medium text-on-surface">{entry.productName}</p>
-                            {entry.variantColor ? (
-                              <p className="text-xs text-on-surface-soft">{entry.variantColor}</p>
-                            ) : null}
-                            <div className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs">
-                              <p className="text-on-surface-soft">Disponibles</p>
-                              <p className="text-right font-semibold text-on-surface">
-                                {left}
-                                {entry.consumedQty > 0 ? ` de ${entry.quantity}` : ""}
-                              </p>
-                              <p className="text-on-surface-soft">Precio marcado</p>
-                              <p className="text-right font-semibold text-on-surface"><Money exact amount={pesos(entry.markedPriceCents)} /></p>
-                              <p className="text-on-surface-soft">Costo unitario</p>
-                              <p className="text-right font-semibold text-on-surface">
-                                {entry.unitCostCents !== undefined ? formatMoneyExact(pesos(entry.unitCostCents)) : "costo pendiente"}
-                              </p>
-                              <p className="text-on-surface-soft">Fecha de entrada</p>
-                              <p className="text-right text-on-surface-soft">{formatDate(entry.entryDate)}</p>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-              </>
+                    <Button variant="secondary" onClick={() => {
+                      setSurtidoOrder(null);
+                      setPhysicalDate(todayIso());
+                      setPickingOrder(true);
+                    }}>Usar como surtido inicial</Button>
+                  </div>}
+                />
+              ) : (
+                <>
+                  <Button variant="secondary" onClick={() => setStocking(true)}>Surtir del almacén</Button>
+                  <PointInventory key={openPoint.id} entries={pointEntries} operations={pointOperations}
+                    clearSignal={selectionClearSignal} busy={busy || cutOpen || withdrawing}
+                    onRegisterCut={(selected) => {
+                      setSelection(selected);
+                      setConfirmEntries(pointEntries);
+                      setCutDate(todayIso());
+                      setCommissionPct(String((openPoint.commissionRate ?? 0.2) * 100));
+                      setCutObservations("");
+                      setCutIntentId(uid());
+                      setCutOpen(true);
+                    }}
+                    onWithdraw={(selected) => {
+                      setSelection(selected);
+                      setConfirmEntries(pointEntries);
+                      setWithdrawIntentId(uid());
+                      setWithdrawing(true);
+                    }}
+                    onViewCut={(id) => {
+                      setPointTab("cortes");
+                      requestAnimationFrame(() => document.getElementById(`cut-row-${id}`)?.focus());
+                    }} />
+                </>
+              )
             ) : pointTab === "cortes" ? (
               pointCortes.length > 0 ? (
               <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
@@ -1501,7 +1165,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   // own month open — later movements never block charging).
                   const undo = corteUndoImpediments(corte, pointOperations, sealedPeriods);
                   return (
-                    <div key={corte.id} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+                    <div key={corte.id} id={`cut-row-${corte.id}`} tabIndex={-1} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
                       <span className="text-on-surface-soft">
                         {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
                         <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
@@ -1992,41 +1656,82 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         onClose={() => setStocking(false)}
       />
 
-      <Dialog
-        open={withdrawing}
-        onClose={() => setWithdrawing(false)}
-        title="Retirar mercancía"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setWithdrawing(false)}>Cancelar</Button>
-            <Button disabled={busy || !Object.values(withdrawQty).some((value) => Number(value) > 0)} onClick={() => void confirmWithdraw()}>
-              Retirar piezas
-            </Button>
-          </>
-        }
-      >
-        <p className="text-sm text-on-surface-soft">
-          Las piezas vuelven al almacén en su variedad exacta y vuelven a estar disponibles para vender.
-        </p>
-        <div className="max-h-80 space-y-1 overflow-y-auto">
-          {withdrawRows.map((row) => (
-            <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
-                <p className="text-xs text-on-surface-soft">{row.left} en el punto</p>
-              </div>
-              <div className="w-24">
-                <TextField
-                  label="Piezas"
-                  inputMode="numeric"
-                  placeholder="0"
-                  value={withdrawQty[row.key] ?? ""}
-                  onChange={(e) => setWithdrawQty((prev) => ({ ...prev, [row.key]: e.target.value }))}
-                />
-              </div>
-            </div>
+      <Dialog open={cutOpen} title="Registrar corte" onClose={() => setCutOpen(false)} wide
+        footer={<div className="flex flex-wrap justify-end gap-2">
+          <Button variant="ghost" onClick={() => setCutOpen(false)}>Volver a selección</Button>
+          <Button variant="secondary" onClick={() => {
+            setCutOpen(false);
+            setSelectionClearSignal((counter) => counter + 1);
+          }}>Cancelar operación</Button>
+          <Button disabled={busy || (!cutLines.length && !selection?.writeOffs?.length) || !isRealDate(cutDate) || !cutPlan || cutPlan.errors.length > 0}
+            onClick={() => void confirmCut()}>Confirmar corte</Button>
+        </div>}>
+        <div className="space-y-3">
+          <ul className="space-y-1">
+            {cutLines.map((line) => {
+              const entry = confirmEntries.find((item) => item.productId === line.productId && item.variantId === line.variantId);
+              return <li key={JSON.stringify(line)} className="flex flex-wrap justify-between gap-x-3">
+                <span>{entry?.productName ?? "Producto"}{entry?.variantColor ? ` · ${entry.variantColor}` : ""}</span>
+                <span>{line.soldQty} × {formatMoneyExact(pesos(line.markedPriceCents))}</span>
+              </li>;
+            })}
+          </ul>
+          {selection?.writeOffs?.map((loss, index) => (
+            <p key={index}>Baja · {loss.qty} piezas · {loss.reason}</p>
           ))}
+          <div className="grid gap-2 sm:grid-cols-2">
+            <TextField label="Fecha efectiva" type="date" value={cutDate} onChange={(event) => setCutDate(event.target.value)} />
+            <TextField label="Comisión (%)" inputMode="decimal" value={commissionPct} onChange={(event) => setCommissionPct(event.target.value)} />
+          </div>
+          <TextArea label="Observaciones" maxLength={500} value={cutObservations} onChange={(event) => setCutObservations(event.target.value)} />
+          {cutPlan && <>
+            {cutPlan.errors.length > 0 && <p role="alert" className="text-danger">{cutPlan.errors.join(" ")}</p>}
+            <div className="grid gap-2 sm:grid-cols-2">
+              <StatRow label="Venta bruta"><Money exact amount={pesos(cutPlan.totals.grossSaleCents)} /></StatRow>
+              <StatRow label="Comisión"><Money exact amount={pesos(cutPlan.totals.commissionCents)} /></StatRow>
+              <StatRow label={`Neto para ${activeStore.name}`}><Money exact amount={pesos(cutPlan.totals.netCents)} /></StatRow>
+              <StatRow label="Costo vendido">
+                {cutPlan.totals.soldCostCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.soldCostCents)} />}
+              </StatRow>
+              <StatRow label="Ganancia después de comisión">
+                {cutPlan.totals.soldCostCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.netCents - cutPlan.totals.soldCostCents)} />}
+              </StatRow>
+              {!!selection?.writeOffs?.length && <StatRow label="Resultado después de bajas">
+                {cutPlan.totals.resultCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.resultCents)} />}
+              </StatRow>}
+            </div>
+            <p>Quedan {cutPlan.totals.remainingUnits} piezas en el punto.</p>
+          </>}
         </div>
+      </Dialog>
+
+      <Dialog open={withdrawing} title="Retirar al almacén" onClose={() => setWithdrawing(false)} wide
+        footer={<div className="flex flex-wrap justify-end gap-2">
+          <Button variant="ghost" onClick={() => setWithdrawing(false)}>Volver a selección</Button>
+          <Button variant="secondary" onClick={() => {
+            setWithdrawing(false);
+            setSelectionClearSignal((counter) => counter + 1);
+          }}>Cancelar operación</Button>
+          <Button disabled={busy || !withdrawal.length || withdrawal.some((row) => row.shortUnits > 0)}
+            onClick={() => void confirmWithdraw()}>Confirmar retiro</Button>
+        </div>}>
+        <ul className="space-y-2">
+          {withdrawal.map(({ dimension, entries, allocations, available, warehouse }) => (
+            <li key={JSON.stringify(dimension)} className="border-b border-rule pb-2">
+              <p className="font-semibold">
+                {entries[0]?.productName ?? "Producto"}{entries[0]?.variantColor ? ` · ${entries[0].variantColor}` : ""} × {dimension.quantity}
+              </p>
+              <p>Punto {available} → {available - dimension.quantity}</p>
+              {warehouse !== undefined && <p>Almacén {warehouse} → {warehouse + dimension.quantity}</p>}
+              {allocations.map((allocation) => {
+                const entry = entries.find((candidate) => candidate.id === allocation.entryId);
+                return <p key={allocation.entryId} className="text-xs">
+                  {allocation.quantity} de la entrega del {formatDate(entry?.entryDate ?? "")} · {entry?.unitCostCents === undefined ? "Costo pendiente" : `${formatMoneyExact(pesos(entry.unitCostCents))} por pieza`}
+                </p>;
+              })}
+            </li>
+          ))}
+        </ul>
       </Dialog>
 
       <Dialog

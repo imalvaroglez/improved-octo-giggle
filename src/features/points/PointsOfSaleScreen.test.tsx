@@ -461,7 +461,8 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     fireEvent.click(screen.getByText("Mostrador centro"));
     expect(screen.getAllByText(/costo pendiente/).length).toBeGreaterThan(0);
     // #574: una por entrada en cada presentación (tabla de escritorio + renglón móvil).
-    expect(screen.getAllByText(/3 de 5/).length).toBe(4);
+    expect(screen.queryByText(/3 de 5/)).toBeNull();
+    expect(screen.getAllByText("3").length).toBeGreaterThan(0);
   });
 });
 
@@ -529,17 +530,18 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
     withPointAndStock();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "5" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Detalles" })[0]);
+    fireEvent.change(screen.getAllByLabelText("Piezas de baja")[0], { target: { value: "1" } });
+    fireEvent.change(screen.getAllByLabelText("Motivo de la baja")[0], { target: { value: "Pieza perdida" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
-    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "5" } });
-    fireEvent.click(screen.getByRole("button", { name: "+ Agregar baja" }));
-    fireEvent.change(screen.getByLabelText("Cantidad"), { target: { value: "1" } });
-    fireEvent.change(screen.getByLabelText("Motivo"), { target: { value: "Pieza perdida" } });
     // Resumen vivo con las cifras de la issue.
     expect(screen.getByText("Venta bruta").closest("div")?.textContent).toContain("500");
-    expect(screen.getByText(/Neto a cobrar/).closest("div")?.textContent).toContain("400");
-    expect(screen.getByText(/Resultado del corte/).closest("div")?.textContent).toContain("100");
+    expect(screen.getByText(/Neto para Olivia/).closest("div")?.textContent).toContain("400");
+    expect(screen.getByText(/Resultado después de bajas/).closest("div")?.textContent).toContain("100");
     expect(screen.getByText(/Quedan 4 piezas/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
     await screen.findByText(/Corte registrado/i);
     expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
     expect(mocks.registerPointCut.mock.calls[0][0]).toMatchObject({
@@ -555,9 +557,9 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
     withPointAndStock();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
-    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
-    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "11" } });
-    expect(screen.getByText(/faltan/i)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "11" } });
+    expect(screen.getByRole("alert")).toBeTruthy();
     expect((screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0])).toBeDisabled();
     expect(mocks.registerPointCut).not.toHaveBeenCalled();
   });
@@ -654,11 +656,11 @@ describe("#524 surtir del almacén y retirar en la ficha", () => {
     ];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
-    fireEvent.click(screen.getByRole("button", { name: "Retirar" }));
+    fireEvent.click(screen.getByLabelText("Seleccionar Cartera · Café"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Cartera · Café")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
     // Filas por dimensión con sus existencias en el punto.
-    expect(screen.getAllByText(/2 en el punto/).length).toBe(2); // perfume y cartera
-    fireEvent.change(screen.getAllByLabelText("Piezas")[1], { target: { value: "1" } });
-    fireEvent.click(screen.getByRole("button", { name: "Retirar piezas" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar retiro" }));
     await screen.findByText(/Retiro: 1 piezas/i);
     expect(mocks.withdrawFromPoint).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -795,21 +797,23 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     withPoint();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "5" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
-    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "5" } });
     mocks.registerPointCut.mockRejectedValueOnce(new Error("Network request failed"));
-    fireEvent.click(screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
     await screen.findByText(/Network request failed/i);
-    fireEvent.click(screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
     await screen.findByText(/Corte registrado/i);
     expect(mocks.registerPointCut).toHaveBeenCalledTimes(2);
     const [first, second] = mocks.registerPointCut.mock.calls;
     expect(first[0].intentId).toBeTruthy();
     expect(second[0].intentId).toBe(first[0].intentId);
     // un corte NUEVO (captura reabierta) recibe su propia intención
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
-    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "1" } });
-    fireEvent.click(screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
     await screen.findByText(/Corte registrado.*2|Quedan/i);
     const third = mocks.registerPointCut.mock.calls[2];
     expect(third[0].intentId).not.toBe(first[0].intentId);
@@ -898,12 +902,13 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     ];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
-    fireEvent.click(screen.getByRole("button", { name: "Retirar" }));
-    fireEvent.change(screen.getAllByLabelText("Piezas")[0], { target: { value: "2" } });
+    fireEvent.click(screen.getByLabelText("Seleccionar Perfume"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Perfume")[0], { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
     mocks.withdrawFromPoint.mockRejectedValueOnce(new Error("Network request failed"));
-    fireEvent.click(screen.getByRole("button", { name: "Retirar piezas" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar retiro" }));
     await screen.findByText(/Network request failed/i);
-    fireEvent.click(screen.getByRole("button", { name: "Retirar piezas" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar retiro" }));
     await screen.findByText(/Retiro:/i);
     const [first, second] = mocks.withdrawFromPoint.mock.calls;
     expect(first[0].intentId).toBeTruthy();
@@ -1933,15 +1938,18 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     state.pointEntries.push({ ...state.pointEntries[0], id: "same-variant", pointId: MOSTRADOR });
     mount();
     abrirVitrina();
-    fireEvent.click(await screen.findByRole("button", { name: /^Registrar corte$/ }));
-    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "3" } });
+    const fila = `${COLLAR} · Dorado champán`;
+    fireEvent.click(await screen.findByLabelText(`Seleccionar ${fila}`));
+    // Escritorio y móvil renderizan su propio campo de piezas.
+    fireEvent.change(screen.getAllByLabelText(`Piezas de ${fila}`)[0], { target: { value: "3" } });
     fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
     fireEvent.click(await screen.findByRole("button", { name: /Mostrador entrada/ }));
 
-    expect(await screen.findByRole("button", { name: /^Registrar corte$/ })).toBeInTheDocument();
-    expect(screen.queryByLabelText("Vendidas")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^Registrar corte$/ }));
-    expect(screen.getByLabelText("Vendidas")).toHaveValue("");
+    // La selección es la única captura (#598): en el otro punto empieza en blanco.
+    expect(await screen.findByLabelText(`Seleccionar ${fila}`)).not.toBeChecked();
+    expect(screen.queryAllByLabelText(`Piezas de ${fila}`)).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /^Registrar corte$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retirar al almacén" })).toBeNull();
     expect(mocks.registerPointCut).not.toHaveBeenCalled();
   });
 
@@ -2018,21 +2026,20 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     Object.defineProperty(window, "scrollTo", { value: () => {}, configurable: true });
   });
 
-  it("1d. con la captura de corte abierta sólo existe un campo «Buscar»", () => {
+  it("1d. la confirmación conserva una sola búsqueda en el inventario", () => {
     mount();
     abrirVitrina();
-    expect(screen.getAllByLabelText("Buscar").length).toBe(1);
+    fireEvent.click(screen.getByLabelText(`Seleccionar ${COLLAR} · Dorado champán`));
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
-    // La captura trae su propia búsqueda: la de la ficha se retira para no
-    // convivir dos campos con la misma etiqueta.
-    expect(screen.getAllByLabelText("Buscar").length).toBe(1);
-    expect(screen.getByLabelText("Buscar").closest("div")?.textContent).not.toContain("Producto o variante");
+    const dialog = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(dialog).queryByLabelText(/Buscar/)).toBeNull();
+    expect(screen.getAllByLabelText("Buscar en el punto")).toHaveLength(1);
   });
 
   it("2. escritorio: encabezados de columna estables y cifras a la derecha", () => {
     mount();
     abrirVitrina();
-    const encabezados = ["Producto y variante", "Disponibles", "Precio marcado", "Costo unitario", "Fecha de entrada"];
+    const encabezados = ["Producto y variante", "Disponibles", "Fecha de entrega", "Precio de venta", "Costo unitario"];
     for (const nombre of encabezados) {
       expect(screen.getByRole("columnheader", { name: nombre })).toBeInTheDocument();
     }
@@ -2049,7 +2056,7 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     mount();
     abrirVitrina();
     // Cada renglón móvil etiqueta sus cifras (además del encabezado de tabla).
-    for (const etiqueta of ["Disponibles", "Precio marcado", "Fecha de entrada"]) {
+    for (const etiqueta of ["Disponibles", "Precio de venta", "Fecha de entrega"]) {
       expect(screen.getAllByText(etiqueta).length).toBeGreaterThanOrEqual(2);
     }
     // Las variantes largas se leen completas en ambas presentaciones.
@@ -2061,10 +2068,10 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     expect(screen.getAllByText("Turquesa hilado a mano").length).toBeGreaterThan(0);
   });
 
-  it("4a. la búsqueda de la ficha encuentra por producto o variante; sin resultados lo dice", () => {
+  it("4a. la búsqueda de la ficha encuentra por producto o variante, sin distinguir acentos; sin resultados lo dice", () => {
     mount();
     abrirVitrina();
-    const buscar = screen.getByPlaceholderText("Producto o variante…");
+    const buscar = screen.getByLabelText("Buscar en el punto");
     // Por variante: sólo la entrada con esa variante.
     fireEvent.change(buscar, { target: { value: "champan" } });
     expect(screen.getAllByText("Dorado champán").length).toBeGreaterThan(0);
@@ -2158,9 +2165,10 @@ describe("#574 × #583 cruce: visita completa y corrección desde la ficha como 
     expect(enLaFicha()).toBeInTheDocument();
 
     // 1. Corte: 2 perfumes vendidos (de 5 disponibles).
+    fireEvent.click(screen.getByLabelText("Seleccionar Perfume"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Perfume")[0], { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
-    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "2" } });
-    fireEvent.click(screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
     await screen.findByText(/Corte registrado/i);
     expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
     expect(mocks.registerPointCut.mock.calls[0][0]).toMatchObject({
@@ -2171,9 +2179,10 @@ describe("#574 × #583 cruce: visita completa y corrección desde la ficha como 
     expect(enLaFicha()).toBeInTheDocument();
 
     // 2. Retiro: 1 cartera Café devuelta al almacén (quedan 2 de 3).
-    fireEvent.click(screen.getByRole("button", { name: "Retirar" }));
-    fireEvent.change(screen.getAllByLabelText("Piezas")[1], { target: { value: "1" } });
-    fireEvent.click(screen.getByRole("button", { name: "Retirar piezas" }));
+    fireEvent.click(screen.getByLabelText("Seleccionar Cartera · Café"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Cartera · Café")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar retiro" }));
     await screen.findByText(/Retiro: 1 piezas/i);
     expect(mocks.withdrawFromPoint).toHaveBeenCalledWith(
       expect.objectContaining({ storeId: "store_olivia", pointId: PUNTO, lines: [{ productId: "p2", variantId: "v-cafe", qty: 1 }] })
@@ -2269,4 +2278,26 @@ it("separa el inventario, los cortes y los exhibidores en la ficha", () => {
   fireEvent.click(screen.getByRole("tab", { name: "Exhibidores" }));
   expect(screen.getByText(/todavía no tiene exhibidores/i)).toBeInTheDocument();
   expect(screen.queryByText("Todavía no hay cortes")).toBeNull();
+});
+
+it("confirma un corte desde los productos seleccionados sin volver a capturarlos", async () => {
+  const point = { id: "store_olivia__centro", storeId: "store_olivia", name: "Centro", active: true, commissionRate: 0, createdAt: NOW, updatedAt: NOW };
+  state.points = [point];
+  state.pointEntries = [{
+    id: "pe-selected", storeId: point.storeId, pointId: point.id, productId: "p1", productName: "Perfume",
+    entryDate: "2026-11-01", quantity: 3, consumedQty: 0, markedPriceCents: 10000, createdAt: NOW, updatedAt: NOW,
+  }];
+  mount();
+  fireEvent.click(screen.getByText("Centro"));
+  fireEvent.click(screen.getByLabelText("Seleccionar Perfume"));
+  fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+  const confirmation = screen.getByRole("dialog", { name: "Registrar corte" });
+  expect(within(confirmation).getByText("Perfume")).toBeInTheDocument();
+  expect(within(confirmation).queryByLabelText("Vendidas")).toBeNull();
+  fireEvent.click(within(confirmation).getByRole("button", { name: "Confirmar corte" }));
+  await screen.findByText(/Corte registrado/i);
+  expect(mocks.registerPointCut).toHaveBeenCalledWith(expect.objectContaining({
+    commissionRate: 0, lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
+  }));
+  expect(screen.getByLabelText("Seleccionar Perfume")).not.toBeChecked();
 });

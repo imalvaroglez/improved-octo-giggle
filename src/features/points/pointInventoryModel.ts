@@ -1,0 +1,289 @@
+// #597 — pure model behind PointInventory: the consolidated view of one
+// point's merchandise. One row per product + variant (deliveries/lots are
+// retained inside the row), sold quantities derived ONLY from active cortes,
+// and the contextual selection the operator builds before «Registrar corte»
+// or «Retirar al almacén». Money is integer cents; quantities are integers.
+// Everything derives from the props the parent already holds — no queries.
+import type { PointEntry, PointOperation } from "../../types";
+import { formatMoneyPlain } from "../../lib/money";
+
+/** Cents → pesos (display only; exact cents never round away). */
+export const centsToPesos = (cents: number): number => cents / 100;
+
+/** One delivery lot inside a consolidated row (FIFO: oldest first). */
+export type InventoryLot = {
+  entryId: string;
+  /** Physical entry date (YYYY-MM-DD). */
+  entryDate: string;
+  /** Pieces the lot still holds. */
+  left: number;
+  /** Pieces that entered on this lot. */
+  quantity: number;
+  markedPriceCents: number;
+  /** Known unit cost, cents; absent = pending valuation. */
+  unitCostCents?: number;
+};
+
+/** A consolidated inventory row: one per product + variant. */
+export type InventoryRow = {
+  /** `${productId}|${variantId ?? ""}` — stable across filters and re-renders. */
+  key: string;
+  productId: string;
+  variantId?: string;
+  productName: string;
+  variantColor?: string;
+  /** `${productName}${variantColor ? ` · ${variantColor}` : ""}`. */
+  label: string;
+  /** Lots still holding pieces, FIFO order — the consolidated detail. */
+  lots: InventoryLot[];
+  /** Σ lot.left — absolute availability. */
+  available: number;
+  /** Pieces sold by ACTIVE cortes of this dimension (any price). */
+  soldQty: number;
+  /** Latest active corte that sold this dimension (the Vendidas link). */
+  lastSoldCorteId?: string;
+  lastSoldDate?: string;
+  /** Distinct marked prices across lots with pieces left, ascending. */
+  distinctPrices: number[];
+};
+
+/** Pieces an entry still holds (negative never leaks out). */
+function remaining(entry: Pick<PointEntry, "quantity" | "consumedQty">): number {
+  return Math.max(0, entry.quantity - entry.consumedQty);
+}
+
+/** FIFO order: oldest physical date, then creation, then id (stable). */
+/**
+ * Build the consolidated rows (#597): group the point's entries by product +
+ * variant — coexisting prices stay in their own lots inside the row — and
+ * derive Vendidas from ACTIVE cortes only (an annulled corte's pieces came
+ * back, so they never count). `lastSoldCorteId` targets the most recent
+ * active corte that sold the dimension, so the link lands on the cut that
+ * actually moved those pieces.
+ */
+export function buildInventoryRows(entries: PointEntry[], operations: PointOperation[]): InventoryRow[] {
+  const byKey = new Map<string, InventoryRow>();
+  for (const entry of entries) {
+    const key = `${entry.productId}|${entry.variantId ?? ""}`;
+    let row = byKey.get(key);
+    if (!row) {
+      // The entry snapshot names the row even when every piece is gone — a
+      // sold-out variant stays visible under «Vendidas» with its corte link.
+      row = {
+        key,
+        productId: entry.productId,
+        ...(entry.variantId ? { variantId: entry.variantId } : {}),
+        productName: entry.productName,
+        ...(entry.variantColor ? { variantColor: entry.variantColor } : {}),
+        label: `${entry.productName}${entry.variantColor ? ` · ${entry.variantColor}` : ""}`,
+        lots: [],
+        available: 0,
+        soldQty: 0,
+        distinctPrices: [],
+      };
+      byKey.set(key, row);
+    }
+    const left = remaining(entry);
+    if (left <= 0) continue;
+    row.lots.push({
+      entryId: entry.id,
+      entryDate: entry.entryDate,
+      left,
+      quantity: entry.quantity,
+      markedPriceCents: entry.markedPriceCents,
+      ...(entry.unitCostCents !== undefined ? { unitCostCents: entry.unitCostCents } : {}),
+    });
+    row.available += left;
+  }
+
+  // Sold quantities from active cortes, newest cut winning the link.
+  const activeCortes = operations
+    .filter((op) => op.kind === "corte" && op.status !== "anulado")
+    .sort((a, b) => (b.effectiveDate ?? b.confirmedAt).localeCompare(a.effectiveDate ?? a.confirmedAt) || b.id.localeCompare(a.id));
+  for (const corte of activeCortes) {
+    for (const line of corte.lines ?? []) {
+      const key = `${line.productId}|${line.variantId ?? ""}`;
+      const row = byKey.get(key);
+      if (!row) continue;
+      row.soldQty += line.soldQty;
+      if (!row.lastSoldCorteId) {
+        row.lastSoldCorteId = corte.id;
+        row.lastSoldDate = corte.effectiveDate ?? corte.confirmedAt.slice(0, 10);
+      }
+    }
+  }
+
+  for (const row of byKey.values()) {
+    row.lots.sort((a, b) => `${a.entryDate}|${a.entryId}`.localeCompare(`${b.entryDate}|${b.entryId}`));
+    row.distinctPrices = [...new Set(row.lots.map((lot) => lot.markedPriceCents))].sort((a, b) => a - b);
+  }
+  // A dimension keeps its row while it holds pieces OR active sales remember
+  // it; entries fully consumed without active sales (retreats, write-offs)
+  // simply leave the consolidated view.
+  return [...byKey.values()].filter((row) => row.available > 0 || row.soldQty > 0);
+}
+
+/** Pieces available at an exact marked price (per-price FIFO capacity). */
+export function availableAtPrice(row: InventoryRow, priceCents: number): number {
+  return row.lots.filter((lot) => lot.markedPriceCents === priceCents).reduce((sum, lot) => sum + lot.left, 0);
+}
+
+/** One resolved selection line — exactly what a corte line needs (#524 shape). */
+export type PointSelectionLine = {
+  productId: string;
+  variantId?: string;
+  markedPriceCents: number;
+  quantity: number;
+};
+
+/** A dimension (product + variant) with its total selected pieces — what a
+ * retiro needs, where the marked price does not travel. */
+export type PointSelectionDimension = {
+  productId: string;
+  variantId?: string;
+  quantity: number;
+};
+
+/** The contextual selection handed to the parent (#597). */
+export type PointSelection = {
+  writeOffs?: Array<{ productId: string; variantId?: string; markedPriceCents: number; qty: number; reason: string }>;
+  /** One line per product + variant + price with assigned pieces. The
+   * callable consumes them FIFO at that price — allocation stays server-side. */
+  lines: PointSelectionLine[];
+  /** Per-dimension totals (any price) for the warehouse retreat. */
+  dimensions: PointSelectionDimension[];
+  /** Distinct product + variant rows in the selection, hidden by search or not. */
+  products: number;
+  /** Total selected pieces, priced or not. */
+  units: number;
+  /** Σ quantity × price over assigned pieces; null while any piece awaits its price. */
+  grossCents: number | null;
+  /** Pieces on multi-price rows still without a price pick. */
+  unpricedUnits: number;
+  /** Operator Spanish, one per offending row; a non-empty list voids actions. */
+  problems: string[];
+};
+
+/** The component's raw capture: text per row (digits only) and, for multi-price
+ * rows, the per-price split. Strings keep the field editable mid-capture. */
+export type SelectionDraft = {
+  qty: Record<string, string>;
+  byPrice: Record<string, Record<string, string>>;
+};
+
+/** Digits text → integer ≥ 0 ("" and garbage are 0 — never NaN in state). */
+function parseQty(text: string | undefined): number {
+  const value = Number(text ?? "");
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+/**
+ * Resolve the operator's capture against the CURRENT rows (#597): single-price
+ * rows resolve directly; multi-price rows need the per-price split (the
+ * unassigned remainder stays unpriced → gross null, corte blocked). Availability
+ * is re-checked on every call, so a concurrent cut that lowered the stock
+ * surfaces as an explicit problem instead of a silent oversell.
+ */
+export function resolveSelection(rows: InventoryRow[], draft: SelectionDraft): PointSelection {
+  const byKey = new Map(rows.map((row) => [row.key, row]));
+  const lines: PointSelectionLine[] = [];
+  const dimensionTotals = new Map<string, PointSelectionDimension>();
+  const problems: string[] = [];
+  let units = 0;
+  let unpricedUnits = 0;
+
+  for (const [key, qtyText] of Object.entries(draft.qty)) {
+    const qty = parseQty(qtyText);
+    const row = byKey.get(key);
+    if (!row || qty <= 0) continue;
+    units += qty;
+    const dimension = dimensionTotals.get(row.key) ?? {
+      productId: row.productId,
+      ...(row.variantId ? { variantId: row.variantId } : {}),
+      quantity: 0,
+    };
+    dimension.quantity += qty;
+    dimensionTotals.set(row.key, dimension);
+
+    if (qty > row.available) {
+      problems.push(`${row.label}: sólo hay ${row.available} disponibles (pediste ${qty}).`);
+    }
+
+    if (row.distinctPrices.length <= 1) {
+      const markedPriceCents = row.distinctPrices[0] ?? 0;
+      if (markedPriceCents > 0) {
+        lines.push({ productId: row.productId, ...(row.variantId ? { variantId: row.variantId } : {}), markedPriceCents, quantity: qty });
+      }
+      continue;
+    }
+
+    // Multi-price row: the per-price split assigns each piece its price.
+    const split = draft.byPrice[key] ?? {};
+    let assigned = 0;
+    for (const priceText of Object.keys(split)) {
+      const priceCents = Number(priceText);
+      const priceQty = parseQty(split[priceText]);
+      if (priceQty <= 0 || !row.distinctPrices.includes(priceCents)) continue;
+      assigned += priceQty;
+      const capacity = availableAtPrice(row, priceCents);
+      if (priceQty > capacity) {
+        problems.push(`${row.label}: a ${formatMoneyPlain(centsToPesos(priceCents))} sólo hay ${capacity} ${capacity === 1 ? "pieza" : "piezas"}.`);
+      }
+      lines.push({ productId: row.productId, ...(row.variantId ? { variantId: row.variantId } : {}), markedPriceCents: priceCents, quantity: priceQty });
+    }
+    if (assigned > qty) {
+      problems.push(`${row.label}: los precios suman ${assigned} y seleccionaste ${qty}.`);
+    } else {
+      unpricedUnits += qty - assigned;
+    }
+  }
+
+  return {
+    lines,
+    dimensions: [...dimensionTotals.values()],
+    products: dimensionTotals.size,
+    units,
+    grossCents: unpricedUnits > 0 ? null : lines.reduce((sum, line) => sum + line.markedPriceCents * line.quantity, 0),
+    unpricedUnits,
+    problems,
+  };
+}
+
+const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+
+function partsOf(iso: string): { day: number; month: number; year: number } {
+  const [y, m, d] = iso.split("-").map(Number);
+  return { day: d, month: m, year: y };
+}
+
+/** Compact lot-date range (#597): "3 nov", "3–24 nov", "31 oct – 3 nov",
+ * "28 dic 25 – 2 ene 26" — years only when they differ. */
+export function compactDateRange(minIso: string, maxIso: string): string {
+  const min = partsOf(minIso);
+  const max = partsOf(maxIso);
+  if (minIso === maxIso) return `${min.day} ${MONTHS[min.month - 1]}`;
+  if (min.year === max.year && min.month === max.month) {
+    return `${min.day}–${max.day} ${MONTHS[min.month - 1]}`;
+  }
+  if (min.year === max.year) {
+    return `${min.day} ${MONTHS[min.month - 1]} – ${max.day} ${MONTHS[max.month - 1]}`;
+  }
+  return `${min.day} ${MONTHS[min.month - 1]} ${String(min.year).slice(-2)} – ${max.day} ${MONTHS[max.month - 1]} ${String(max.year).slice(-2)}`;
+}
+
+/** Compact cents range for money columns: "$215" or "$215 – $220". */
+export function moneyRangeText(minCents: number, maxCents: number): string {
+  const min = formatMoneyPlain(centsToPesos(minCents));
+  return minCents === maxCents ? min : `${min} – ${formatMoneyPlain(centsToPesos(maxCents))}`;
+}
+
+/** Compact cost range with EXPLICIT unknowns: "$58 – $104", "$58 · 2 pend.",
+ * "Costo pendiente" — a missing cost is never zero and never invented. */
+export function costSummaryText(lots: InventoryLot[]): string {
+  const known = lots.filter((lot) => lot.unitCostCents !== undefined).map((lot) => lot.unitCostCents!);
+  const pendingUnits = lots.filter((lot) => lot.unitCostCents === undefined).reduce((sum, lot) => sum + lot.left, 0);
+  if (known.length === 0) return "Costo pendiente";
+  const range = moneyRangeText(Math.min(...known), Math.max(...known));
+  if (pendingUnits === 0) return range;
+  return `${range} · ${pendingUnits} pend.`;
+}

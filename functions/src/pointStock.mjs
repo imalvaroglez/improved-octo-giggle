@@ -240,7 +240,7 @@ export const stockPointFromWarehouse = onCall(
 export const withdrawFromPoint = onCall(
   { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
   async (req) => {
-    const { storeId, pointId, intentId } = req.data ?? {};
+    const { storeId, pointId, intentId, expectedAllocations } = req.data ?? {};
     const lines = Array.isArray(req.data?.lines) ? req.data.lines : [];
     if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
     if (typeof pointId !== "string" || !pointId) throw new HttpsError("invalid-argument", "Falta el punto de venta.");
@@ -343,6 +343,13 @@ export const withdrawFromPoint = onCall(
         const restoreKey = `${line.productId}:${line.variantId ?? ""}`;
         restores.set(restoreKey, (restores.get(restoreKey) ?? 0) + line.qty);
         units += line.qty;
+      }
+      if (expectedAllocations !== undefined) {
+        if (!Array.isArray(expectedAllocations) || expectedAllocations.length !== consumption.size ||
+          new Set(expectedAllocations.map((allocation) => allocation?.entryId)).size !== consumption.size ||
+          expectedAllocations.some((allocation) => !allocation || consumption.get(allocation.entryId) !== allocation.quantity)) {
+          throw new HttpsError("failed-precondition", "Cambiaron las entradas del retiro. Vuelve a la selección y revisa las piezas.");
+        }
       }
       const restoredDocs = new Set();
       for (const [restoreKey] of restores) {

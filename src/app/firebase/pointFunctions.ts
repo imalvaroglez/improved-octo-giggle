@@ -74,12 +74,17 @@ export async function convertOrderTrusted(params: ConvertOrderParams): Promise<C
   return res.data;
 }
 
+export type ExpectedPointAllocation = { entryId: string; quantity: number };
+
 export interface RegisterPointCutParams {
   storeId: string;
   pointId: string;
   intentId: string;
   effectiveDate: string;
   commissionRate: number;
+  observations?: string;
+  expectedWriteOffAllocations?: Array<{ lineIndex: number; allocations: ExpectedPointAllocation[] }>;
+  expectedSaleAllocations?: Array<{ lineIndex: number; allocations: ExpectedPointAllocation[] }>;
   lines: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>;
   writeOffs: Array<{ productId: string; variantId?: string; qty: number; reason: string }>;
 }
@@ -206,6 +211,7 @@ export async function withdrawFromPointTrusted(params: {
   pointId: string;
   intentId: string;
   lines: WithdrawLine[];
+  expectedAllocations?: ExpectedPointAllocation[];
 }): Promise<WithdrawResult> {
   const call = httpsCallable<Parameters<typeof withdrawFromPointTrusted>[0], WithdrawResult>(functionsInstance(), "withdrawFromPoint");
   const res = await call(params);

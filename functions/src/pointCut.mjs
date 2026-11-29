@@ -111,7 +111,7 @@ function bumpPointCloseRevision(tx, db, storeId, date) {
 export const registerPointCut = onCall(
   { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
   async (req) => {
-    const { storeId, pointId, intentId, effectiveDate, commissionRate } = req.data ?? {};
+    const { storeId, pointId, intentId, effectiveDate, commissionRate, observations, expectedSaleAllocations, expectedWriteOffAllocations } = req.data ?? {};
     const lines = Array.isArray(req.data?.lines) ? req.data.lines : [];
     const writeOffs = Array.isArray(req.data?.writeOffs) ? req.data.writeOffs : [];
     if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
@@ -123,6 +123,9 @@ export const registerPointCut = onCall(
     }
     if (lines.length === 0 && writeOffs.length === 0) {
       throw new HttpsError("invalid-argument", "El corte no tiene ventas ni bajas.");
+    }
+    if (observations !== undefined && (typeof observations !== "string" || observations.length > 500)) {
+      throw new HttpsError("invalid-argument", "Las observaciones admiten hasta 500 caracteres.");
     }
     validateLines(lines, writeOffs);
 
@@ -153,6 +156,24 @@ export const registerPointCut = onCall(
         throw new HttpsError("failed-precondition", plan.errors.join(" "));
       }
 
+      for (const [expectedGroups, groups] of [
+        [expectedSaleAllocations, plan.saleAllocations], [expectedWriteOffAllocations, plan.writeOffAllocations],
+      ]) {
+        if (expectedGroups === undefined) continue;
+        const allocationKeys = (groups) => groups.map((group) => [
+          group.lineIndex, group.allocations.map(({ entryId, quantity }) => [entryId, quantity]),
+        ]);
+        let expected;
+        try {
+          expected = JSON.stringify(allocationKeys(expectedGroups));
+        } catch {
+          throw new HttpsError("invalid-argument", "Revisa las entradas seleccionadas.");
+        }
+        if (expected !== JSON.stringify(allocationKeys(groups))) {
+          throw new HttpsError("failed-precondition", "Cambió el inventario del corte. Vuelve a la selección y revisa las piezas antes de confirmar.");
+        }
+      }
+
       const at = isoNow();
       const by = req.auth.uid;
       // Sales before write-offs is already the plan's order; each allocation
@@ -178,6 +199,7 @@ export const registerPointCut = onCall(
         kind: "corte",
         intentionId: intentId,
         effectiveDate,
+        ...(observations?.trim() ? { observations: observations.trim() } : {}),
         commissionRate,
         lines,
         writeOffs,
