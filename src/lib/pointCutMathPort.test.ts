@@ -10,7 +10,8 @@
 // Binary floats never touch the multiplication: 25¢ × 58% = 14.5¢ → 15¢,
 // where Math.round(25 × 0.58) read 14.499999999999998 → 14.
 import { describe, expect, it } from "vitest";
-import { commissionCentsOf, planCorte, type CorteLineInput, type CorteWriteOffInput } from "./pointOfSale";
+import { planCorte, type CorteLineInput, type CorteWriteOffInput } from "./pointOfSale";
+import { commissionCentsOf } from "./pointCutCommission";
 import { commissionCentsOf as commissionCentsOfPort, planCortePort } from "../../functions/src/pointCutMath.mjs";
 
 type PortEntry = Parameters<typeof planCortePort>[0][number];

@@ -77,11 +77,10 @@ function corteStatusLabel(corte: PointOperation): string {
 const pesos = (cents: number): number => Math.round(cents) / 100;
 import { uid } from "../../lib/ids";
 import { orderReference } from "../../lib/orders";
+import { commissionFromPercent, commissionPercentText } from "../../lib/pointCutCommission";
 import {
   buildFirstSurtidoFromOrder,
   consumeFromEntries,
-  commissionFromPercent,
-  commissionPercentText,
   corteUndoImpediments,
   orderConversionImpediments,
   planCorte,
