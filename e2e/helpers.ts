@@ -136,6 +136,25 @@ export async function writeEmulatorDoc(
   }
 }
 
+// Test-only write with the emulator's own admin credential, for documents the
+// rules reserve to a callable (no client token may write them, not even the
+// admin's). It only ARRANGES a fixture for suites that run without the
+// Functions emulator; it never stands in for the behaviour under test.
+export async function writeEmulatorDocAsOwner(
+  collection: string,
+  id: string,
+  data: Record<string, unknown>
+) {
+  const response = await fetch(`${FIRESTORE_REST}/${collection}/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer owner" },
+    body: JSON.stringify({ fields: toFields(data) }),
+  });
+  if (!response.ok) {
+    throw new Error(`Emulator owner write failed for ${collection}/${id}: ${response.status} ${await response.text()}`);
+  }
+}
+
 // Wipe Auth + Firestore in the emulator (same endpoints as firebase-global-setup).
 // The explicit fixture login below always starts from this deterministic state.
 export async function wipeEmulator(): Promise<void> {

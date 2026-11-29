@@ -1,15 +1,29 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { initializeTestEnvironment, type RulesTestEnvironment, type RulesTestContext } from "@firebase/rules-unit-testing";
-import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } from "firebase/firestore";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
+import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, updateDoc, where } from "firebase/firestore";
 import { readFileSync } from "node:fs";
 
-import { createPointTx, renamePointTx } from "./firestoreData";
+import { initializeApp, type FirebaseApp } from "firebase/app";
+import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
+import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
+import type { PointOfSale } from "../../types";
+import type { PointRename } from "./pointFunctions";
 
-const runtime = vi.hoisted(() => ({ db: null as ReturnType<RulesTestContext["firestore"]> | null }));
-vi.mock("./config", async (importOriginal) => ({
-  ...await importOriginal<typeof import("./config")>(),
-  getFirebase: () => ({ db: runtime.db }),
-}));
+async function operatorApp(): Promise<{ app: FirebaseApp; uid: string }> {
+  const id = crypto.randomUUID();
+  const app = initializeApp({ projectId: "store-os-dev", apiKey: "demo-api-key" }, id);
+  const auth = getAuth(app);
+  connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? "127.0.0.1:9099"}`, { disableWarnings: true });
+  const user = await createUserWithEmailAndPassword(auth, `${id}@example.test`, "password123");
+  const [host, port] = (process.env.FUNCTIONS_EMULATOR_HOST ?? "127.0.0.1:5001").split(":");
+  connectFunctionsEmulator(getFunctions(app, "us-east1"), host, Number(port));
+  return { app, uid: user.user.uid };
+}
+
+async function saveIdentity(app: FirebaseApp, input: Record<string, unknown>): Promise<PointOfSale | null> {
+  const fns = getFunctions(app, "us-east1");
+  return (await httpsCallable<Record<string, unknown>, PointOfSale | null>(fns, "savePointIdentity")(input)).data;
+}
 
 // #524 — Firestore model of physical points of sale, first cut: `points` is a
 // private config entity scoped by store membership (categories idiom);
@@ -19,17 +33,32 @@ vi.mock("./config", async (importOriginal) => ({
 
 let env: RulesTestEnvironment;
 
-describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 puntos de venta (reglas)", () => {
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AUTH_EMULATOR_HOST)("#591 identidad y reglas de puntos de venta", () => {
+  let operator: Awaited<ReturnType<typeof operatorApp>>;
+  let colleague: Awaited<ReturnType<typeof operatorApp>>;
+  let outsider: Awaited<ReturnType<typeof operatorApp>>;
+
+  function createPointTx(point: { id: string; storeId: string; name: string }, app = operator.app) {
+    return saveIdentity(app, { action: "create", storeId: point.storeId, pointId: point.id, name: point.name });
+  }
+
+  function renamePointTx(input: PointRename, app = operator.app) {
+    return saveIdentity(app, { action: "rename", ...input });
+  }
   beforeAll(async () => {
     env = await initializeTestEnvironment({
       projectId: "store-os-dev",
       firestore: { rules: readFileSync("firestore.rules", "utf-8") },
     });
+    [operator, colleague, outsider] = await Promise.all([operatorApp(), operatorApp(), operatorApp()]);
     await env.withSecurityRulesDisabled(async (ctx) => {
       const fs = ctx.firestore();
       await setDoc(doc(fs, "users/pt-owner"), { role: "member" });
       await setDoc(doc(fs, "users/pt-other"), { role: "member" });
-      await setDoc(doc(fs, "adminStores/pt-store"), { ownerUid: "pt-owner", memberUids: ["pt-owner"] });
+      await setDoc(doc(fs, "adminStores/pt-store"), { ownerUid: "pt-owner", memberUids: ["pt-owner", operator.uid, colleague.uid] });
+      await setDoc(doc(fs, "adminStores/pt-foreign"), { ownerUid: outsider.uid, memberUids: [outsider.uid] });
+      await setDoc(doc(fs, "points/pt-store__vitrina"), { storeId: "pt-store", name: "Vitrina plaza", active: true });
+      await setDoc(doc(fs, "points/pt-store__rename-race"), { storeId: "pt-store", name: "Ubicación inicial", active: true, commissionRate: 0.15 });
       await setDoc(doc(fs, "points/pt-store__mostrador"), {
         id: "pt-store__mostrador",
         storeId: "pt-store",
@@ -130,35 +159,25 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 puntos de venta (reg
     await expect(deleteDoc(doc(owner, "pointExhibitors/pex1"))).rejects.toThrow();
   });
 
-  it("el punto es configuración de la tienda: el dueño lo crea/edita, el ajeno no; nadie lo borra", async () => {
+  it("Firestore permite cambiar la configuración pero reserva el nombre y la activación al servidor", async () => {
     const owner = env.authenticatedContext("pt-owner").firestore();
-    await expect(setDoc(doc(owner, "points/pt-store__vitrina"), {
-      id: "pt-store__vitrina", storeId: "pt-store", name: "Vitrina plaza", active: true,
-      createdAt: "2026-11-21T00:00:00.000Z", updatedAt: "2026-11-21T00:00:00.000Z",
-    })).resolves.toBeUndefined();
-    // #524 review: the REAL client path (saveEntity) keeps ids OUT of the
-    // body — the doc path alone carries the identity.
-    await expect(setDoc(doc(owner, "points/pt-store__mostrador2"), {
-      storeId: "pt-store", name: "Mostrador 2", active: true,
-      createdAt: "2026-11-21T00:00:00.000Z", updatedAt: "2026-11-21T00:00:00.000Z",
-    })).resolves.toBeUndefined();
-    await expect(updateDoc(doc(owner, "points/pt-store__mostrador"), { name: "Mostrador centro 2" })).resolves.toBeUndefined();
-    await expect(deleteDoc(doc(owner, "points/pt-store__mostrador"))).rejects.toThrow();
-
-    const foreign = env.authenticatedContext("pt-other").firestore();
-    await expect(setDoc(doc(foreign, "points/pt-store__intruso"), {
-      id: "pt-store__intruso", storeId: "pt-store", name: "Intruso", active: true,
+    const ref = doc(owner, "points/pt-store__mostrador");
+    await expect(setDoc(doc(owner, "points/pt-store__intruso"), {
+      storeId: "pt-store", name: "Alta directa", active: true,
     })).rejects.toThrow();
-    await expect(updateDoc(doc(foreign, "points/pt-store__mostrador"), { name: "Ajeno" })).rejects.toThrow();
+    await expect(updateDoc(ref, { name: "Nombre directo" })).rejects.toThrow();
+    await expect(updateDoc(ref, { commissionRate: 0.1 })).resolves.toBeUndefined();
+    await expect(deleteDoc(ref)).rejects.toThrow();
+    const foreign = env.authenticatedContext("pt-other").firestore();
+    await expect(updateDoc(doc(foreign, ref.path), { commissionRate: 0 })).rejects.toThrow();
   });
 
   it("reintentar un alta confirmada no reemplaza la configuración más reciente", async () => {
     const owner = env.authenticatedContext("pt-owner").firestore();
-    runtime.db = owner;
     const original = { id: `pt-store__${crypto.randomUUID()}`, storeId: "pt-store", active: true, name: "Mesa del fondo",
       commissionRate: 0.2, createdAt: "2026-11-21T00:00:00Z", updatedAt: "2026-11-21T00:00:00Z" };
     const ref = doc(owner, "points", original.id);
-    expect(await createPointTx(original)).toEqual(original);
+    expect(await createPointTx(original)).toMatchObject({ id: original.id, name: original.name, commissionRate: 0.2 });
     await updateDoc(ref, { commissionRate: 0 });
     expect(await createPointTx(original)).toMatchObject({ id: original.id, commissionRate: 0 });
     expect((await getDoc(ref)).data()).toMatchObject({ name: original.name, commissionRate: 0 });
@@ -166,14 +185,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 puntos de venta (reg
 
   it("renombrar escribe el nombre sin alterar configuración reciente ni evidencia", async () => {
     const owner = env.authenticatedContext("pt-owner").firestore();
-    runtime.db = owner;
     const point = doc(owner, "points/pt-store__mostrador");
     const evidence = ["pointEntries/pe1", "pointOperations/pop1", "pointOperations/cut1", "pointExhibitors/pex1", "products/p1"]
       .map((path) => doc(owner, path));
     const originalEvidence = await Promise.all(evidence.map(async (ref) => (await getDoc(ref)).data()));
-    await updateDoc(point, { name: "Nombre anterior", commissionRate: 0, priceTierId: "t_new" });
+    await updateDoc(point, { commissionRate: 0, priceTierId: "t_new" });
 
-    const input = { storeId: "pt-store", pointId: point.id, expectedName: "Nombre anterior", name: "Nombre nuevo" };
+    const input = { storeId: "pt-store", pointId: point.id, expectedName: "Mostrador centro", name: "Nombre nuevo" };
     const renamed = await renamePointTx(input);
     expect(renamed).toMatchObject({ id: point.id, name: "Nombre nuevo", commissionRate: 0, priceTierId: "t_new" });
     expect((await getDoc(point)).data()).toMatchObject({ name: "Nombre nuevo", commissionRate: 0, priceTierId: "t_new" });
@@ -184,14 +202,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 puntos de venta (reg
 
   it("dos sesiones que corrigen el mismo nombre solo pueden guardar una edición", async () => {
     const first = env.authenticatedContext("pt-owner").firestore();
-    const second = env.authenticatedContext("pt-owner").firestore();
     const point = doc(first, "points/pt-store__rename-race");
-    await setDoc(point, { storeId: "pt-store", name: "Ubicación inicial", active: true, commissionRate: 0.15 });
     const input = { storeId: "pt-store", pointId: point.id, expectedName: "Ubicación inicial" };
-    runtime.db = first;
     const a = renamePointTx({ ...input, name: "Vitrina norte" });
-    runtime.db = second;
-    const b = renamePointTx({ ...input, name: "Vitrina sur" });
+    const b = renamePointTx({ ...input, name: "Vitrina sur" }, colleague.app);
 
     const results = await Promise.all([a, b]);
     expect(results.filter(Boolean)).toHaveLength(1);
@@ -200,18 +214,103 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 puntos de venta (reg
     });
   });
 
+  it("dos sesiones no pueden crear puntos activos con el mismo nombre", async () => {
+    const id = crypto.randomUUID();
+    const name = `Mesa repetida ${id}`;
+    const draft = { storeId: "pt-store", active: true, createdAt: "2026-11-21", updatedAt: "2026-11-21" };
+    const a = createPointTx({ ...draft, id: `pt-store__${id}-a`, name });
+    const b = createPointTx({ ...draft, id: `pt-store__${id}-b`, name: ` ${name.toUpperCase()} ` }, colleague.app);
+
+    const results = await Promise.allSettled([a, b]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((result) => result.status === "rejected")).toMatchObject({
+      reason: { code: "functions/already-exists" },
+    });
+  });
+
+  it("cinco sesiones que dan de alta el mismo nombre a la vez dejan un solo punto", async () => {
+    const extra = await Promise.all([operatorApp(), operatorApp(), operatorApp()]);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), "adminStores/pt-store"), {
+        memberUids: ["pt-owner", operator.uid, colleague.uid, ...extra.map((app) => app.uid)],
+      });
+    });
+    const id = crypto.randomUUID();
+    const name = `Mesa concurrida ${id}`;
+    const draft = { storeId: "pt-store", active: true };
+    const started = performance.now();
+    const outcomes = await Promise.allSettled([
+      createPointTx({ ...draft, id: `pt-store__${id}-a`, name }, operator.app),
+      createPointTx({ ...draft, id: `pt-store__${id}-b`, name: ` ${name.toUpperCase()} ` }, colleague.app),
+      ...extra.map((app, index) =>
+        createPointTx({ ...draft, id: `pt-store__${id}-${String.fromCharCode(99 + index)}`, name: `${name} ` }, app.app)),
+    ]);
+    const waited = performance.now() - started;
+
+    expect(outcomes.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    for (const outcome of outcomes.filter((result) => result.status === "rejected")) {
+      expect(outcome.reason, "las demás altas se rechazan con el motivo del nombre ocupado")
+        .toMatchObject({ code: "functions/already-exists" });
+    }
+    // Whoever wins, the other four hear the reason right away, not seconds later.
+    expect(waited, "las cinco sesiones reciben respuesta prontamente").toBeLessThan(2_500);
+    const owner = env.authenticatedContext("pt-owner").firestore();
+    const store = await getDocs(query(collection(owner, "points"), where("storeId", "==", "pt-store")));
+    expect(store.docs.filter((point) => String(point.get("name")).trim().toLowerCase() === name.toLowerCase())).toHaveLength(1);
+  }, 30_000);
+
   it("el renombre rechaza tiendas ajenas y puntos desactivados", async () => {
     const input = { storeId: "pt-store", pointId: "pt-store__vitrina", expectedName: "Vitrina plaza", name: "Otro nombre" };
-    runtime.db = env.authenticatedContext("pt-other").firestore();
-    await expect(renamePointTx(input)).rejects.toThrow();
+    await expect(renamePointTx(input, outsider.app)).rejects.toMatchObject({ code: "functions/permission-denied" });
 
     const owner = env.authenticatedContext("pt-owner").firestore();
-    runtime.db = owner;
     const point = doc(owner, "points/pt-store__vitrina");
     await updateDoc(point, { active: false });
     await expect(renamePointTx(input)).rejects.toThrow(/punto activo/i);
     expect((await getDoc(point)).data()).toMatchObject({ name: "Vitrina plaza", active: false });
   });
+
+  it("un nombre libre se reutiliza sin tocar el punto anterior, y es independiente por tienda", async () => {
+    const id = crypto.randomUUID();
+    const name = `Vitrina libre ${id}`;
+    const original = { id: `pt-store__${id}`, storeId: "pt-store", name };
+    const replacement = { ...original, id: `pt-store__otra-${id}` };
+    await createPointTx(original);
+    await expect(createPointTx(replacement)).rejects.toMatchObject({ code: "functions/already-exists" });
+    await expect(createPointTx({ id: `pt-foreign__${id}`, storeId: "pt-foreign", name }, outsider.app))
+      .resolves.toMatchObject({ storeId: "pt-foreign", name });
+    await renamePointTx({ storeId: original.storeId, pointId: original.id, expectedName: name, name: `Nombre nuevo ${id}` });
+    await expect(createPointTx(replacement)).resolves.toMatchObject({ id: replacement.id, name });
+    const owner = env.authenticatedContext("pt-owner").firestore();
+    expect((await getDoc(doc(owner, "points", original.id))).get("name")).toBe(`Nombre nuevo ${id}`);
+    await updateDoc(doc(owner, "points", replacement.id), { active: false });
+    await expect(updateDoc(doc(owner, "points", replacement.id), { active: true })).rejects.toThrow();
+    await expect(createPointTx({ ...replacement, id: `pt-store__libre-${id}` })).resolves.toMatchObject({ name });
+  });
+
+  it("una creación y un renombre que compiten por el mismo nombre dejan un solo ganador", async () => {
+    // Six rounds: the race is decided by timing, and every round must end the
+    // same way — one winner and a refusal that names the taken name, never an
+    // opaque "internal" after seconds of waiting.
+    let waited = 0;
+    for (let round = 1; round <= 6; round++) {
+      const id = crypto.randomUUID();
+      const original = { storeId: "pt-store", id: `pt-store__este-${id}`, name: `Vitrina este ${id}` };
+      const name = `Vitrina compartida ${id}`;
+      await createPointTx(original);
+      const started = performance.now();
+      const outcomes = await Promise.allSettled([
+        createPointTx({ ...original, id: `pt-store__otro-${id}`, name }, colleague.app),
+        renamePointTx({ storeId: original.storeId, pointId: original.id, expectedName: original.name, name }),
+      ]);
+      waited += performance.now() - started;
+
+      expect(outcomes.filter((result) => result.status === "fulfilled"), `ronda ${round}: un solo ganador`).toHaveLength(1);
+      expect(outcomes.find((result) => result.status === "rejected")?.reason, `ronda ${round}: rechazo con motivo`)
+        .toMatchObject({ code: "functions/already-exists" });
+    }
+    expect(waited, "las seis rondas se resuelven sin esperas de segundos").toBeLessThan(6_000);
+  }, 60_000);
 
   it("sin sesión no hay lecturas de puntos ni evidencia", async () => {
     const anon = env.unauthenticatedContext().firestore();

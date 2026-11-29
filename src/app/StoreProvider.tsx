@@ -48,6 +48,8 @@ import type {
   CorrectPointCutResult,
 } from "./firebase/pointFunctions";
 import {
+  savePointIdentityTrusted,
+  type PointRename,
   registerPointCutTrusted,
   registerPointCutPaymentTrusted,
   annulPointCutTrusted,
@@ -72,8 +74,6 @@ import {
   loadCardPayments,
   saveCardPayment,
   convertOrderToFirstSurtidoTx,
-  createPointTx,
-  renamePointTx,
 } from "./firebase/firestoreData";
 import { effectiveOrderStatus, migrateOrder, paymentStatusForOrder } from "../lib/orders";
 import { deliveryWithBalanceBlocked, sameInstallmentPlan, uncoveredBalanceCents } from "../features/orders/installments";
@@ -476,7 +476,7 @@ type StoreContextValue = {
   saveExpense: (expense: LooseExpense) => Promise<void>;
   /** #524: create/update a point of sale (config doc, client-writable). */
   savePoint: (point: PointOfSale) => Promise<void>;
-  renamePoint: (input: Parameters<typeof renamePointTx>[0]) => Promise<boolean>;
+  renamePoint: (input: PointRename) => Promise<boolean>;
   /** #524: convert a confirmed order into a point's first surtido (trusted
    * callable; idempotent per intentId). */
   convertOrderToFirstSurtido: (params: { storeId: string; pointId: string; orderId: string; physicalDate: string; intentId: string }) => Promise<ConvertOrderResult>;
@@ -1738,12 +1738,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // through their transactions and land via the entity listeners.
     savePoint: async (point) => {
       requireAuthenticatedUser();
-      const created = await createPointTx(point);
+      const created = await savePointIdentityTrusted({
+        action: "create", storeId: point.storeId, pointId: point.id, name: point.name,
+        ...(point.priceTierId ? { priceTierId: point.priceTierId } : {}),
+      });
+      if (!created) throw new Error("No se pudo confirmar el alta del punto.");
       dispatch({ type: "UPSERT_POINT", point: created });
     },
     renamePoint: async (input) => {
       requireAuthenticatedUser();
-      const point = await renamePointTx(input);
+      const point = await savePointIdentityTrusted({ action: "rename", ...input });
       if (!point) return false;
       dispatch({ type: "UPSERT_POINT", point });
       return true;

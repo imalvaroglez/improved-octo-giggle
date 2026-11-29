@@ -336,12 +336,13 @@ service cloud.firestore {
     match /points/{id} {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
-      // The doc PATH is the identity (saveEntity keeps ids out of the body);
-      // the storeId prefix keeps the `${storeId}__slug` id contract.
-      allow create: if canOperateStore(request.resource.data.storeId)
-        && request.resource.data.storeId == id.split('__')[0];
+      // Only the trusted transaction can introduce an active name.
+      allow create: if false;
       allow update: if canOperateStore(resource.data.storeId)
-        && resource.data.storeId == request.resource.data.storeId;
+        && resource.data.storeId == request.resource.data.storeId
+        && request.resource.data.name == resource.data.name
+        && (request.resource.data.active == resource.data.active
+          || request.resource.data.active == false);
       allow delete: if false;
     }
     // #524 pointEntries/{id} and pointOperations/{id} — AUDITABLE EVIDENCE of

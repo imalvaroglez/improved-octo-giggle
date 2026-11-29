@@ -6,6 +6,7 @@
 // whole movement in one transaction. Cortes/cobros/anulación and manual
 // Surtir/Retirar arrive in later cuts.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { PointNameTakenError } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
 import {
@@ -24,6 +25,7 @@ import {
   useToast,
 } from "../../design-system";
 import { navigate } from "../../lib/router";
+import { looseText } from "../../lib/text";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
@@ -273,6 +275,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   );
 
   const openPoint = points.find((p) => p.id === openPointId) ?? null;
+
   const openSummary = openPoint ? summaries.get(openPoint.id) ?? null : null;
   const pointEntries = useMemo(
     () =>
@@ -287,12 +290,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // #574: the ficha's visible entries — the search narrows what the operator
   // SEES, never the underlying historial (clearing the box brings it back).
   const visibleEntries = useMemo(() => {
-    const needle = fichaQuery.trim().toLowerCase();
+    const needle = looseText(fichaQuery);
     if (!needle) return pointEntries;
     return pointEntries.filter(
       (entry) =>
-        entry.productName.toLowerCase().includes(needle) ||
-        (entry.variantColor ?? "").toLowerCase().includes(needle)
+        looseText(entry.productName).includes(needle) ||
+        looseText(entry.variantColor ?? "").includes(needle)
     );
   }, [pointEntries, fichaQuery]);
 
@@ -592,11 +595,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     const clean = name.trim();
     if (busy || !clean || !storeId) return;
     const attempt = creationAttempt.current;
-    const existing = points.find((point) => point.name.toLocaleLowerCase("es-MX") === clean.toLocaleLowerCase("es-MX"));
-    if (existing && existing.id !== attempt?.id) {
-      toast.error("Ya existe un punto activo con ese nombre. Ábrelo desde el listado.");
-      return;
-    }
     setBusy(true);
     try {
       const now = new Date().toISOString();
@@ -620,8 +618,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCreating(false);
       setName("");
       openPointById(point.id);
-    } catch {
-      toast.error("No se pudo crear el punto de venta. Intenta de nuevo.");
+    } catch (error) {
+      toast.error(error instanceof PointNameTakenError
+        ? error.message : "No se pudo crear el punto de venta. Intenta de nuevo.");
     } finally {
       setBusy(false);
     }
@@ -1032,7 +1031,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       <ScreenHeader
         title="Puntos de venta"
         subtitle="Mercancía que exhibes en mostradores y vitrinas — sigue siendo tuya hasta que se vende"
-        action={<Button size="sm" onClick={() => setCreating(true)}>+ Nuevo punto</Button>}
+        action={<Button id="points-create" size="sm" onClick={() => setCreating(true)}>+ Nuevo punto</Button>}
       />
       <div className="space-y-4">
         {openPointId !== null && !openPoint && (
@@ -1059,7 +1058,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               <Badge>{(() => { const oldest = summaries.get(openPoint.id)?.oldestEntryDate; return oldest ? `Pieza más antigua desde el ${formatDate(oldest)}` : "Ficha"; })()}</Badge>
             </div>
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="font-semibold text-ink">{openPoint.name}</h3>
+              <h3 id={`point-detail-${openPoint.id}`} tabIndex={-1} className="font-semibold text-ink">{openPoint.name}</h3>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm text-on-surface-soft">
                   {openSummary ? `${openSummary.units} piezas` : "Sin mercancía"}
@@ -1121,7 +1120,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               <Button
                 variant="secondary"
                 onClick={() => {
-                  if (!cutOpen) setCutIntentId(uid());
+                  if (!cutOpen) {
+                    setCutIntentId(uid());
+                    setFichaQuery("");
+                  }
                   setCutOpen(!cutOpen);
                   setCutDate(todayIso());
                 }}
@@ -1678,8 +1680,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     }
                     toast.success("Punto renombrado.");
                     setEditingPoint(null);
-                  } catch {
-                    toast.error("No se pudo renombrar el punto. Intenta de nuevo.");
+                  } catch (error) {
+                    toast.error(error instanceof PointNameTakenError
+                      ? error.message : "No se pudo renombrar el punto. Intenta de nuevo.");
                   } finally {
                     setBusy(false);
                   }
