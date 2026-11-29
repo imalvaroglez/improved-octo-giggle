@@ -12,7 +12,7 @@ import { PendingAttemptNotice, PointInventory } from "./PointInventory";
 import type { PointSelection } from "./pointInventoryModel";
 import { StockPointDialog } from "./StockPointDialog";
 import { annulSummary, corteRefusal } from "./corteEdits";
-import { PointCommissionDialog } from "./PointCutDialogs";
+import { PointCommissionDialog, PointCutDetailDialog } from "./PointCutDialogs";
 import {
   Badge,
   Button,
@@ -23,7 +23,6 @@ import {
   Money,
   Screen,
   ScreenHeader,
-  StatRow,
   SelectField,
   TabList,
   TextField,
@@ -79,6 +78,7 @@ const pesos = (cents: number): number => Math.round(cents) / 100;
 import { uid } from "../../lib/ids";
 import { orderReference } from "../../lib/orders";
 import { commissionFromPercent, commissionPercentText } from "../../lib/pointCutCommission";
+import { corteHistoryPeriods, cortePieceSummary, periodLabel, visibleCortes } from "../../lib/pointCutHistory";
 import {
   buildFirstSurtidoFromOrder,
   consumeFromEntries,
@@ -477,11 +477,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const pointCortes = useMemo(() => pointOperations.filter((op) => op.kind === "corte"), [pointOperations]);
   // #583: the undo motive (anulación o corrección) rides on the evidence op —
   // the registro keeps it consultable next to the corte it rewrote.
-  const historyPeriods = [...new Set(pointCortes.map((cut) => cut.effectiveDate?.slice(0, 7) ?? "").filter(Boolean))].sort().reverse();
-  const historyCuts = pointCortes.filter((cut) =>
-    (includeArchived || cut.status !== "anulado") && (!historyPeriod || cut.effectiveDate?.startsWith(historyPeriod))
+  // #599: the history by period — annulled and replaced cortes stay hidden
+  // until the operator asks for them (see visibleCortes).
+  const historyPeriods = useMemo(() => corteHistoryPeriods(pointCortes), [pointCortes]);
+  const historyCuts = useMemo(
+    () => visibleCortes(pointCortes, historyPeriod, includeArchived),
+    [pointCortes, historyPeriod, includeArchived]
   );
-  const detailCut = pointCortes.find((cut) => cut.id === detailCutId);
+  const detailCut = pointCortes.find((cut) => cut.id === detailCutId) ?? null;
   const entryById = useMemo(() => new Map(pointEntries.map((entry) => [entry.id, entry])), [pointEntries]);
   const undoMotiveByCorte = useMemo(() => {
     const map = new Map<string, string>();
@@ -1348,7 +1351,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
                 <div className="flex flex-wrap items-end gap-3">
                   <SelectField label="Periodo" value={historyPeriod} onChange={setHistoryPeriod}
-                    options={[{ value: "", label: "Todos los periodos" }, ...historyPeriods.map((period) => ({ value: period, label: period }))]} />
+                    options={[{ value: "", label: "Todos los periodos" }, ...historyPeriods.map((period) => ({ value: period, label: periodLabel(period) }))]} />
                   <CheckboxField label="Mostrar anulados y reemplazados" checked={includeArchived} onChange={setIncludeArchived} />
                 </div>
                 {historyCuts.length === 0 && <p className="text-sm text-on-surface-soft">No hay cortes con este filtro.</p>}
@@ -1363,10 +1366,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
                         <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
                       </span>
-                      <span>{(corte.lines ?? []).reduce((sum, line) => sum + line.soldQty, 0)} piezas</span>
+                      {cortePieceSummary(corte) && <span>{cortePieceSummary(corte)}</span>}
                       {corte.totals && (
-                        <span className="text-on-surface-soft">
-                          Venta <Money exact amount={pesos(corte.totals.grossSaleCents)} /> · Comisión <Money exact amount={pesos(corte.totals.commissionCents)} />
+                        <span className="flex flex-wrap gap-x-3 text-on-surface-soft">
+                          <span>Venta <Money exact amount={pesos(corte.totals.grossSaleCents)} /></span>
+                          <span>Comisión <Money exact amount={pesos(corte.totals.commissionCents)} /></span>
                         </span>
                       )}
                       <Button variant="ghost" onClick={() => setDetailCutId(corte.id)}>Ver detalle del corte</Button>
@@ -1683,61 +1687,17 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         onSave={() => void saveSuggestedCommission()}
         onClose={() => setEditingCommission(null)}
       />
-      <Dialog open={!!detailCut} title="Detalle del corte" wide onClose={() => setDetailCutId(null)}
-        footer={<Button variant="ghost" onClick={() => setDetailCutId(null)}>Cerrar</Button>}>
-        {detailCut && (
-          <div className="space-y-3">
-            <p>{formatDate(detailCut.effectiveDate ?? "")} · {corteStatusLabel(detailCut)}</p>
-            <ul className="space-y-2">
-              {(detailCut.lines ?? []).map((line, index) => {
-                const allocations = detailCut.saleAllocations?.find((group) => group.lineIndex === index)?.allocations ?? [];
-                const sample = entryById.get(allocations[0]?.entryId);
-                const name = sample?.productName ?? state.products.find((product) => product.id === line.productId)?.name ?? "Producto";
-                const variantName = sample?.variantColor;
-                return (
-                  <li key={index} className="border-b border-rule pb-2">
-                    <p className="font-semibold">{name}{variantName ? ` · ${variantName}` : ""}</p>
-                    <p>{line.soldQty} piezas × {formatMoneyExact(pesos(line.markedPriceCents))} = {formatMoneyExact(pesos(line.soldQty * line.markedPriceCents))}</p>
-                    {allocations.map((allocation) => {
-                      const entry = entryById.get(allocation.entryId);
-                      return <p key={allocation.entryId} className="text-xs">
-                        {allocation.quantity} de la entrega del {entry ? formatDate(entry.entryDate) : "día pendiente"} · {entry?.unitCostCents === undefined ? "Costo pendiente" : `${formatMoneyExact(pesos(entry.unitCostCents))} por pieza`}
-                      </p>;
-                    })}
-                  </li>
-                );
-              })}
-              {detailCut.writeOffs?.map((loss, index) => (
-                <li key={`loss-${index}`}>Baja · {loss.qty} piezas · {loss.reason}</li>
-              ))}
-            </ul>
-            {detailCut.totals && <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <StatRow label="Venta bruta"><Money exact amount={pesos(detailCut.totals.grossSaleCents)} /></StatRow>
-              <StatRow label={`Comisión${detailCut.commissionRate === undefined ? "" : ` (${commissionPercentText(detailCut.commissionRate, detailCut.commissionRateDecimal)}%)`}`}>
-                <Money exact amount={pesos(detailCut.totals.commissionCents)} />
-              </StatRow>
-              <StatRow label={`Neto para ${activeStore.name}`}><Money exact amount={pesos(detailCut.totals.netCents)} /></StatRow>
-              <StatRow label="Costo de mercancía vendida">
-                {detailCut.totals.soldCostCents === null ? "Costo pendiente" : <Money exact amount={pesos(detailCut.totals.soldCostCents)} />}
-              </StatRow>
-              <StatRow label="Ganancia después de comisión">
-                {detailCut.totals.soldCostCents === null ? "Costo pendiente" : <Money exact amount={pesos(detailCut.totals.netCents - detailCut.totals.soldCostCents)} />}
-              </StatRow>
-              {!!detailCut.writeOffs?.length && <StatRow label="Resultado después de bajas">
-                {detailCut.totals.resultCents === null ? "Costo pendiente" : <Money exact amount={pesos(detailCut.totals.resultCents)} />}
-              </StatRow>}
-            </dl>}
-            <p className="font-semibold">Cobros registrados</p>
-            {pointOperations.filter((operation) => operation.kind === "cobro" && operation.corteId === detailCut.id).map((payment) => (
-              <p key={payment.id}>{formatDate(payment.date ?? "")} · {payment.method === "cash" ? "Efectivo" : "Transferencia"} ·
-                {payment.amountCents === undefined ? "Importe pendiente" : <Money exact amount={pesos(payment.amountCents)} />}
-              </p>
-            ))}
-            {!pointOperations.some((operation) => operation.kind === "cobro" && operation.corteId === detailCut.id) && <p>Sin cobros registrados.</p>}
-            {undoMotiveByCorte.has(detailCut.id) && <p>{undoMotiveByCorte.get(detailCut.id)}</p>}
-          </div>
-        )}
-      </Dialog>
+      {/* #599: the detail reads only what the callables saved (PointCutDialogs). */}
+      <PointCutDetailDialog
+        corte={detailCut}
+        statusLabel={detailCut ? corteStatusLabel(detailCut) : ""}
+        entryById={entryById}
+        payments={detailCut ? pointOperations.filter((operation) => operation.kind === "cobro" && operation.corteId === detailCut.id) : []}
+        undoMotive={detailCut ? undoMotiveByCorte.get(detailCut.id) : undefined}
+        storeName={activeStore.name}
+        productNameOf={(productId) => state.products.find((product) => product.id === productId)?.name}
+        onClose={() => setDetailCutId(null)}
+      />
       <Dialog
         open={!!annulTarget}
         onClose={() => setAnnulling(null)}

@@ -2569,6 +2569,180 @@ describe("#599 comisión efectiva del corte: se confirma en cada captura", () =>
   });
 });
 
+// #599 — historial por periodo con anulados y reemplazados ocultos por
+// defecto, y el detalle de un corte por pieza y por lote: bruto, comisión,
+// neto, costo y cobros, todo leído de lo que guardaron los callables.
+describe("#599 historial por periodo y detalle del corte", () => {
+  const PUNTO = { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW };
+  const entrada = (id: string, extra: Partial<PointEntry> = {}): PointEntry =>
+    ({ id, storeId: "store_olivia", pointId: PUNTO.id, productId: "p2", variantId: "v-cafe", productName: "Cartera de piel", variantColor: "Café",
+      entryDate: "2026-11-12", quantity: 5, consumedQty: 0, markedPriceCents: 68000, unitCostCents: 30000, createdAt: NOW, updatedAt: NOW, ...extra } as PointEntry);
+  const CORTE_DETALLE = {
+    id: "corte_detalle", storeId: "store_olivia", pointId: PUNTO.id, kind: "corte" as const,
+    status: "cobrado" as const, effectiveDate: "2026-11-26", commissionRate: 0.2, commissionRateDecimal: "0.20",
+    confirmedBy: "u1", confirmedAt: "2026-11-26T12:00:00.000Z",
+    lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 3 }],
+    writeOffs: [{ productId: "p2", variantId: "v-negra", markedPriceCents: 68000, qty: 1, reason: "Rayada en mostrador" }],
+    saleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-cafe-1", quantity: 2 }, { entryId: "pe-cafe-2", quantity: 1 }] }],
+    writeOffAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-negra", quantity: 1 }] }],
+    totals: { grossSaleCents: 204000, commissionCents: 40800, netCents: 163200, soldCostCents: 92000, pendingCostUnits: 0, writeOffCostCents: 30000, writeOffPendingUnits: 0, resultCents: 41200, remainingUnits: 10 },
+  };
+  const COBRO = { id: "cobro_1", storeId: "store_olivia", pointId: PUNTO.id, kind: "cobro" as const, corteId: "corte_detalle",
+    amountCents: 163200, method: "cash" as const, date: "2026-12-03", confirmedBy: "u1", confirmedAt: "2026-12-03T12:00:00.000Z" };
+
+  function withDetalle() {
+    state.points = [PUNTO];
+    state.pointEntries = [
+      entrada("pe-cafe-1"),
+      entrada("pe-cafe-2", { entryDate: "2026-11-20", unitCostCents: 32000 }),
+      entrada("pe-negra", { variantId: "v-negra", variantColor: "Negra", quantity: 4 }),
+    ];
+    state.pointOperations = [COBRO, CORTE_DETALLE];
+  }
+
+  function abrirCortes() {
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+  }
+  const filas = () => screen.queryAllByRole("button", { name: "Ver detalle del corte" }).length;
+  const cifra = (scope: HTMLElement, etiqueta: string) => within(scope).getByText(etiqueta).closest("div")?.textContent ?? "";
+
+  it("detalle por pieza y por lote: bruto, comisión, neto, costo, bajas y los cobros guardados", () => {
+    withDetalle();
+    abrirCortes();
+    // La fila ya resume piezas, venta y comisión antes de abrir el detalle.
+    expect(screen.getByText("3 piezas + 1 de baja")).toBeInTheDocument();
+    expect(screen.getByText("Venta").textContent).toBe("Venta $2,040.00");
+    expect(screen.getByText("Comisión").textContent).toBe("Comisión $408.00");
+    fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
+
+    const detalle = screen.getByRole("dialog", { name: "Detalle del corte" });
+    expect(within(detalle).getByText(/26 nov\.?\s*2026 · cobrado/)).toBeInTheDocument();
+    expect(within(detalle).getByText("Cartera de piel · Café")).toBeInTheDocument();
+    expect(within(detalle).getByText("3 piezas × $680.00 = $2,040.00")).toBeInTheDocument();
+    // Cada lote (entrega) con su fecha y su costo por pieza.
+    expect(within(detalle).getByText(/^2 de la entrega del 12 nov\.?\s*2026 · \$300\.00 por pieza$/)).toBeInTheDocument();
+    expect(within(detalle).getByText(/^1 de la entrega del 20 nov\.?\s*2026 · \$320\.00 por pieza$/)).toBeInTheDocument();
+    expect(within(detalle).getByText("Baja · Cartera de piel · Negra · 1 pieza · Rayada en mostrador")).toBeInTheDocument();
+    expect(within(detalle).getByText(/^1 de la entrega del 12 nov\.?\s*2026 · \$300\.00 por pieza$/)).toBeInTheDocument();
+    // Los importes guardados: el neto se explica desde el bruto, la comisión y el costo.
+    expect(cifra(detalle, "Venta bruta")).toContain("$2,040.00");
+    expect(cifra(detalle, "Comisión (20%)")).toContain("$408.00");
+    expect(cifra(detalle, "Neto para Olivia")).toContain("$1,632.00");
+    expect(cifra(detalle, "Costo de mercancía vendida")).toContain("$920.00");
+    expect(cifra(detalle, "Ganancia después de comisión")).toContain("$712.00");
+    expect(cifra(detalle, "Costo de las bajas")).toContain("$300.00");
+    expect(cifra(detalle, "Resultado después de bajas")).toContain("$412.00");
+    // Los cobros guardados del corte.
+    expect(within(detalle).getByText("Cobros registrados")).toBeInTheDocument();
+    expect(within(detalle).getByText(/^3 dic\.?\s*2026 · Efectivo · \$1,632\.00$/)).toBeInTheDocument();
+    // La comisión se lee con la tasa histórica del corte, no con la sugerencia del punto.
+    expect(within(detalle).queryByText(/Sin cobros registrados/)).toBeNull();
+  });
+
+  it("sin cobros lo dice; un costo pendiente se nombra y nunca se inventa", () => {
+    withDetalle();
+    state.pointOperations = [{
+      ...CORTE_DETALLE, id: "corte_pendiente", status: "pendiente_de_cobro", commissionRate: 0.58, commissionRateDecimal: "0.58",
+      writeOffs: [], writeOffAllocations: [],
+      totals: { ...CORTE_DETALLE.totals, commissionCents: 118320, netCents: 85680, soldCostCents: null, pendingCostUnits: 1, writeOffCostCents: 0, resultCents: null },
+    }];
+    state.pointEntries[1] = entrada("pe-cafe-2", { entryDate: "2026-11-20", unitCostCents: undefined });
+    abrirCortes();
+    fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
+    const detalle = screen.getByRole("dialog", { name: "Detalle del corte" });
+    expect(within(detalle).getByText(/^1 de la entrega del 20 nov\.?\s*2026 · Costo pendiente$/)).toBeInTheDocument();
+    // El lote sin costo, la mercancía vendida y la ganancia lo dicen; nada se inventa.
+    expect(within(detalle).getAllByText("Costo pendiente")).toHaveLength(2);
+    expect(cifra(detalle, "Costo de mercancía vendida")).toBe("Costo de mercancía vendidaCosto pendiente");
+    expect(cifra(detalle, "Ganancia después de comisión")).toBe("Ganancia después de comisiónCosto pendiente");
+    expect(cifra(detalle, "Comisión (58%)")).toContain("$1,183.20");
+    expect(cifra(detalle, "Neto para Olivia")).toContain("$856.80");
+    expect(within(detalle).getByText("Sin cobros registrados.")).toBeInTheDocument();
+    // Sin bajas, su costo y su resultado no ocupan lugar.
+    expect(within(detalle).queryByText("Costo de las bajas")).toBeNull();
+    expect(within(detalle).queryByText("Resultado después de bajas")).toBeNull();
+  });
+
+  it("anulados y reemplazados quedan ocultos por defecto; «Mostrar anulados y reemplazados» los trae", () => {
+    withDetalle();
+    state.pointOperations = [
+      COBRO, CORTE_DETALLE,
+      { ...CORTE_DETALLE, id: "corte_anulado", status: "anulado", effectiveDate: "2026-11-20", confirmedAt: "2026-11-20T12:00:00.000Z", lines: [], writeOffs: [], saleAllocations: [], writeOffAllocations: [] },
+      { ...CORTE_DETALLE, id: "corte_reemplazado", status: "anulado", replacedByCorteId: "corte_nuevo", effectiveDate: "2026-11-27", confirmedAt: "2026-11-27T12:00:00.000Z" },
+      { ...CORTE_DETALLE, id: "corte_nuevo", replacesCorteId: "corte_reemplazado", status: "pendiente_de_cobro", effectiveDate: "2026-11-27", confirmedAt: "2026-11-28T12:00:00.000Z" },
+    ];
+    abrirCortes();
+    expect(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" })).not.toBeChecked();
+    expect(filas()).toBe(2);
+    expect(screen.queryByText(/· anulado ·/)).toBeNull();
+    expect(screen.queryByText(/· corregido ·/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" }));
+    expect(filas()).toBe(4);
+    expect(screen.getByText(/· anulado ·/)).toBeInTheDocument();
+    expect(screen.getByText(/· corregido ·/)).toBeInTheDocument();
+    // Un corte anulado conserva consultable el motivo de su corrección.
+    expect(screen.getAllByText(/Este corte ya está anulado\./)).toHaveLength(2);
+  });
+
+  it("el filtro de anulados no viaja a otra ficha por el historial", async () => {
+    withDetalle();
+    state.points.push({ id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina plaza", active: true, createdAt: NOW, updatedAt: NOW });
+    state.pointOperations.push({ ...CORTE_DETALLE, id: "corte_anulado", status: "anulado", lines: [], writeOffs: [], saleAllocations: [], writeOffAllocations: [] });
+    abrirCortes();
+    expect(filas()).toBe(1);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" }));
+    expect(filas()).toBe(2);
+
+    window.history.back();
+    fireEvent.click(await screen.findByRole("button", { name: /Vitrina plaza/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    // La otra ficha, sin cortes, no hereda el filtro.
+    expect(screen.getByText("Todavía no hay cortes")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Mostrar anulados y reemplazados" })).toBeNull();
+    // Al volver, los anulados vuelven a estar ocultos.
+    window.history.back();
+    fireEvent.click(await screen.findByRole("button", { name: /Mostrador centro/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    expect(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" })).not.toBeChecked();
+    expect(filas()).toBe(1);
+  });
+
+  it("historial por periodo: el selector acota y nombra el mes; sin cortes a la vista lo dice", () => {
+    withDetalle();
+    state.pointOperations = [
+      { ...CORTE_DETALLE, id: "corte_oct", status: "cobrado", effectiveDate: "2026-10-30", confirmedAt: "2026-10-30T12:00:00.000Z" },
+      { ...CORTE_DETALLE, id: "corte_nov", status: "anulado", effectiveDate: "2026-11-26", confirmedAt: "2026-11-26T12:00:00.000Z" },
+      { ...CORTE_DETALLE, id: "corte_dic", status: "pendiente_de_cobro", effectiveDate: "2026-12-05", confirmedAt: "2026-12-05T12:00:00.000Z" },
+    ];
+    abrirCortes();
+    const selector = screen.getByLabelText("Periodo");
+    expect(selector).toHaveValue("");
+    expect(within(selector).getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Todos los periodos", "diciembre 2026", "noviembre 2026", "octubre 2026",
+    ]);
+    // Sin filtro: octubre y diciembre (noviembre sólo tiene un anulado, oculto).
+    expect(filas()).toBe(2);
+
+    fireEvent.change(selector, { target: { value: "2026-10" } });
+    expect(filas()).toBe(1);
+    expect(screen.getByText(/30 oct\.?\s*2026 · cobrado/)).toBeInTheDocument();
+    expect(screen.queryByText(/5 dic\.?\s*2026/)).toBeNull();
+
+    // Un periodo cuyos cortes están ocultos dice por qué no hay nada.
+    fireEvent.change(selector, { target: { value: "2026-11" } });
+    expect(filas()).toBe(0);
+    expect(screen.getByText("No hay cortes con este filtro.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" }));
+    expect(screen.queryByText("No hay cortes con este filtro.")).toBeNull();
+    expect(filas()).toBe(1);
+    fireEvent.change(selector, { target: { value: "" } });
+    expect(filas()).toBe(3);
+  });
+});
+
 it("separa el inventario, los cortes y los exhibidores en la ficha", () => {
   state.points = [{ id: "store_olivia__centro", storeId: "store_olivia", name: "Centro", active: true, createdAt: NOW, updatedAt: NOW }];
   mount();

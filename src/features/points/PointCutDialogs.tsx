@@ -2,8 +2,117 @@
 // flows, so the shared screen only wires them: the point's SUGGESTED
 // commission (prospective only) and the detail of a registered corte.
 import { useEffect, useRef } from "react";
-import { Button, Dialog, TextField } from "../../design-system";
-import { commissionFromPercent } from "../../lib/pointCutCommission";
+import { Button, Dialog, Money, StatRow, TextField } from "../../design-system";
+import { commissionFromPercent, commissionPercentText } from "../../lib/pointCutCommission";
+import { corteDetail, type CorteLot } from "../../lib/pointCutHistory";
+import { formatDate } from "../../lib/dates";
+import { formatMoneyExact } from "../../lib/money";
+import type { PointEntry, PointOperation } from "../../types";
+
+/** Cents → pesos for the money formatters (exact cents kept). */
+const pesos = (cents: number): number => Math.round(cents) / 100;
+const pieces = (count: number) => `${count} ${count === 1 ? "pieza" : "piezas"}`;
+
+/** «2 de la entrega del 12 nov 2026 · $300.00 por pieza» — the lot as saved. */
+function lotLine(lot: CorteLot): string {
+  const delivery = lot.entryDate ? `de la entrega del ${formatDate(lot.entryDate)}` : "de una entrega sin datos";
+  const cost = lot.unitCostCents === undefined ? "Costo pendiente" : `${formatMoneyExact(pesos(lot.unitCostCents))} por pieza`;
+  return `${lot.quantity} ${delivery} · ${cost}`;
+}
+
+const PENDING_COST = "Costo pendiente";
+
+/**
+ * Explain a registered corte with what the trusted callable saved: each
+ * piece with its share of the gross, each lot (entry) it took pieces from
+ * with its date and unit cost, the totals — gross, commission at the
+ * corte's OWN historic rate, net, cost — and the payments collected. Nothing
+ * is recomputed: a missing cost is named, never invented.
+ */
+export function PointCutDetailDialog({ corte, statusLabel, entryById, payments, undoMotive, storeName, productNameOf, onClose }: {
+  /** The corte to explain; null keeps the dialog closed. */
+  corte: PointOperation | null;
+  statusLabel: string;
+  entryById: ReadonlyMap<string, Pick<PointEntry, "productName" | "variantColor" | "entryDate" | "unitCostCents">>;
+  payments: Array<{ id: string; date?: string; method?: "cash" | "transfer"; amountCents?: number }>;
+  undoMotive?: string;
+  storeName: string;
+  productNameOf: (productId: string) => string | undefined;
+  onClose: () => void;
+}) {
+  const detail = corte ? corteDetail(corte, entryById, productNameOf) : null;
+  const totals = corte?.totals;
+
+  return (
+    <Dialog
+      open={corte !== null}
+      title="Detalle del corte"
+      wide
+      onClose={onClose}
+      footer={<Button variant="ghost" onClick={onClose}>Cerrar</Button>}
+    >
+      {corte && detail && (
+        <div className="space-y-3">
+          <p>{formatDate(corte.effectiveDate ?? "")} · {statusLabel}</p>
+          <ul className="space-y-2">
+            {detail.sold.map((piece) => (
+              <li key={piece.key} className="border-b border-rule pb-2">
+                <p className="font-semibold text-ink">{piece.name}</p>
+                <p>{pieces(piece.quantity)} × {formatMoneyExact(pesos(piece.unitPriceCents))} = {formatMoneyExact(pesos(piece.grossCents))}</p>
+                {piece.lots.map((lot) => (
+                  <p key={lot.entryId} className="text-xs">{lotLine(lot)}</p>
+                ))}
+              </li>
+            ))}
+            {detail.bajas.map((baja) => (
+              <li key={baja.key} className="border-b border-rule pb-2">
+                <p>Baja · {baja.name} · {pieces(baja.quantity)} · {baja.reason}</p>
+                {baja.lots.map((lot) => (
+                  <p key={lot.entryId} className="text-xs">{lotLine(lot)}</p>
+                ))}
+              </li>
+            ))}
+          </ul>
+          {totals && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <StatRow label="Venta bruta"><Money exact amount={pesos(totals.grossSaleCents)} /></StatRow>
+              <StatRow label={`Comisión${corte.commissionRate === undefined ? "" : ` (${commissionPercentText(corte.commissionRate, corte.commissionRateDecimal)}%)`}`}>
+                <Money exact amount={pesos(totals.commissionCents)} />
+              </StatRow>
+              <StatRow label={`Neto para ${storeName}`}><Money exact amount={pesos(totals.netCents)} /></StatRow>
+              <StatRow label="Costo de mercancía vendida">
+                {totals.soldCostCents === null ? PENDING_COST : <Money exact amount={pesos(totals.soldCostCents)} />}
+              </StatRow>
+              <StatRow label="Ganancia después de comisión">
+                {totals.soldCostCents === null ? PENDING_COST : <Money exact amount={pesos(totals.netCents - totals.soldCostCents)} />}
+              </StatRow>
+              {detail.bajas.length > 0 && (
+                <>
+                  <StatRow label="Costo de las bajas">
+                    {totals.writeOffCostCents === null ? PENDING_COST : <Money exact amount={pesos(totals.writeOffCostCents)} />}
+                  </StatRow>
+                  <StatRow label="Resultado después de bajas">
+                    {totals.resultCents === null ? PENDING_COST : <Money exact amount={pesos(totals.resultCents)} />}
+                  </StatRow>
+                </>
+              )}
+            </div>
+          )}
+          <p className="font-semibold text-ink">Cobros registrados</p>
+          {payments.length === 0 ? (
+            <p>Sin cobros registrados.</p>
+          ) : payments.map((payment) => (
+            <p key={payment.id}>
+              {formatDate(payment.date ?? "")} · {payment.method === "cash" ? "Efectivo" : "Transferencia"} ·{" "}
+              {payment.amountCents === undefined ? "Importe no guardado" : formatMoneyExact(pesos(payment.amountCents))}
+            </p>
+          ))}
+          {undoMotive && <p>{undoMotive}</p>}
+        </div>
+      )}
+    </Dialog>
+  );
+}
 
 /**
  * Edit the point's suggested commission. The rule is visible BEFORE saving:
