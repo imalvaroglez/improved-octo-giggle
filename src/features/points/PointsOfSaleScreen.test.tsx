@@ -1484,6 +1484,30 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     expect(mocks.renamePoint).toHaveBeenCalledTimes(2);
   });
 
+  it("al volver tras renombrar, muestra y enfoca el punto aunque su nombre anterior fuera el filtro", async () => {
+    mocks.renamePoint.mockImplementationOnce(async ({ pointId, name }: { pointId: string; name: string }) => {
+      state.points = state.points.map((point) => point.id === pointId ? { ...point, name } : point);
+      return true;
+    });
+    mount();
+    fireEvent.change(screen.getByLabelText("Buscar puntos"), { target: { value: "Vitrina fondo" } });
+    abrirVitrina();
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    const dialog = screen.getByRole("dialog", { name: "Editar punto" });
+    fireEvent.change(within(dialog).getByLabelText(/Nombre del punto/), { target: { value: "Rincón norte" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    await screen.findByText(/Punto renombrado/);
+
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+
+    expect(await screen.findByRole("button", { name: /Rincón norte/ })).toHaveFocus();
+    const query = screen.getByLabelText("Buscar puntos");
+    expect(query).toHaveValue("Rincón norte");
+    fireEvent.change(query, { target: { value: "Mostrador" } });
+    expect(query).toHaveValue("Mostrador");
+    expect(screen.getByRole("button", { name: /Mostrador entrada/ })).toBeInTheDocument();
+  });
+
   it("al recargar una ficha abierta desde el listado, volver usa la entrada anterior", async () => {
     const original = mount();
     abrirVitrina();

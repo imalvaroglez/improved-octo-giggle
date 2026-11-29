@@ -5,7 +5,7 @@
 // prices (from the order, exact cents), and the TRUSTED callable does the
 // whole movement in one transaction. Cortes/cobros/anulación and manual
 // Surtir/Retirar arrive in later cuts.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
 import {
@@ -110,15 +110,27 @@ function PointsList({ scope, points, summaries, returnTo, onOpen, onCreate }: {
   onCreate: () => void;
 }) {
   const { filters, setFilters, restoreScroll } = useListRestore(scope, { query: "" });
+  const restored = useRef(false);
+  const query = filters.query.trim().toLocaleLowerCase("es-MX");
+  const returningPoint = returnTo && points.find((point) => point.id === returnTo.pointId);
+  const renamedQuery = returningPoint && !returningPoint.name.toLocaleLowerCase("es-MX").includes(query)
+    ? returningPoint.name
+    : null;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (restored.current) return;
+    if (renamedQuery !== null) {
+      setFilters({ query: renamedQuery });
+      return;
+    }
+    restored.current = true;
     if (returnTo) {
       document.getElementById(`open-point-${returnTo.pointId}`)?.focus({ preventScroll: true });
       landScrollTop(returnTo.scrollY);
     } else {
       restoreScroll();
     }
-  }, [restoreScroll, returnTo]);
+  }, [renamedQuery, restoreScroll, returnTo, setFilters]);
 
   if (!points.length) {
     return (
@@ -130,7 +142,6 @@ function PointsList({ scope, points, summaries, returnTo, onOpen, onCreate }: {
     );
   }
 
-  const query = filters.query.trim().toLocaleLowerCase("es-MX");
   const visiblePoints = points.filter((point) => point.name.toLocaleLowerCase("es-MX").includes(query));
 
   return (
