@@ -1506,6 +1506,11 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     fireEvent.change(query, { target: { value: "Mostrador" } });
     expect(query).toHaveValue("Mostrador");
     expect(screen.getByRole("button", { name: /Mostrador entrada/ })).toBeInTheDocument();
+
+    window.history.forward();
+    await screen.findByRole("heading", { name: "Rincón norte" });
+    window.history.back();
+    expect(await screen.findByLabelText("Buscar puntos")).toHaveValue("Mostrador");
   });
 
   it("al recargar una ficha abierta desde el listado, volver usa la entrada anterior", async () => {

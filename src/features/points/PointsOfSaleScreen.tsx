@@ -99,7 +99,7 @@ function isRealDate(text: string): boolean {
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
 }
 
-type PointListReturn = { scope: string; pointId: string; scrollY: number };
+type PointListReturn = { scope: string; pointId: string; scrollY: number; originalName?: string };
 
 function PointsList({ scope, points, summaries, returnTo, onOpen, onCreate }: {
   scope: string;
@@ -113,7 +113,9 @@ function PointsList({ scope, points, summaries, returnTo, onOpen, onCreate }: {
   const restored = useRef(false);
   const query = filters.query.trim().toLocaleLowerCase("es-MX");
   const returningPoint = returnTo && points.find((point) => point.id === returnTo.pointId);
-  const renamedQuery = returningPoint && !returningPoint.name.toLocaleLowerCase("es-MX").includes(query)
+  const renamedQuery = returningPoint &&
+    returnTo?.originalName?.toLocaleLowerCase("es-MX").includes(query) &&
+    !returningPoint.name.toLocaleLowerCase("es-MX").includes(query)
     ? returningPoint.name
     : null;
 
@@ -562,7 +564,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   function openPointById(id: string) {
-    if (openPointId === null) listReturn.current = { scope: listScope, pointId: id, scrollY: window.scrollY };
+    if (openPointId === null) {
+      listReturn.current = {
+        scope: listScope,
+        pointId: id,
+        scrollY: window.scrollY,
+        originalName: points.find((point) => point.id === id)?.name,
+      };
+    }
     const fromPointList = openPointId === null || window.history.state?.fromPointList === true;
     navigate(`/ventas/puntos/${encodeURIComponent(id)}`, { fromPointList }, openPointId !== null);
   }
