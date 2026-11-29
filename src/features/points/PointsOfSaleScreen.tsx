@@ -6,7 +6,7 @@
 // whole movement in one transaction. Cortes/cobros/anulación and manual
 // Surtir/Retirar arrive in later cuts.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PointNameTakenError } from "../../app/firebase/pointFunctions";
+import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
 import {
@@ -119,6 +119,7 @@ export function PointsOfSaleScreen() {
   const [creating, setCreating] = useState(false);
   const creationAttempt = useRef<PointOfSale | null>(null);
   const [name, setName] = useState("");
+  const [createError, setCreateError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [openPointId, setOpenPointId] = useState<string | null>(null);
   const [pointListQuery, setPointListQuery] = useState("");
@@ -145,6 +146,8 @@ export function PointsOfSaleScreen() {
   // point, same stock/movements; a name change produces no new amounts).
   const [editingPoint, setEditingPoint] = useState<{ id: string; expectedName: string } | null>(null);
   const [editName, setEditName] = useState("");
+  // A refusal is the only explanation of these dialogs, so it is read inside them.
+  const [editError, setEditError] = useState<string | null>(null);
   const [cutQuery, setCutQuery] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [cutDate, setCutDate] = useState(todayIso());
@@ -484,6 +487,7 @@ export function PointsOfSaleScreen() {
     creationAttempt.current = null;
     setCreating(false);
     setName("");
+    setCreateError(null);
   }
 
   // #574: opening a point swaps the list for its ficha and remembers the
@@ -556,8 +560,7 @@ export function PointsOfSaleScreen() {
       setName("");
       openPointById(point.id, "points-create");
     } catch (error) {
-      toast.error(error instanceof PointNameTakenError
-        ? error.message : "No se pudo crear el punto de venta. Intenta de nuevo.");
+      setCreateError(pointIdentityRefusal(error, "No se pudo crear el punto de venta. Intenta de nuevo."));
     } finally {
       setBusy(false);
     }
@@ -1035,6 +1038,7 @@ export function PointsOfSaleScreen() {
                   size="sm"
                   onClick={() => {
                     setEditName(openPoint.name);
+                    setEditError(null);
                     setEditingPoint({ id: openPoint.id, expectedName: openPoint.name });
                   }}
                 >
@@ -1524,7 +1528,13 @@ export function PointsOfSaleScreen() {
           </>
         }
       >
-        <TextField label="Nombre del punto" placeholder="Mostrador centro, vitrina plaza…" value={name} onChange={(e) => setName(e.target.value)} />
+        <TextField
+          label="Nombre del punto"
+          placeholder="Mostrador centro, vitrina plaza…"
+          error={createError ?? undefined}
+          value={name}
+          onChange={(e) => { setName(e.target.value); setCreateError(null); }}
+        />
         <p className="text-xs text-on-surface-soft">
           Para el piloto, el punto vende al nivel Regular y sugiere una comisión del 20%; se confirman en cada corte.
         </p>
@@ -1640,14 +1650,13 @@ export function PointsOfSaleScreen() {
                       name: clean,
                     });
                     if (!saved) {
-                      toast.error("Otra sesión cambió el nombre. Cierra y vuelve a abrir Editar punto para revisarlo.");
+                      setEditError("Otra sesión cambió el nombre. Cierra y vuelve a abrir Editar punto para revisarlo.");
                       return;
                     }
                     toast.success("Punto renombrado.");
                     setEditingPoint(null);
                   } catch (error) {
-                    toast.error(error instanceof PointNameTakenError
-                      ? error.message : "No se pudo renombrar el punto. Intenta de nuevo.");
+                    setEditError(pointIdentityRefusal(error, "No se pudo renombrar el punto. Intenta de nuevo."));
                   } finally {
                     setBusy(false);
                   }
@@ -1662,8 +1671,9 @@ export function PointsOfSaleScreen() {
         <TextField
           label="Nombre del punto"
           disabled={busy}
+          error={editError ?? undefined}
           value={editName}
-          onChange={(e) => setEditName(e.target.value)}
+          onChange={(e) => { setEditName(e.target.value); setEditError(null); }}
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
         />
       </Dialog>

@@ -10,6 +10,20 @@ import type { PointOfSale } from "../../types";
 
 export type PointRename = { storeId: string; pointId: string; expectedName: string; name: string };
 
+// Refusals the callable explains in Spanish and the operator can act on.
+const EXPLAINED_REFUSALS = new Set([
+  "functions/already-exists", "functions/aborted", "functions/permission-denied",
+  "functions/not-found", "functions/failed-precondition", "functions/invalid-argument",
+]);
+
+/** The reason to show next to the name: the callable's own when it gave one. */
+export function pointIdentityRefusal(error: unknown, fallback: string): string {
+  if (error instanceof PointNameTakenError) return error.message;
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return typeof code === "string" && EXPLAINED_REFUSALS.has(code) && typeof message === "string" && message.trim()
+    ? message : fallback;
+}
+
 export class PointNameTakenError extends Error {
   constructor() {
     super("Ya existe un punto activo con ese nombre.");
