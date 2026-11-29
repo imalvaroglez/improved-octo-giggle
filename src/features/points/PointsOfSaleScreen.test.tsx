@@ -717,6 +717,32 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     expect(mocks.annulPointCut).not.toHaveBeenCalled();
   });
 
+  it("#594: el rechazo de la anulación se lee dentro del diálogo y conserva el motivo", async () => {
+    withCorte();
+    mocks.annulPointCut.mockRejectedValueOnce(
+      new Error("El historial de entradas de este corte no coincide con las piezas registradas.")
+    );
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Anular corte" }));
+    fireEvent.change(screen.getByLabelText("Motivo"), { target: { value: "Se capturó dos veces" } });
+    const buttons = screen.getAllByRole("button", { name: "Anular corte" });
+    fireEvent.click(buttons[buttons.length - 1]);
+
+    // The floating notice renders under the dialog's veil: the reason lives here.
+    const dialog = screen.getByRole("dialog", { name: "Anular corte" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "El historial de entradas de este corte no coincide con las piezas registradas."
+    );
+    expect(within(dialog).getByLabelText("Motivo")).toHaveValue("Se capturó dos veces");
+    expect(within(dialog).getByRole("button", { name: "Anular corte" })).toBeEnabled();
+    expect(mocks.annulPointCut).toHaveBeenCalledTimes(1);
+    // Editing the motive clears the reason.
+    fireEvent.change(within(dialog).getByLabelText("Motivo"), { target: { value: "Se capturó tres veces" } });
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
   it("un corte ya cobrado o sin cortes pendientes no ofrece anulación", () => {
     state.points = [
       { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
@@ -1385,6 +1411,28 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
       corteId: CORTE_3P.id,
       lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 2 }],
     }));
+  });
+
+  it("#594: el rechazo de la corrección se lee dentro del diálogo y conserva la captura", async () => {
+    withCorteOf3();
+    mocks.correctPointCut.mockRejectedValueOnce(
+      new Error("Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte.")
+    );
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Eran 2, no 3" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+
+    const dialog = screen.getByRole("dialog", { name: "Corregir corte" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte."
+    );
+    expect((within(dialog).getAllByLabelText("Vendidas")[0] as HTMLInputElement).value).toBe("2");
+    expect(within(dialog).getByLabelText("Motivo de la corrección")).toHaveValue("Eran 2, no 3");
+    expect(mocks.correctPointCut).toHaveBeenCalledTimes(1);
   });
 
   it("un corte por cobrar de un mes cerrado conserva su ruta de cobro aunque no se pueda corregir", async () => {

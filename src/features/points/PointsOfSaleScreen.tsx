@@ -9,6 +9,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
+import { corteRefusal } from "./corteEdits";
 import {
   Badge,
   Button,
@@ -256,6 +257,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // #524 annulment: the latest unpaid corte, with the open-month check.
   const [annulling, setAnnulling] = useState<string | null>(null);
   const [annulMotive, setAnnulMotive] = useState("");
+  // #594: a refusal reads INSIDE its dialog (the floating notice stays under the veil).
+  const [annulError, setAnnulError] = useState<string | null>(null);
   const [sealedPeriods, setSealedPeriods] = useState<Set<string>>(new Set());
   // #583 correction: the dialog recovers the corte's own capture (per-row
   // sold quantities + bajas), shows the effect before confirming and keeps
@@ -265,6 +268,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [correctBajas, setCorrectBajas] = useState<Array<{ rowKey: string; qty: string; reason: string }>>([]);
   const [correctQuery, setCorrectQuery] = useState("");
   const [correctMotive, setCorrectMotive] = useState("");
+  const [correctError, setCorrectError] = useState<string | null>(null);
   const [correctIntentId, setCorrectIntentId] = useState("");
   const [payDate, setPayDate] = useState(todayIso());
   const [payMethod, setPayMethod] = useState<"cash" | "transfer">("cash");
@@ -619,6 +623,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setExhibOpening(false);
     setPayMethod("cash");
   }, [openPointId]);
+  // #594: a refusal stays until the operator edits the capture again.
+  useEffect(() => { setAnnulError(null); }, [annulMotive]);
+  useEffect(() => { setCorrectError(null); }, [correctQtyByRow, correctBajas, correctMotive]);
 
   const annulTarget = pointOperations.find((op) => op.id === annulling) ?? null;
   const annulMonthSealed = annulTarget?.effectiveDate ? sealedPeriods.has(annulTarget.effectiveDate.slice(0, 7)) : false;
@@ -918,7 +925,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setAnnulMotive("");
       setAnnulIntentId("");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudo anular el corte.");
+      // The dialog stays open with the motive: its reason must be readable here.
+      setAnnulError(corteRefusal(error, "No se pudo anular el corte."));
     } finally {
       setBusy(false);
     }
@@ -947,6 +955,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setCorrectQuery("");
     setCorrectMotive("");
     setCorrectIntentId(uid());
+    setCorrectError(null);
     setCorrecting(corte.id);
   }
 
@@ -1002,8 +1011,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCorrectIntentId("");
     } catch (error) {
       // The callable re-validates authoritatively; its Spanish message names
-      // the real impediment — the capture stays for a retry, never lost.
-      toast.error(error instanceof Error ? error.message : "No se pudo corregir el corte.");
+      // the real impediment — the capture stays for a retry, never lost, and
+      // the reason reads inside the dialog that is still open.
+      setCorrectError(corteRefusal(error, "No se pudo corregir el corte."));
     } finally {
       setBusy(false);
     }
@@ -1507,7 +1517,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                           <Button variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
                             Corregir corte
                           </Button>
-                          <Button variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulIntentId(uid()); }}>
+                          <Button variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}>
                             Anular corte
                           </Button>
                         </span>
@@ -1819,6 +1829,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             </div>
           ) : (
             <div className="space-y-2">
+              {annulError && <p role="alert" className="text-sm text-danger">{annulError}</p>}
               <p className="text-sm text-on-surface-soft">
                 Corte del {formatDate(annulTarget.effectiveDate ?? "")} · neto{" "}
                 <Money exact amount={pesos(annulTarget.totals?.netCents ?? 0)} />. Las piezas vendidas y dadas de baja
@@ -1863,6 +1874,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               en un solo paso: la fecha efectiva y la comisión se conservan, el original queda anulado y vinculado.
             </p>
             {reductionOnly && <p className="text-sm">Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.</p>}
+            {correctError && <p role="alert" className="text-sm text-danger">{correctError}</p>}
             {invalidCorrection && <p role="alert" className="text-sm text-danger">Revisa las cantidades. Usa piezas enteras y respeta las cantidades del corte original cuando haya movimientos posteriores.</p>}
             <TextField
               label="Buscar"
