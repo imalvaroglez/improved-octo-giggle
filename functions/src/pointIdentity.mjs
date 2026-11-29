@@ -8,11 +8,21 @@ function isDocumentId(id) {
   return typeof id === "string" && id.length > 0 && id !== "." && id !== ".." && !id.includes("/");
 }
 
-// Names differ by their letters: not by case, by the edges' whitespace nor by
-// how much whitespace sits between words (two spaces, a non-breaking space or
-// a tab all draw the same label in the list).
+// Formatting characters draw nothing (soft hyphen, zero-width spaces and
+// joiners, byte-order mark): they never make two names different, and a name
+// made only of them is no name at all.
+const FORMATTING = /\p{Cf}/gu;
+
+// What the operator reads: the letters, without anything invisible.
+function readableName(name) {
+  return name.normalize("NFC").replace(FORMATTING, "").trim();
+}
+
+// Names differ by their letters: not by case, nor by how much whitespace sits
+// between words (two spaces, a non-breaking space, a tab or a line break all
+// draw the same label in the list).
 function comparableName(name) {
-  return name.trim().normalize("NFC").replace(/\s+/g, " ").toLocaleLowerCase("es-MX");
+  return readableName(name).replace(/\s+/g, " ").toLocaleLowerCase("es-MX");
 }
 
 // Writers of one store take turns with a ticket: every write creates the NEXT
@@ -65,7 +75,7 @@ export const savePointIdentity = onCall(
 
     const { action, storeId, pointId, expectedName, priceTierId } = req.data ?? {};
     const name = typeof req.data?.name === "string" ? req.data.name.trim() : "";
-    if (!isDocumentId(storeId) || !isDocumentId(pointId) || !name) {
+    if (!isDocumentId(storeId) || !isDocumentId(pointId) || !readableName(name)) {
       throw new HttpsError("invalid-argument", "Revisa la tienda, el punto y el nombre.");
     }
     if (action !== "create" && action !== "rename") {

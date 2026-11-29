@@ -286,6 +286,45 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AU
       .rejects.toMatchObject({ code: "functions/already-exists" });
   });
 
+  it("un nombre con caracteres invisibles es el mismo nombre, y uno sólo invisible no es nombre", async () => {
+    const id = crypto.randomUUID();
+    // Un espacio de ancho cero dentro de la palabra o un guion suave no dibujan nada.
+    await createPointTx({ id: `pt-store__${id}-invisible`, storeId: "pt-store", name: `Caja\u200B${id}` });
+    await expect(createPointTx({ id: `pt-store__${id}-limpio`, storeId: "pt-store", name: `Caja${id}` }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+    await createPointTx({ id: `pt-store__${id}-guion`, storeId: "pt-store", name: `C\u00ADaja ${id}` });
+    await expect(createPointTx({ id: `pt-store__${id}-sin-guion`, storeId: "pt-store", name: `Caja ${id}` }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+    await createPointTx({ id: `pt-store__${id}-otro`, storeId: "pt-store", name: `Otro ${id}` });
+    await expect(renamePointTx({ storeId: "pt-store", pointId: `pt-store__${id}-otro`, expectedName: `Otro ${id}`, name: `Caja\u200B${id}` }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+
+    // Sin nada visible no hay nombre.
+    for (const blank of ["\u200B", " \u00AD\u200B ", "\u2060"]) {
+      await expect(createPointTx({ id: `pt-store__${id}-vacio`, storeId: "pt-store", name: blank }))
+        .rejects.toMatchObject({ code: "functions/invalid-argument" });
+    }
+    await expect(renamePointTx({ storeId: "pt-store", pointId: `pt-store__${id}-otro`, expectedName: `Otro ${id}`, name: "\u200B" }))
+      .rejects.toMatchObject({ code: "functions/invalid-argument" });
+  });
+
+  it("el orden y el reintento no cambian la regla de espacios", async () => {
+    const id = crypto.randomUUID();
+    // El nombre irregular guardado primero también bloquea al limpio.
+    await createPointTx({ id: `pt-store__${id}-irregular`, storeId: "pt-store", name: `Caja   tres ${id}` });
+    await expect(createPointTx({ id: `pt-store__${id}-limpio`, storeId: "pt-store", name: `Caja tres ${id}` }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+    // Un salto de línea entre palabras es un espacio.
+    await createPointTx({ id: `pt-store__${id}-salto`, storeId: "pt-store", name: `Caja\nx ${id}` });
+    await expect(createPointTx({ id: `pt-store__${id}-linea`, storeId: "pt-store", name: `Caja x ${id}` }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+    // Reintentar un alta con más espacios devuelve el punto tal cual, sin reescribir su nombre.
+    const first = await createPointTx({ id: `pt-store__${id}-reintento`, storeId: "pt-store", name: `Mesa dos ${id}` });
+    expect(await createPointTx({ id: `pt-store__${id}-reintento`, storeId: "pt-store", name: `Mesa  dos ${id}` })).toEqual(first);
+    const owner = env.authenticatedContext("pt-owner").firestore();
+    expect((await getDoc(doc(owner, "points", `pt-store__${id}-reintento`))).get("name")).toBe(`Mesa dos ${id}`);
+  });
+
   it("renombrar hacia un nombre ocupado se rechaza con el motivo", async () => {
     const id = crypto.randomUUID();
     await createPointTx({ id: `pt-store__${id}-uno`, storeId: "pt-store", name: `Mesa uno ${id}` });

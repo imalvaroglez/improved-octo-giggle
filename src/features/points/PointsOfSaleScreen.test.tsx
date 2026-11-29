@@ -283,12 +283,35 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     fireEvent.click(screen.getByText("Vitrina centro"));
     fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
     fireEvent.change(screen.getByLabelText(/Nombre del punto/), { target: { value: "Vitrina norte" } });
+    // Meanwhile another session renamed the point and the listener refreshed the ficha.
+    state.points = state.points.map((point) => ({ ...point, name: "Vitrina de otra" }));
     fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
 
     expect(await screen.findByText(/Otra sesión cambió el nombre/)).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Editar punto" })).toBeInTheDocument();
     expect(screen.getByLabelText(/Nombre del punto/)).toHaveValue("Vitrina norte");
-    expect(screen.getByRole("heading", { name: "Vitrina centro" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Vitrina de otra" })).toBeInTheDocument();
+    expect(mocks.renamePoint).toHaveBeenCalledTimes(1);
+  });
+
+  it("un nombre sólo con caracteres invisibles no se puede crear ni guardar", async () => {
+    state.points = [{ id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina centro",
+      active: true, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "\u200B" } });
+    expect(screen.getByRole("button", { name: "Crear punto" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "Vitrina\u200Bnorte" } });
+    expect(screen.getByRole("button", { name: "Crear punto" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    await waitFor(() => expect(screen.queryByLabelText("Nombre del punto")).toBeNull());
+
+    fireEvent.click(screen.getByText("Vitrina centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    fireEvent.change(screen.getByLabelText(/Nombre del punto/), { target: { value: " \u00AD\u200B " } });
+    expect(screen.getByRole("button", { name: "Guardar" })).toBeDisabled();
+    expect(mocks.savePoint).not.toHaveBeenCalled();
+    expect(mocks.renamePoint).not.toHaveBeenCalled();
   });
 
   it("renombrar a un nombre ocupado deja abierto el diálogo y conserva la captura", async () => {
