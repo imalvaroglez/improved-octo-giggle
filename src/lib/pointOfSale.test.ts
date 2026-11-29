@@ -482,7 +482,7 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
     expect(check.reasons[0]).toMatch(/revisi[oó]n de ajustes/i);
   });
 
-  it("un movimiento posterior limita la edición a reducir piezas", () => {
+  it("un movimiento posterior no bloquea la corrección", () => {
     const laterCorte = {
       id: "corte_2",
       kind: "corte" as const,
@@ -492,7 +492,7 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
     };
     const check = corteUndoImpediments(CORTE, [CORTE, laterCorte], new Set());
     expect(check.canUndo).toBe(true);
-    expect(check.reductionOnly).toBe(true);
+
   });
 
   it("un cobro posterior de un corte ANTERIOR no bloquea (paridad con annulPointCut)", () => {

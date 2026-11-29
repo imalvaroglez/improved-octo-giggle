@@ -503,3 +503,37 @@ test("@functions #583 stock insuficiente en la corrección → failed-preconditi
   expect(body.error?.message).toMatch(/faltan 1/i);
   expect(await consumedQtyOf(cut.corteId, auth.token)).toBe(3);
 });
+
+test("@functions #600 amplia el primer corte con una entrada libre sin mover los posteriores", async () => {
+  const auth = admin!;
+  const storeId = "s600_expansion";
+  const pointId = `${storeId}__mostrador`;
+  const productId = `prod_${storeId}`;
+  await seed583Point(storeId, pointId, auth, 5);
+  const original = await registerCut3(auth.token, storeId, pointId, "s600_original");
+  const next = await callCut("registerPointCut", {
+    storeId, pointId, intentId: "s600_later", effectiveDate: "2026-11-27", commissionRate: 0.2,
+    lines: [{ productId, markedPriceCents: 68000, soldQty: 1 }], writeOffs: [],
+  }, auth.token);
+  expect(next.ok).toBe(true);
+  const laterId = (await next.json()).result.corteId;
+  const path = `pointOperations/${laterId}`;
+  const evidence = await readDoc(path, auth.token);
+  const correction = {
+    storeId, pointId, corteId: original.corteId, intentId: "s600_increase", motive: "Faltó una venta",
+    lines: [{ productId, markedPriceCents: 68000, soldQty: 4 }], writeOffs: [],
+  };
+  const response = await callCut("correctPointCut", correction, auth.token);
+  expect(response.ok, await response.clone().text()).toBe(true);
+  expect(await consumedQtyOf(original.corteId, auth.token)).toBe(5);
+  expect(await readDoc(path, auth.token)).toEqual(evidence);
+  const replacement = (await response.json()).result.corteId;
+  const attempt = await callCut("correctPointCut", {
+    ...correction, corteId: replacement, intentId: "s600_conflict",
+    lines: [{ productId, markedPriceCents: 68000, soldQty: 5 }],
+  }, auth.token);
+  expect(attempt.ok).toBe(false);
+  expect(await attempt.text()).toMatch(/falta|disponible/i);
+  expect(await consumedQtyOf(original.corteId, auth.token)).toBe(5);
+  expect(await readDoc(path, auth.token)).toEqual(evidence);
+});

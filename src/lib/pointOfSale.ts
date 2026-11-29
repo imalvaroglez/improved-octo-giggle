@@ -283,10 +283,9 @@ export function pointSummaries(
 export type CorteUndoCheck = {
   canUndo: boolean;
   reasons: string[];
-  reductionOnly: boolean;
 };
 
-/** Historical edits may only release pieces recorded in the original cut. */
+/** Eligibility of an unpaid cut is independent of its position in the history. */
 export function corteUndoImpediments(
   corte: { id: string; status?: string; confirmedAt?: string; effectiveDate?: string },
   pointOperations: Array<{ id: string; kind: string; status?: string; confirmedAt?: string; corteId?: string }>,
@@ -301,10 +300,7 @@ export function corteUndoImpediments(
   if (period && sealedPeriods.has(period)) {
     reasons.push("El mes de este corte ya tiene un cierre autorizado; el ajuste se registra en la revisión de ajustes de ese cierre.");
   }
-  const reductionOnly = pointOperations.some((op) =>
-    op.id !== corte.id && op.kind !== "cobro" && (op.confirmedAt ?? "") > (corte.confirmedAt ?? "")
-  );
-  return { canUndo: reasons.length === 0, reasons, reductionOnly };
+  return { canUndo: reasons.length === 0, reasons };
 }
 
 export type CorteLineInput = {

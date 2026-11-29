@@ -1131,10 +1131,9 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(screen.getByRole("button", { name: "Anular corte" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
-    expect(screen.getAllByLabelText("Vendidas")).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "+ Agregar baja" })).toBeNull();
-    const input = screen.getByLabelText("Vendidas");
-    fireEvent.change(input, { target: { value: "4" } });
+    expect(screen.getAllByLabelText("Vendidas")).toHaveLength(2);
+    const input = screen.getAllByLabelText("Vendidas")[0];
+    fireEvent.change(input, { target: { value: "8" } });
     fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Error de cantidad" } });
     const confirm = screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0];
     expect(confirm).toBeDisabled();

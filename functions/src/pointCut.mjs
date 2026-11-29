@@ -320,6 +320,7 @@ function retainAllocations(originalLines, groups, replacementLines, keyFor, quan
     byKey.set(key, allocations);
   }
   const retained = [];
+  const unallocated = [];
   for (const [lineIndex, line] of replacementLines.entries()) {
     let remaining = quantityFor(line);
     const allocations = [];
@@ -331,10 +332,10 @@ function retainAllocations(originalLines, groups, replacementLines, keyFor, quan
       original.quantity -= quantity;
       remaining -= quantity;
     }
-    if (remaining > 0) return null;
+    unallocated.push(remaining);
     if (allocations.length > 0) retained.push({ lineIndex, allocations });
   }
-  return retained;
+  return { retained, unallocated };
 }
 
 function cutSaleKey(line) {
@@ -436,7 +437,7 @@ export const annulPointCut = onCall(
  * back to exactly what the operator sees (restore + new plan applied as a
  * single net delta), and the motive + responsable ride on the correction
  * evidence. The effective date and commission stay the ORIGINAL's (no new
- * monetary rules); supports reducing an earlier cut while retaining its lots. The cut must be
+ * monetary rules); retains recorded lots and allocates additions from entries at the effective date. The cut must be
  * unpaid and its month open. Idempotent per intentId.
  * data: { storeId, pointId, corteId, intentId, motive,
  *         lines: [{productId, variantId?, markedPriceCents, soldQty}],
@@ -505,28 +506,62 @@ export const correctPointCut = onCall(
         .filter((doc) => doc.get("storeId") === storeId)
         .map((doc) => ({ ...doc.data(), id: doc.id }));
       const { restored, sale, losses } = readCutAllocations(cut, entries, storeId, pointId);
-      const saleAllocations = retainAllocations(cut.lines, sale, lines, cutSaleKey, (line) => line.soldQty);
-      const writeOffAllocations = retainAllocations(cut.writeOffs, losses, writeOffs, cutLossKey, (line) => line.qty);
+      const retainedSales = retainAllocations(cut.lines, sale, lines, cutSaleKey, (line) => line.soldQty);
+      const retainedLosses = retainAllocations(cut.writeOffs, losses, writeOffs, cutLossKey, (line) => line.qty);
+      const retainedByEntry = new Map();
+      for (const group of [...retainedSales.retained, ...retainedLosses.retained]) {
+        for (const { entryId, quantity } of group.allocations) {
+          retainedByEntry.set(entryId, (retainedByEntry.get(entryId) ?? 0) + quantity);
+        }
+      }
       const adjusted = entries.map((entry) => ({
         ...entry,
-        consumedQty: entry.consumedQty - (restored.get(entry.id) ?? 0),
+        consumedQty: entry.consumedQty - (restored.get(entry.id) ?? 0) + (retainedByEntry.get(entry.id) ?? 0),
       }));
-
-      let plan;
-      if (saleAllocations && writeOffAllocations) {
-        const totalAvailable = adjusted.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
-        const consumed = lines.reduce((sum, line) => sum + line.soldQty, 0) + writeOffs.reduce((sum, line) => sum + line.qty, 0);
-        plan = summarizeCutAllocations(entries, lines, saleAllocations, writeOffAllocations, commissionRate, totalAvailable - consumed);
-      } else {
-        const laterMovement = others.some((doc) => doc.get("kind") !== "cobro" && (doc.get("confirmedAt") ?? "") > (cut.confirmedAt ?? ""));
-        if (laterMovement) {
-          throw new HttpsError("failed-precondition", "Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte.");
+      const added = planCortePort(
+        adjusted,
+        lines.map((line, index) => ({ ...line, soldQty: retainedSales.unallocated[index] })),
+        writeOffs.map((line, index) => ({ ...line, qty: retainedLosses.unallocated[index] })),
+        commissionRate,
+        cut.effectiveDate
+      );
+      if (added.errors.length) {
+        const matchesDimension = (entry, line) => entry.productId === line.productId &&
+          (entry.variantId ?? "") === (line.variantId ?? "");
+        const relevant = entries.filter((entry) =>
+          lines.some((line, index) => retainedSales.unallocated[index] > 0 &&
+            matchesDimension(entry, line) && entry.markedPriceCents === line.markedPriceCents) ||
+          writeOffs.some((line, index) => retainedLosses.unallocated[index] > 0 && matchesDimension(entry, line))
+        );
+        const allocatedEntryIds = new Set(relevant.filter((entry) => entry.entryDate <= cut.effectiveDate).map((entry) => entry.id));
+        const usingLot = others.find((doc) => {
+          if (doc.get("status") === "anulado") return false;
+          const allocations = [
+            ...(doc.get("entryAllocations") ?? []),
+            ...(doc.get("saleAllocations") ?? []).flatMap((group) => group.allocations ?? []),
+            ...(doc.get("writeOffAllocations") ?? []).flatMap((group) => group.allocations ?? []),
+          ];
+          return allocations.some((allocation) => allocatedEntryIds.has(allocation.entryId));
+        });
+        const laterDelivery = relevant.filter((entry) => entry.entryDate > cut.effectiveDate && entry.quantity > entry.consumedQty)
+          .map((entry) => entry.entryDate).sort()[0];
+        const movement = usingLot ? ` Revisa las entradas ocupadas en el movimiento ${usingLot.id}.` : "";
+        const delivery = laterDelivery ? ` Hay mercancía que llegó el ${laterDelivery}, después del corte.` : "";
+        throw new HttpsError("failed-precondition", `${added.errors.join(" ")} Disponibilidad al ${cut.effectiveDate}.${movement}${delivery}`);
+      }
+      function combine(retained, additions) {
+        const byLine = new Map(retained.map((group) => [group.lineIndex, group.allocations]));
+        for (const group of additions) {
+          byLine.set(group.lineIndex, [...(byLine.get(group.lineIndex) ?? []), ...group.allocations]);
         }
-        plan = planCortePort(adjusted, lines, writeOffs, commissionRate, cut.effectiveDate);
+        return [...byLine.entries()].sort(([first], [second]) => first - second)
+          .map(([lineIndex, allocations]) => ({ lineIndex, allocations }));
       }
-      if (plan.errors.length > 0) {
-        throw new HttpsError("failed-precondition", plan.errors.join(" "));
-      }
+      const plan = summarizeCutAllocations(
+        entries, lines, combine(retainedSales.retained, added.saleAllocations),
+        combine(retainedLosses.retained, added.writeOffAllocations), commissionRate,
+        added.totals.remainingUnits
+      );
 
       const at = isoNow();
       const by = req.auth.uid;
