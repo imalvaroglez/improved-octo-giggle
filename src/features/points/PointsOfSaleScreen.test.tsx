@@ -4,6 +4,7 @@
 // «Usar como surtido inicial» preview + trusted conversion call.
 import { useEffect, useState } from "react";
 import { matchRoute } from "../../lib/router";
+import { todayIso } from "../../lib/dates";
 import { resetListRestoreForTests } from "../../lib/listRestore";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, cleanup, within, waitFor } from "@testing-library/react";
@@ -2364,5 +2365,173 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     expect(screen.getByText(/1 producto · 3 piezas/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Registrar corte" })).toBeEnabled();
     expect(mocks.registerPointCut).not.toHaveBeenCalled();
+  });
+  function marcarPiezas(cantidad: string) {
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` }));
+    fireEvent.change(screen.getAllByLabelText(`Piezas de ${FILA}`)[0], { target: { value: cantidad } });
+  }
+  /** Un fallo sin código del servidor: como una respuesta perdida, no se sabe si se aplicó. */
+  const respuestaPerdida = () => new Error("internal [0]");
+  const rechazoDelServidor = (mensaje: string) =>
+    Object.assign(new Error(`${mensaje} [400]`), { code: "functions/failed-precondition" });
+
+  it("a la venta y a la baja viajan las asignaciones revisadas, con las observaciones recortadas", async () => {
+    state.pointEntries = [entry("pe-a", { quantity: 3, entryDate: "2026-11-01" }), entry("pe-b", { quantity: 3, entryDate: "2026-11-05" })];
+    mocks.registerPointCut.mockResolvedValue({ registered: true, totals: { netCents: 16000 } });
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    marcarPiezas("4");
+    fireEvent.click(screen.getAllByRole("button", { name: "Detalles" })[0]);
+    fireEvent.change(screen.getAllByLabelText("Piezas de baja")[0], { target: { value: "1" } });
+    fireEvent.change(screen.getAllByLabelText("Motivo de la baja")[0], { target: { value: "Rota en vitrina" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    const dialogo = screen.getByRole("dialog", { name: "Registrar corte" });
+    fireEvent.change(within(dialogo).getByLabelText("Observaciones"), { target: { value: "  Venta de cierre  " } });
+    fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Corte registrado/i);
+
+    // La venta toma lo más antiguo primero; la baja, lo que queda después.
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
+    expect(mocks.registerPointCut.mock.calls[0][0]).toMatchObject({
+      observations: "Venta de cierre",
+      lines: [{ productId: "p1", variantId: "v_amber", markedPriceCents: 10000, soldQty: 4 }],
+      writeOffs: [{ productId: "p1", variantId: "v_amber", markedPriceCents: 10000, qty: 1, reason: "Rota en vitrina" }],
+      expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-a", quantity: 3 }, { entryId: "pe-b", quantity: 1 }] }],
+      expectedWriteOffAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-b", quantity: 1 }] }],
+    });
+  });
+
+  it("al retiro viajan las asignaciones revisadas de las entregas", async () => {
+    state.pointEntries = [entry("pe-a", { quantity: 3, entryDate: "2026-11-01" }), entry("pe-b", { quantity: 3, entryDate: "2026-11-05" })];
+    mocks.withdrawFromPoint.mockResolvedValue({ withdrawn: true, units: 4 });
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    marcarPiezas("4");
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Confirmar retiro" }));
+    await screen.findByText(/Retiro: 4 piezas/i);
+
+    expect(mocks.withdrawFromPoint.mock.calls[0][0]).toMatchObject({
+      lines: [{ productId: "p1", variantId: "v_amber", qty: 4 }],
+      expectedAllocations: [{ entryId: "pe-a", quantity: 3 }, { entryId: "pe-b", quantity: 1 }],
+    });
+  });
+
+  it("reabrir el diálogo de la misma selección conserva intención, fecha, comisión y observaciones; el reintento no duplica", async () => {
+    mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    let dialogo = screen.getByRole("dialog", { name: "Registrar corte" });
+    fireEvent.change(within(dialogo).getByLabelText("Fecha efectiva"), { target: { value: "2026-11-15" } });
+    fireEvent.change(within(dialogo).getByLabelText("Comisión (%)"), { target: { value: "25" } });
+    fireEvent.change(within(dialogo).getByLabelText("Observaciones"), { target: { value: "Cliente recogió en la tarde" } });
+    fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
+    await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(1));
+    const primera = mocks.registerPointCut.mock.calls[0][0];
+    expect(primera).toMatchObject({ effectiveDate: "2026-11-15", commissionRate: 0.25, observations: "Cliente recogió en la tarde" });
+
+    // «Volver a selección» y reabrir la MISMA operación: nada se reinicia.
+    fireEvent.click(within(dialogo).getByRole("button", { name: "Volver a selección" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    dialogo = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(dialogo).getByLabelText("Fecha efectiva")).toHaveValue("2026-11-15");
+    expect(within(dialogo).getByLabelText("Comisión (%)")).toHaveValue("25");
+    expect(within(dialogo).getByLabelText("Observaciones")).toHaveValue("Cliente recogió en la tarde");
+    mocks.registerPointCut.mockResolvedValueOnce({ registered: false, alreadyRegistered: true, totals: { netCents: 7500 } });
+    fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
+
+    await screen.findByText(/ya estaba registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(2);
+    const segunda = mocks.registerPointCut.mock.calls[1][0];
+    expect(segunda.intentId).toBe(primera.intentId);
+    expect(segunda).toMatchObject({
+      effectiveDate: "2026-11-15",
+      commissionRate: 0.25,
+      observations: "Cliente recogió en la tarde",
+      lines: primera.lines,
+      expectedSaleAllocations: primera.expectedSaleAllocations,
+    });
+    // Resultado confirmado: el intento se retira y la selección se limpia.
+    expect(await screen.findByRole("checkbox", { name: `Seleccionar ${FILA}` })).not.toBeChecked();
+  });
+
+  it("la captura que sigue a «Cancelar operación» es una operación nueva", async () => {
+    mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
+    await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(1));
+    const primera = mocks.registerPointCut.mock.calls[0][0];
+
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Cancelar operación" }));
+    expect(screen.queryByRole("dialog", { name: "Registrar corte" })).toBeNull();
+    expect(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` })).not.toBeChecked();
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    expect(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByLabelText("Fecha efectiva")).toHaveValue(todayIso());
+    mocks.registerPointCut.mockResolvedValueOnce({ registered: true, totals: { netCents: 16000 } });
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(primera.intentId);
+  });
+
+  it("«Limpiar» termina la operación: la captura que sigue lleva otra intención", async () => {
+    mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
+    await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(1));
+    const primera = mocks.registerPointCut.mock.calls[0][0];
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Volver a selección" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Limpiar" }));
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
+    await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(2));
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(primera.intentId);
+  });
+
+  it("un rechazo del servidor se lee dentro del diálogo y conserva lo capturado", async () => {
+    mocks.registerPointCut.mockRejectedValueOnce(
+      rechazoDelServidor("Cambió el inventario del corte. Vuelve a la selección y revisa las piezas antes de confirmar.")
+    );
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    const dialogo = screen.getByRole("dialog", { name: "Registrar corte" });
+    fireEvent.change(within(dialogo).getByLabelText("Comisión (%)"), { target: { value: "25" } });
+    fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
+
+    const motivo = await within(dialogo).findByRole("alert");
+    expect(motivo).toHaveTextContent("Cambió el inventario del corte. Vuelve a la selección y revisa las piezas antes de confirmar.");
+    expect(motivo).toHaveFocus();
+    expect(within(dialogo).getByLabelText("Comisión (%)")).toHaveValue("25");
+    expect(within(dialogo).getByRole("button", { name: "Confirmar corte" })).toBeEnabled();
+  });
+
+  it("retiro: reabrir el diálogo de la misma selección conserva la intención tras una respuesta perdida", async () => {
+    mocks.withdrawFromPoint.mockRejectedValueOnce(respuestaPerdida());
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Confirmar retiro" }));
+    await waitFor(() => expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(1));
+    const primera = mocks.withdrawFromPoint.mock.calls[0][0];
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Volver a selección" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    mocks.withdrawFromPoint.mockResolvedValueOnce({ withdrawn: false, units: 2 });
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Confirmar retiro" }));
+    await screen.findByText(/ya estaba aplicado/i);
+    expect(mocks.withdrawFromPoint.mock.calls[1][0]).toMatchObject({ intentId: primera.intentId, lines: primera.lines });
   });
 });

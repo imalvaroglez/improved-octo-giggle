@@ -73,6 +73,7 @@ export function PointInventory({
   onRegisterCut,
   onWithdraw,
   onViewCut,
+  onSelectionCleared,
   clearSignal = 0,
   busy = false,
 }: {
@@ -86,6 +87,10 @@ export function PointInventory({
   onWithdraw: (selection: PointSelection) => void;
   /** Vendidas navigates to the corte that sold the pieces. */
   onViewCut: (corteId: string) => void;
+  /** The operator discarded the selection («Limpiar», or unchecking its last
+   * row): the parent ends the attempt it had open for it. Not called when the
+   * parent itself clears it through `clearSignal`. */
+  onSelectionCleared?: () => void;
   /** #597 explicit success-clear: the parent bumps this AFTER the operation
    * is confirmed successful — never on attempt — and the selection resets. */
   clearSignal?: number;
@@ -173,6 +178,7 @@ export function PointInventory({
 
   function toggleRow(row: InventoryRow) {
     const wasChecked = isChecked(row.key);
+    if (wasChecked && Object.keys(qty).length === 1) onSelectionCleared?.();
     setQty((prev) => {
       const next = { ...prev };
       if (wasChecked) delete next[row.key];
@@ -201,6 +207,7 @@ export function PointInventory({
   function toggleHeader() {
     const keys = selectableVisible.map((row) => row.key);
     const selecting = !allChecked;
+    if (!selecting && Object.keys(qty).every((key) => keys.includes(key))) onSelectionCleared?.();
     setQty((prev) => {
       const next = { ...prev };
       for (const key of keys) {
@@ -252,6 +259,7 @@ export function PointInventory({
   const canWithdraw = canAct && !activeLosses.length;
 
   function clearSelection() {
+    onSelectionCleared?.();
     setQty({});
     setByPrice({});
     setLosses({});

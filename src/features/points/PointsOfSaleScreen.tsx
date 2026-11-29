@@ -105,6 +105,33 @@ function isRealDate(text: string): boolean {
 // Where the list lands the focus when no point of the list was the origin.
 const LIST_SEARCH_ID = "points-list-search";
 
+/** #598: one attempt of a corte or a retiro. `snapshot` keeps the entries the
+ * operator reviewed while the outcome of the last attempt is unknown; it is
+ * null until then and after a refusal the server stated. */
+type OperationAttempt = { intentId: string; snapshot: PointEntry[] | null };
+
+/** Refusals the server states BEFORE writing anything: the outcome is known
+ * (nothing landed). Anything else — a lost response, a timeout, an internal
+ * error — may have landed, so the attempt keeps what the operator reviewed. */
+const REFUSALS_BEFORE_WRITING = new Set([
+  "functions/failed-precondition",
+  "functions/invalid-argument",
+  "functions/permission-denied",
+  "functions/not-found",
+  "functions/unauthenticated",
+  "functions/aborted",
+]);
+function outcomeIsUnknown(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return !(typeof code === "string" && REFUSALS_BEFORE_WRITING.has(code));
+}
+
+/** The server's Spanish reason; the SDK appends the HTTP status ("… [400]"). */
+function refusalText(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : "";
+  return message ? message.replace(/\s+\[\d{3}\]$/, "") : fallback;
+}
+
 type PointListReturn = {
   scope: string; pointId: string; scrollY: number; originalName?: string;
   // #574: set only when the ficha was opened from «+ Nuevo punto»; a card
@@ -686,17 +713,40 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // bouncing with "ya fue convertido".
   const [intentId, setIntentId] = useState("");
   // #524 M1 (QA 25-nov): the SAME discipline for every money/stock operation.
-  // The intent is minted when the dialog OPENS and survives failed attempts;
-  // a retry reuses it, so a commit whose response was lost answers
-  // already-applied instead of applying the cut/charge twice. Only a
-  // CONFIRMED outcome (applied or already-applied) retires it — the next
-  // session mints a fresh one. Editing rows between attempts keeps the
+  // Only a CONFIRMED outcome (applied or already-applied) retires it — the
+  // next session mints a fresh one. Editing between attempts keeps the
   // intent: if the lost attempt committed, the retry refuses (never
-  // double-applies).
-  const [cutIntentId, setCutIntentId] = useState("");
+  // double-applies). The corte and the retiro follow the same discipline
+  // through their attempts (see below).
   const [payIntentId, setPayIntentId] = useState("");
   const [annulIntentId, setAnnulIntentId] = useState("");
-  const [withdrawIntentId, setWithdrawIntentId] = useState("");
+  // #597/#598: here the selection IS the capture, so the intent is minted at
+  // the FIRST «Registrar corte» / «Retirar al almacén» of a selection and
+  // retires only on a CONFIRMED outcome (applied or already applied) or when
+  // the operator discards the selection («Cancelar operación», «Limpiar»).
+  // «Volver a selección» and the edits in between keep it: a retry after a
+  // lost response answers already-registered instead of applying twice. The
+  // dialog's date, rate and observations belong to the attempt too.
+  const [cutAttempt, setCutAttempt] = useState<OperationAttempt | null>(null);
+  const [withdrawAttempt, setWithdrawAttempt] = useState<OperationAttempt | null>(null);
+  // An attempt belongs to the point being served. This state is declared after
+  // the early return of «bajo pedido» stores, so it resets in its own effect.
+  useEffect(() => {
+    setCutAttempt(null);
+    setWithdrawAttempt(null);
+  }, [openPointId]);
+  // A refusal is the only explanation of these dialogs, so it is read inside
+  // them: the floating notice stays under the dialog's veil.
+  const [cutError, setCutError] = useState<string | null>(null);
+  const [withdrawError, setWithdrawError] = useState<string | null>(null);
+  const cutErrorRef = useRef<HTMLParagraphElement>(null);
+  const withdrawErrorRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (cutError) cutErrorRef.current?.focus();
+  }, [cutError]);
+  useEffect(() => {
+    if (withdrawError) withdrawErrorRef.current?.focus();
+  }, [withdrawError]);
   const previewEntries = useMemo(
     () =>
       surtidoOrder && openPoint
@@ -751,7 +801,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       const result = await registerPointCut({
         storeId,
         pointId: openPoint.id,
-        intentId: cutIntentId,
+        intentId: cutAttempt?.intentId ?? "",
         effectiveDate: cutDate,
         commissionRate: effectiveCommission,
         lines: cutLines,
@@ -770,11 +820,17 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       );
       setCutOpen(false);
       setSelectionClearSignal((counter) => counter + 1);
-          setCommissionPct("");
+      setCommissionPct("");
       setCutDate(todayIso());
-      setCutIntentId("");
+      setCutObservations("");
+      setCutAttempt(null);
+      setCutError(null);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudo registrar el corte.");
+      // Unknown outcome: the retry keeps what was reviewed. A refusal stated
+      // before anything was written lets the next reopening re-read the stock.
+      const snapshot = outcomeIsUnknown(error) ? confirmEntries : null;
+      setCutAttempt((attempt) => (attempt ? { ...attempt, snapshot } : attempt));
+      setCutError(refusalText(error, "No se pudo registrar el corte. Intenta de nuevo."));
     } finally {
       setBusy(false);
     }
@@ -815,7 +871,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setBusy(true);
     try {
       const result = await withdrawFromPoint({
-        storeId, pointId: openPoint.id, intentId: withdrawIntentId, lines,
+        storeId, pointId: openPoint.id, intentId: withdrawAttempt?.intentId ?? "", lines,
         expectedAllocations: withdrawal.flatMap(({ allocations }) => allocations),
       });
       toast.success(
@@ -825,9 +881,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       );
       setWithdrawing(false);
       setSelectionClearSignal((counter) => counter + 1);
-        setWithdrawIntentId("");
+      setWithdrawAttempt(null);
+      setWithdrawError(null);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudo retirar la mercancía.");
+      const snapshot = outcomeIsUnknown(error) ? confirmEntries : null;
+      setWithdrawAttempt((attempt) => (attempt ? { ...attempt, snapshot } : attempt));
+      setWithdrawError(refusalText(error, "No se pudo retirar la mercancía. Intenta de nuevo."));
     } finally {
       setBusy(false);
     }
@@ -1152,19 +1211,29 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       operations={pointOperations}
                       clearSignal={selectionClearSignal}
                       busy={busy || cutOpen || withdrawing}
+                      onSelectionCleared={() => {
+                        setCutAttempt(null);
+                        setWithdrawAttempt(null);
+                      }}
                       onRegisterCut={(selected) => {
                         setSelection(selected);
-                        setConfirmEntries(pointEntries);
-                        setCutDate(todayIso());
-                        setCommissionPct(String((openPoint.commissionRate ?? 0.2) * 100));
-                        setCutObservations("");
-                        setCutIntentId(uid());
+                        // An unknown outcome retries what the operator reviewed
+                        // then; otherwise the inventory as it is now.
+                        setConfirmEntries(cutAttempt?.snapshot ?? pointEntries);
+                        if (cutAttempt === null) {
+                          setCutDate(todayIso());
+                          setCommissionPct(String((openPoint.commissionRate ?? 0.2) * 100));
+                          setCutObservations("");
+                          setCutAttempt({ intentId: uid(), snapshot: null });
+                        }
+                        setCutError(null);
                         setCutOpen(true);
                       }}
                       onWithdraw={(selected) => {
                         setSelection(selected);
-                        setConfirmEntries(pointEntries);
-                        setWithdrawIntentId(uid());
+                        setConfirmEntries(withdrawAttempt?.snapshot ?? pointEntries);
+                        if (withdrawAttempt === null) setWithdrawAttempt({ intentId: uid(), snapshot: null });
+                        setWithdrawError(null);
                         setWithdrawing(true);
                       }}
                       onViewCut={(id) => {
@@ -1676,82 +1745,200 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         onClose={() => setStocking(false)}
       />
 
-      <Dialog open={cutOpen} title="Registrar corte" onClose={() => setCutOpen(false)} wide
-        footer={<div className="flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" onClick={() => setCutOpen(false)}>Volver a selección</Button>
-          <Button variant="secondary" onClick={() => {
-            setCutOpen(false);
-            setSelectionClearSignal((counter) => counter + 1);
-          }}>Cancelar operación</Button>
-          <Button disabled={busy || (!cutLines.length && !selection?.writeOffs?.length) || !isRealDate(cutDate) || !cutPlan || cutPlan.errors.length > 0}
-            onClick={() => void confirmCut()}>Confirmar corte</Button>
-        </div>}>
+      <Dialog
+        open={cutOpen}
+        title="Registrar corte"
+        onClose={() => setCutOpen(false)}
+        wide
+        footer={
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" onClick={() => setCutOpen(false)}>
+              Volver a selección
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                // Discarding the selection ends the attempt.
+                setCutOpen(false);
+                setCutAttempt(null);
+                setCutError(null);
+                setSelectionClearSignal((counter) => counter + 1);
+              }}
+            >
+              Cancelar operación
+            </Button>
+            <Button
+              disabled={
+                busy ||
+                (!cutLines.length && !selection?.writeOffs?.length) ||
+                !isRealDate(cutDate) ||
+                !cutPlan ||
+                cutPlan.errors.length > 0
+              }
+              onClick={() => void confirmCut()}
+            >
+              Confirmar corte
+            </Button>
+          </div>
+        }
+      >
         <div className="space-y-3">
+          {cutError && (
+            <p ref={cutErrorRef} tabIndex={-1} role="alert" className="text-sm text-danger">
+              {cutError}
+            </p>
+          )}
+          {cutAttempt?.snapshot && (
+            <p className="text-sm text-on-surface-soft">
+              No llegó la respuesta del intento anterior. Si ya se había registrado, confirmar de nuevo no lo duplica.
+            </p>
+          )}
           <ul className="space-y-1">
             {cutLines.map((line) => {
               const entry = confirmEntries.find((item) => item.productId === line.productId && item.variantId === line.variantId);
-              return <li key={JSON.stringify(line)} className="flex flex-wrap justify-between gap-x-3">
-                <span>{entry?.productName ?? "Producto"}{entry?.variantColor ? ` · ${entry.variantColor}` : ""}</span>
-                <span>{line.soldQty} × {formatMoneyExact(pesos(line.markedPriceCents))}</span>
-              </li>;
+              return (
+                <li key={JSON.stringify(line)} className="flex flex-wrap justify-between gap-x-3">
+                  <span>
+                    {entry?.productName ?? "Producto"}
+                    {entry?.variantColor ? ` · ${entry.variantColor}` : ""}
+                  </span>
+                  <span>
+                    {line.soldQty} × {formatMoneyExact(pesos(line.markedPriceCents))}
+                  </span>
+                </li>
+              );
             })}
           </ul>
           {selection?.writeOffs?.map((loss, index) => (
-            <p key={index}>Baja · {loss.qty} piezas · {loss.reason}</p>
+            <p key={index}>
+              Baja · {loss.qty} piezas · {loss.reason}
+            </p>
           ))}
           <div className="grid gap-2 sm:grid-cols-2">
             <TextField label="Fecha efectiva" type="date" value={cutDate} onChange={(event) => setCutDate(event.target.value)} />
-            <TextField label="Comisión (%)" inputMode="decimal" value={commissionPct} onChange={(event) => setCommissionPct(event.target.value)} />
+            <TextField
+              label="Comisión (%)"
+              inputMode="decimal"
+              value={commissionPct}
+              onChange={(event) => setCommissionPct(event.target.value)}
+            />
           </div>
-          <TextArea label="Observaciones" maxLength={500} value={cutObservations} onChange={(event) => setCutObservations(event.target.value)} />
-          {cutPlan && <>
-            {cutPlan.errors.length > 0 && <p role="alert" className="text-danger">{cutPlan.errors.join(" ")}</p>}
-            <div className="grid gap-2 sm:grid-cols-2">
-              <StatRow label="Venta bruta"><Money exact amount={pesos(cutPlan.totals.grossSaleCents)} /></StatRow>
-              <StatRow label="Comisión"><Money exact amount={pesos(cutPlan.totals.commissionCents)} /></StatRow>
-              <StatRow label={`Neto para ${activeStore.name}`}><Money exact amount={pesos(cutPlan.totals.netCents)} /></StatRow>
-              <StatRow label="Costo vendido">
-                {cutPlan.totals.soldCostCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.soldCostCents)} />}
-              </StatRow>
-              <StatRow label="Ganancia después de comisión">
-                {cutPlan.totals.soldCostCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.netCents - cutPlan.totals.soldCostCents)} />}
-              </StatRow>
-              {!!selection?.writeOffs?.length && <StatRow label="Resultado después de bajas">
-                {cutPlan.totals.resultCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.resultCents)} />}
-              </StatRow>}
-            </div>
-            <p>Quedan {cutPlan.totals.remainingUnits} piezas en el punto.</p>
-          </>}
+          <TextArea
+            label="Observaciones"
+            maxLength={500}
+            value={cutObservations}
+            onChange={(event) => setCutObservations(event.target.value)}
+          />
+          {cutPlan && (
+            <>
+              {cutPlan.errors.length > 0 && (
+                <p role="alert" className="text-danger">
+                  {cutPlan.errors.join(" ")}
+                </p>
+              )}
+              <div className="grid gap-2 sm:grid-cols-2">
+                <StatRow label="Venta bruta">
+                  <Money exact amount={pesos(cutPlan.totals.grossSaleCents)} />
+                </StatRow>
+                <StatRow label="Comisión">
+                  <Money exact amount={pesos(cutPlan.totals.commissionCents)} />
+                </StatRow>
+                <StatRow label={`Neto para ${activeStore.name}`}>
+                  <Money exact amount={pesos(cutPlan.totals.netCents)} />
+                </StatRow>
+                <StatRow label="Costo vendido">
+                  {cutPlan.totals.soldCostCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.soldCostCents)} />}
+                </StatRow>
+                <StatRow label="Ganancia después de comisión">
+                  {cutPlan.totals.soldCostCents === null ? (
+                    "Costo pendiente"
+                  ) : (
+                    <Money exact amount={pesos(cutPlan.totals.netCents - cutPlan.totals.soldCostCents)} />
+                  )}
+                </StatRow>
+                {!!selection?.writeOffs?.length && (
+                  <StatRow label="Resultado después de bajas">
+                    {cutPlan.totals.resultCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.resultCents)} />}
+                  </StatRow>
+                )}
+              </div>
+              <p>Quedan {cutPlan.totals.remainingUnits} piezas en el punto.</p>
+            </>
+          )}
         </div>
       </Dialog>
 
-      <Dialog open={withdrawing} title="Retirar al almacén" onClose={() => setWithdrawing(false)} wide
-        footer={<div className="flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" onClick={() => setWithdrawing(false)}>Volver a selección</Button>
-          <Button variant="secondary" onClick={() => {
-            setWithdrawing(false);
-            setSelectionClearSignal((counter) => counter + 1);
-          }}>Cancelar operación</Button>
-          <Button disabled={busy || !withdrawal.length || withdrawal.some((row) => row.shortUnits > 0)}
-            onClick={() => void confirmWithdraw()}>Confirmar retiro</Button>
-        </div>}>
-        <ul className="space-y-2">
-          {withdrawal.map(({ dimension, entries, allocations, available, warehouse }) => (
-            <li key={JSON.stringify(dimension)} className="border-b border-rule pb-2">
-              <p className="font-semibold">
-                {entries[0]?.productName ?? "Producto"}{entries[0]?.variantColor ? ` · ${entries[0].variantColor}` : ""} × {dimension.quantity}
-              </p>
-              <p>Punto {available} → {available - dimension.quantity}</p>
-              {warehouse !== undefined && <p>Almacén {warehouse} → {warehouse + dimension.quantity}</p>}
-              {allocations.map((allocation) => {
-                const entry = entries.find((candidate) => candidate.id === allocation.entryId);
-                return <p key={allocation.entryId} className="text-xs">
-                  {allocation.quantity} de la entrega del {formatDate(entry?.entryDate ?? "")} · {entry?.unitCostCents === undefined ? "Costo pendiente" : `${formatMoneyExact(pesos(entry.unitCostCents))} por pieza`}
-                </p>;
-              })}
-            </li>
-          ))}
-        </ul>
+      <Dialog
+        open={withdrawing}
+        title="Retirar al almacén"
+        onClose={() => setWithdrawing(false)}
+        wide
+        footer={
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" onClick={() => setWithdrawing(false)}>
+              Volver a selección
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setWithdrawing(false);
+                setWithdrawAttempt(null);
+                setWithdrawError(null);
+                setSelectionClearSignal((counter) => counter + 1);
+              }}
+            >
+              Cancelar operación
+            </Button>
+            <Button
+              disabled={busy || !withdrawal.length || withdrawal.some((row) => row.shortUnits > 0)}
+              onClick={() => void confirmWithdraw()}
+            >
+              Confirmar retiro
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          {withdrawError && (
+            <p ref={withdrawErrorRef} tabIndex={-1} role="alert" className="text-sm text-danger">
+              {withdrawError}
+            </p>
+          )}
+          {withdrawAttempt?.snapshot && (
+            <p className="text-sm text-on-surface-soft">
+              No llegó la respuesta del intento anterior. Si ya se había aplicado, confirmar de nuevo no lo duplica.
+            </p>
+          )}
+          <ul className="space-y-2">
+            {withdrawal.map(({ dimension, entries, allocations, available, warehouse }) => (
+              <li key={JSON.stringify(dimension)} className="border-b border-rule pb-2">
+                <p className="font-semibold">
+                  {entries[0]?.productName ?? "Producto"}
+                  {entries[0]?.variantColor ? ` · ${entries[0].variantColor}` : ""} × {dimension.quantity}
+                </p>
+                <p>
+                  Punto {available} → {available - dimension.quantity}
+                </p>
+                {warehouse !== undefined && (
+                  <p>
+                    Almacén {warehouse} → {warehouse + dimension.quantity}
+                  </p>
+                )}
+                {allocations.map((allocation) => {
+                  const entry = entries.find((candidate) => candidate.id === allocation.entryId);
+                  return (
+                    <p key={allocation.entryId} className="text-xs">
+                      {allocation.quantity} de la entrega del {formatDate(entry?.entryDate ?? "")} ·{" "}
+                      {entry?.unitCostCents === undefined
+                        ? "Costo pendiente"
+                        : `${formatMoneyExact(pesos(entry.unitCostCents))} por pieza`}
+                    </p>
+                  );
+                })}
+              </li>
+            ))}
+          </ul>
+        </div>
       </Dialog>
 
       <Dialog
