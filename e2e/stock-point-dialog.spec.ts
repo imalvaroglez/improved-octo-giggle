@@ -7,6 +7,7 @@ import {
   signIn,
   signUp,
   writeEmulatorDoc,
+  writeEmulatorDocAsOwner,
 } from "./helpers";
 
 // #579 — layout regression for «Surtir del almacén». Desktop (~1280): one row
@@ -128,7 +129,10 @@ test.beforeAll(async ({ browser }) => {
   });
   await writeEmulatorDoc("adminStores", STORE_ID, { ownerUid: uid, memberUids: [uid] });
   for (const product of products()) await writeEmulatorDoc("products", product.id as string, product);
-  await writeEmulatorDoc("points", POINT_ID, {
+  // Only savePointIdentity may create a point (#581), and this layout session
+  // runs without the Functions emulator: the fixture point is arranged as the
+  // emulator admin. Executing the callable belongs to the functions suites.
+  await writeEmulatorDocAsOwner("points", POINT_ID, {
     id: POINT_ID, storeId: STORE_ID, name: POINT_NAME, active: true,
     priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
   });

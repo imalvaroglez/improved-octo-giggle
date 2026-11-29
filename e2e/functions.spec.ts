@@ -196,20 +196,15 @@ async function readDoc(path: string, token: string): Promise<Record<string, unkn
   return Object.fromEntries(Object.entries(body.fields ?? {}).map(([k, v]) => [k, decodeValue(v as Record<string, unknown>)]));
 }
 
-// pointEntries/pointOperations are callable-only (rules deny every client
-// write), so the seed goes through the genuine paths: the product+point docs
-// by REST, then stockPointFromWarehouse moves the warehouse pieces IN and
-// creates the entry — the same world the operator lives in.
+// points, pointEntries and pointOperations are callable-only (rules deny every
+// client write), so the seed goes through the genuine paths: the product doc by
+// REST, the point through savePointIdentity (#581), then
+// stockPointFromWarehouse moves the warehouse pieces IN and creates the entry —
+// the same world the operator lives in.
 async function seed583Point(storeId: string, pointId: string, auth: { token: string; uid: string }, qty = 10) {
   await writeEmulatorDoc("adminStores", storeId, { ownerUid: auth.uid, memberUids: [auth.uid] });
-  await writeEmulatorDoc("points", pointId, {
-    id: pointId,
-    storeId,
-    name: "Mostrador centro",
-    active: true,
-    createdAt: "2026-11-20T10:00:00.000Z",
-    updatedAt: "2026-11-20T10:00:00.000Z",
-  });
+  const created = await callCut("savePointIdentity", { action: "create", storeId, pointId, name: "Mostrador centro" }, auth.token);
+  if (!created.ok) throw new Error(`savePointIdentity failed: ${created.status} ${await created.text()}`);
   await writeEmulatorDoc("products", `prod_${storeId}`, {
     id: `prod_${storeId}`,
     storeId,

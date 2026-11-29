@@ -6,6 +6,7 @@
 // whole movement in one transaction. Cortes/cobros/anulación and manual
 // Surtir/Retirar arrive in later cuts.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
 import {
@@ -23,8 +24,7 @@ import {
   TextField,
   useToast,
 } from "../../design-system";
-import { slugify } from "../../lib/catalog";
-import { looseText } from "../../lib/text";
+import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
@@ -104,6 +104,7 @@ export function PointsOfSaleScreen() {
     state,
     activeStore,
     savePoint,
+    renamePoint,
     convertOrderToFirstSurtido,
     registerPointCut,
     registerPointCutPayment,
@@ -116,7 +117,9 @@ export function PointsOfSaleScreen() {
   } = useStore();
   const toast = useToast();
   const [creating, setCreating] = useState(false);
+  const creationAttempt = useRef<PointOfSale | null>(null);
   const [name, setName] = useState("");
+  const [createError, setCreateError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [openPointId, setOpenPointId] = useState<string | null>(null);
   const [pointListQuery, setPointListQuery] = useState("");
@@ -127,6 +130,9 @@ export function PointsOfSaleScreen() {
   // the re-flow and the position is lost (QA Mayor, trusted clicks 6/6).
   const savedListScrollY = useRef(0);
   const savedListFocusId = useRef<string | null>(null);
+  // #581 × #574: the name the point had when the list opened it — «Volver a
+  // puntos» uses it to follow a renamed point out of the operator's own search.
+  const savedListName = useRef<string | null>(null);
   const pendingRestoreY = useRef<number | null>(null);
   // #574: search the open ficha's entries by product or variant.
   const [fichaQuery, setFichaQuery] = useState("");
@@ -136,6 +142,22 @@ export function PointsOfSaleScreen() {
   // #524 corte capture: per-row sold quantities, write-off rows, live plan.
   const [cutOpen, setCutOpen] = useState(false);
   const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
+  // #581: «Editar punto» — the rename travels with the current rules (same
+  // point, same stock/movements; a name change produces no new amounts).
+  const [editingPoint, setEditingPoint] = useState<{ id: string; expectedName: string } | null>(null);
+  const [editName, setEditName] = useState("");
+  // A refusal is the only explanation of these dialogs, so it is read inside them.
+  const [editError, setEditError] = useState<string | null>(null);
+  const createNameRef = useRef<HTMLInputElement>(null);
+  const editNameRef = useRef<HTMLInputElement>(null);
+  // A refusal drops the focus when the saving button disables: send it back to
+  // the name, where the operator corrects it.
+  useEffect(() => {
+    if (createError) createNameRef.current?.focus();
+  }, [createError]);
+  useEffect(() => {
+    if (editError) editNameRef.current?.focus();
+  }, [editError]);
   const [cutQuery, setCutQuery] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [cutDate, setCutDate] = useState(todayIso());
@@ -470,6 +492,14 @@ export function PointsOfSaleScreen() {
     );
   }
 
+  function closeCreation() {
+    if (busy) return;
+    creationAttempt.current = null;
+    setCreating(false);
+    setName("");
+    setCreateError(null);
+  }
+
   // #574: opening a point swaps the list for its ficha and remembers the
   // scroll position; «Volver a puntos» restores it and clears the search.
   function openPointById(id: string, sourceId = `open-point-${id}`) {
@@ -479,6 +509,7 @@ export function PointsOfSaleScreen() {
     if (openPointId === null) {
       savedListScrollY.current = window.scrollY;
       savedListFocusId.current = sourceId;
+      savedListName.current = points.find((point) => point.id === id)?.name ?? null;
     }
     setFichaQuery("");
     setPointTab("mercancia");
@@ -494,6 +525,18 @@ export function PointsOfSaleScreen() {
   }
 
   function backToPoints() {
+    // A rename can take the point out of the operator's own search; the list
+    // follows it under its new name so it stays visible and keeps the focus.
+    const original = savedListName.current;
+    if (
+      openPoint &&
+      original &&
+      nameQuery &&
+      looseText(original).includes(nameQuery) &&
+      !looseText(openPoint.name).includes(nameQuery)
+    ) {
+      setPointListQuery(openPoint.name);
+    }
     pendingRestoreY.current = savedListScrollY.current;
     setOpenPointId(null);
     setFichaQuery("");
@@ -501,12 +544,13 @@ export function PointsOfSaleScreen() {
 
   async function createPoint() {
     const clean = name.trim();
-    if (!clean || !storeId) return;
+    if (busy || !hasVisibleText(name) || !storeId) return;
+    const attempt = creationAttempt.current;
     setBusy(true);
     try {
       const now = new Date().toISOString();
-      const point: PointOfSale = {
-        id: `${storeId}__${slugify(clean) || uid()}`,
+      const point: PointOfSale = attempt?.name === clean && attempt.storeId === storeId ? attempt : {
+        id: `${storeId}__${uid("point")}`,
         storeId,
         name: clean,
         // Pilot defaults (issue #524): Regular level and 20% commission,
@@ -518,13 +562,15 @@ export function PointsOfSaleScreen() {
         createdAt: now,
         updatedAt: now,
       };
+      creationAttempt.current = point;
       await savePoint(point);
+      creationAttempt.current = null;
       toast.success(`Punto «${clean}» creado.`);
       setCreating(false);
       setName("");
       openPointById(point.id, "points-create");
-    } catch {
-      toast.error("No se pudo crear el punto de venta. Intenta de nuevo.");
+    } catch (error) {
+      setCreateError(pointIdentityRefusal(error, "No se pudo crear el punto de venta. Intenta de nuevo."));
     } finally {
       setBusy(false);
     }
@@ -993,9 +1039,22 @@ export function PointsOfSaleScreen() {
             </div>
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 id={`point-detail-${openPoint.id}`} tabIndex={-1} className="font-semibold text-ink">{openPoint.name}</h3>
-              <span className="text-sm text-on-surface-soft">
-                {openSummary ? `${openSummary.units} piezas` : "Sin mercancía"}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm text-on-surface-soft">
+                  {openSummary ? `${openSummary.units} piezas` : "Sin mercancía"}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setEditName(openPoint.name);
+                    setEditError(null);
+                    setEditingPoint({ id: openPoint.id, expectedName: openPoint.name });
+                  }}
+                >
+                  Editar punto
+                </Button>
+              </div>
             </div>
             {openSummary ? (
               <div className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
@@ -1151,7 +1210,7 @@ export function PointsOfSaleScreen() {
                             {row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} />
                           </p>
                         </div>
-                        <div className="w-28">
+                        <div className="w-24">
                           <TextField
                             label="Vendidas"
                             inputMode="numeric"
@@ -1470,16 +1529,23 @@ export function PointsOfSaleScreen() {
 
       <Dialog
         open={creating}
-        onClose={() => setCreating(false)}
+        onClose={closeCreation}
         title="Nuevo punto de venta"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setCreating(false)}>Cancelar</Button>
-            <Button disabled={busy || !name.trim()} onClick={() => void createPoint()}>Crear punto</Button>
+            <Button variant="ghost" disabled={busy} onClick={closeCreation}>Cancelar</Button>
+            <Button disabled={busy || !hasVisibleText(name)} onClick={() => void createPoint()}>Crear punto</Button>
           </>
         }
       >
-        <TextField label="Nombre del punto" placeholder="Mostrador centro, vitrina plaza…" value={name} onChange={(e) => setName(e.target.value)} />
+        <TextField
+          label="Nombre del punto"
+          inputRef={createNameRef}
+          placeholder="Mostrador centro, vitrina plaza…"
+          error={createError ?? undefined}
+          value={name}
+          onChange={(e) => { setName(e.target.value); setCreateError(null); }}
+        />
         <p className="text-xs text-on-surface-soft">
           Para el piloto, el punto vende al nivel Regular y sugiere una comisión del 20%; se confirman en cada corte.
         </p>
@@ -1569,6 +1635,59 @@ export function PointsOfSaleScreen() {
             </div>
           </div>
         ) : null}
+      </Dialog>
+      {/* #581: renombrar el punto — sólo el nombre; el resto del contrato
+          (tarifa, comisión, estado) espera las decisiones de Producto. */}
+      <Dialog
+        open={editingPoint !== null && editingPoint.id === openPoint?.id}
+        onClose={() => { if (!busy) setEditingPoint(null); }}
+        title="Editar punto"
+        footer={
+          <>
+            <Button variant="ghost" disabled={busy} onClick={() => setEditingPoint(null)}>Cancelar</Button>
+            <Button
+              disabled={busy || !hasVisibleText(editName) || editName.trim() === editingPoint?.expectedName}
+              onClick={() => {
+                if (!openPoint || editingPoint?.id !== openPoint.id) return;
+                const clean = editName.trim();
+                if (!hasVisibleText(editName) || clean === editingPoint.expectedName) return;
+                setBusy(true);
+                (async () => {
+                  try {
+                    const saved = await renamePoint({
+                      storeId: openPoint.storeId,
+                      pointId: openPoint.id,
+                      expectedName: editingPoint.expectedName,
+                      name: clean,
+                    });
+                    if (!saved) {
+                      setEditError("Otra sesión cambió el nombre. Cierra y vuelve a abrir Editar punto para revisarlo.");
+                      return;
+                    }
+                    toast.success("Punto renombrado.");
+                    setEditingPoint(null);
+                  } catch (error) {
+                    setEditError(pointIdentityRefusal(error, "No se pudo renombrar el punto. Intenta de nuevo."));
+                  } finally {
+                    setBusy(false);
+                  }
+                })();
+              }}
+            >
+              {busy ? "Guardando…" : "Guardar"}
+            </Button>
+          </>
+        }
+      >
+        <TextField
+          label="Nombre del punto"
+          inputRef={editNameRef}
+          disabled={busy}
+          error={editError ?? undefined}
+          value={editName}
+          onChange={(e) => { setEditName(e.target.value); setEditError(null); }}
+          hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
+        />
       </Dialog>
       <Dialog
         open={!!annulTarget}
