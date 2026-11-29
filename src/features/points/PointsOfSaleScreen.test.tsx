@@ -1457,6 +1457,26 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(mocks.correctPointCut).toHaveBeenCalledTimes(1);
   });
 
+  it("#594: la vista previa de la corrección sólo cuenta las entradas disponibles en la fecha del corte", () => {
+    withCorteOf3();
+    // Café only ever had three pieces on the cut's date; ten more arrived later.
+    state.pointEntries[0] = { ...state.pointEntries[0], quantity: 3 } as PointEntry;
+    state.pointEntries.push({
+      ...state.pointEntries[1], id: "pe-cafe-tarde", variantId: "v-cafe", variantColor: "Café",
+      entryDate: "2026-12-02", quantity: 10, consumedQty: 0,
+    } as PointEntry);
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    expect(screen.getByText(/3 disponibles/)).toBeTruthy();
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "4" } });
+    // The callable refuses what the cut's date cannot cover: the preview says so first.
+    expect(screen.getByText(/faltan 1/)).toBeTruthy();
+    const confirm = screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0];
+    expect(confirm).toBeDisabled();
+  });
+
   it("un corte por cobrar de un mes cerrado conserva su ruta de cobro aunque no se pueda corregir", async () => {
     withCorteOf3();
     mocks.closes = [{ period: "2026-11" }];

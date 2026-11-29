@@ -557,8 +557,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         };
       })
       .filter((writeOff): writeOff is NonNullable<typeof writeOff> => writeOff !== null);
-    return planCorte(correctedEntries, lines, writeOffs, correctCommission);
-  }, [correctTarget, correctRows, correctQtyByRow, correctBajas, correctedEntries, correctCommission]);
+    // #594: the server re-derives a recapture from the entries available on the
+    // cut's date; the preview counts that same shelf. A reduction keeps the
+    // recorded lots whatever their date.
+    return planCorte(correctedEntries, lines, writeOffs, correctCommission, reductionOnly ? undefined : correctTarget.effectiveDate);
+  }, [correctTarget, correctRows, correctQtyByRow, correctBajas, correctedEntries, correctCommission, reductionOnly]);
   const correctHasInput = useMemo(
     () => Object.values(correctQtyByRow).some((value) => Number(value) > 0) || correctBajas.some((baja) => Number(baja.qty) > 0),
     [correctQtyByRow, correctBajas]
