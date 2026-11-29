@@ -4,6 +4,7 @@
 // «Usar como surtido inicial» preview + trusted conversion call.
 import { useEffect, useState } from "react";
 import { matchRoute } from "../../lib/router";
+import { resetListRestoreForTests } from "../../lib/listRestore";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, cleanup, within, waitFor } from "@testing-library/react";
 import { PointsOfSaleScreen } from "./PointsOfSaleScreen";
@@ -135,6 +136,7 @@ function mount() {
 }
 
 beforeEach(() => {
+  resetListRestoreForTests();
   window.history.replaceState({}, "", "/ventas/puntos");
   state = fixtureState();
   mocks.state = state;
@@ -1348,6 +1350,64 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     expect(screen.getByText("Vitrina fondo")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
     expect(screen.getByText("Mostrador entrada")).toBeInTheDocument();
+  });
+
+  it("al recargar una ficha abierta desde el listado, volver usa la entrada anterior", async () => {
+    const original = mount();
+    abrirVitrina();
+    expect(window.history.state).toMatchObject({ fromPointList: true });
+    const historyLength = window.history.length;
+
+    original.unmount();
+    mount();
+    expect(screen.getByText("Vitrina fondo")).toBeInTheDocument();
+    expect(screen.queryByText("Mostrador entrada")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+
+    expect(await screen.findByText("Mostrador entrada")).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/ventas/puntos");
+    expect(window.history.length).toBe(historyLength);
+  });
+
+  it("la ruta directa de un punto ajeno no expone su ficha ni la mezcla con el listado", () => {
+    const foreignPoint = { ...pointDoc("store_other__private", "Vitrina privada"), storeId: "store_other" };
+    state.points.push(foreignPoint);
+    window.history.replaceState({}, "", `/ventas/puntos/${foreignPoint.id}`);
+
+    mount();
+
+    expect(screen.getByText("Punto de venta no encontrado")).toBeInTheDocument();
+    expect(screen.queryByText("Vitrina privada")).toBeNull();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    expect(screen.getByText("Vitrina fondo")).toBeInTheDocument();
+    expect(screen.queryByText("Vitrina privada")).toBeNull();
+  });
+
+  it("repetir Atrás y Adelante vuelve a enfocar el mismo punto del listado", async () => {
+    mount();
+    fireEvent.change(screen.getByLabelText("Buscar puntos"), { target: { value: "Vitrina" } });
+    abrirVitrina();
+    window.history.back();
+    expect(await screen.findByRole("button", { name: /Vitrina fondo/ })).toHaveFocus();
+    window.history.forward();
+    expect(await screen.findByRole("button", { name: "Volver a puntos" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+
+    expect(await screen.findByRole("button", { name: /Vitrina fondo/ })).toHaveFocus();
+    expect(screen.getByLabelText("Buscar puntos")).toHaveValue("Vitrina");
+  });
+
+  it("conserva el filtro si el listado vuelve a montarse al regresar desde otro módulo", () => {
+    const listing = mount();
+    fireEvent.change(screen.getByLabelText("Buscar puntos"), { target: { value: "Vitrina" } });
+    listing.unmount();
+
+    mount();
+
+    expect(screen.getByLabelText("Buscar puntos")).toHaveValue("Vitrina");
+    expect(screen.queryByText("Mostrador entrada")).toBeNull();
   });
 
   it.each([0, 320])("1b. «Volver a puntos» restaura la posición %i tras volver al listado", async (target) => {

@@ -25,7 +25,7 @@ import {
 } from "../../design-system";
 import { slugify } from "../../lib/catalog";
 import { navigate } from "../../lib/router";
-import { landScrollTop } from "../../lib/listRestore";
+import { landScrollTop, useListRestore } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
 import { orderTotals } from "../../lib/orders";
@@ -82,6 +82,7 @@ import {
   orderConversionImpediments,
   planCorte,
   pointSummaries,
+  type PointSummary,
 } from "../../lib/pointOfSale";
 import {
   exhibitorDeliveryImpediments,
@@ -99,10 +100,82 @@ function isRealDate(text: string): boolean {
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
 }
 
+type PointListReturn = { scope: string; pointId: string; scrollY: number };
+
+function PointsList({ scope, points, summaries, returnTo, onOpen, onCreate }: {
+  scope: string;
+  points: PointOfSale[];
+  summaries: Map<string, PointSummary>;
+  returnTo: PointListReturn | null;
+  onOpen: (pointId: string) => void;
+  onCreate: () => void;
+}) {
+  const { filters, setFilters, restoreScroll } = useListRestore(scope, { query: "" });
+
+  useEffect(() => {
+    if (returnTo) {
+      document.getElementById(`open-point-${returnTo.pointId}`)?.focus({ preventScroll: true });
+      landScrollTop(returnTo.scrollY);
+    } else {
+      restoreScroll();
+    }
+  }, [restoreScroll, returnTo]);
+
+  if (!points.length) {
+    return (
+      <EmptyState
+        title="Aún no tienes puntos de venta"
+        subtitle="Un punto de venta es un mostrador o vitrina donde dejas mercancía. Crea el primero y dale su surtido inicial."
+        action={<Button onClick={onCreate}>Crear el primer punto</Button>}
+      />
+    );
+  }
+
+  const query = filters.query.trim().toLocaleLowerCase("es-MX");
+  const visiblePoints = points.filter((point) => point.name.toLocaleLowerCase("es-MX").includes(query));
+
+  return (
+    <>
+      <TextField label="Buscar puntos" value={filters.query} onChange={(event) => setFilters({ query: event.target.value })} />
+      {visiblePoints.length === 0 && <EmptyState title="No hay coincidencias" subtitle="Prueba con otro nombre." />}
+      {visiblePoints.map((point) => {
+        const summary = summaries.get(point.id);
+        return (
+          <Card key={point.id} className="space-y-2">
+            <Button
+              variant="ghost"
+              className="flex w-full flex-wrap items-baseline justify-between gap-2 text-left"
+              id={`open-point-${point.id}`}
+              onClick={() => onOpen(point.id)}
+            >
+              <span className="font-semibold text-ink">{point.name}</span>
+              <span className="text-sm text-on-surface-soft">
+                {summary ? `${summary.units} piezas` : "Sin mercancía"}
+              </span>
+            </Button>
+            {summary && (
+              <div className="grid grid-cols-2 gap-2 text-sm">
+                <p className="text-on-surface-soft">
+                  Valor al precio marcado: <span className="font-semibold text-on-surface"><Money exact amount={pesos(summary.markedValueCents)} /></span>
+                </p>
+                <p className="text-on-surface-soft">
+                  Valor al costo: <span className="font-semibold text-on-surface"><Money exact amount={pesos(summary.costValueCents)} /></span>
+                  {summary.pendingCostUnits > 0 ? ` (${summary.pendingCostUnits} con costo pendiente)` : ""}
+                </p>
+              </div>
+            )}
+          </Card>
+        );
+      })}
+    </>
+  );
+}
+
 export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null }) {
   const {
     state,
     activeStore,
+    authUser,
     savePoint,
     convertOrderToFirstSurtido,
     registerPointCut,
@@ -116,15 +189,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   } = useStore();
   const toast = useToast();
   const [creating, setCreating] = useState(false);
-  const [pointListQuery, setPointListQuery] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
-  // #574: the ficha is its own view — remember where the list was so
-  // «Volver a puntos» lands the operator back in the same position. The
-  // restore runs AFTER the commit that re-mounts the list (effect with
-  // verified re-landing): scrolling inside the click handler fires before
-  // the re-flow and the position is lost (QA Mayor, trusted clicks 6/6).
-  const listReturn = useRef<{ pointId: string; scrollY: number } | null>(null);
+  // Keep the opening context for native Back/Forward until a new point is opened from the list.
+  const listReturn = useRef<PointListReturn | null>(null);
   // #574: search the open ficha's entries by product or variant.
   const [fichaQuery, setFichaQuery] = useState("");
   const [surtidoOrder, setSurtidoOrder] = useState<Order | null>(null);
@@ -175,23 +243,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [exhibWithdrawQty, setExhibWithdrawQty] = useState<Record<string, string>>({});
   const [exhibWithdrawIntentId, setExhibWithdrawIntentId] = useState("");
 
-  // Restore after React has put the list back in the DOM. Zero is a saved
-  // position too: the operator can scroll the detail after opening it.
-  useEffect(() => {
-    const target = listReturn.current;
-    if (openPointId !== null || target === null) return;
-    listReturn.current = null;
-    document.getElementById(`open-point-${target.pointId}`)?.focus({ preventScroll: true });
-    landScrollTop(target.scrollY);
-  }, [openPointId]);
-
   const storeId = activeStore?.id ?? "";
+  const listScope = JSON.stringify(["points", authUser?.uid ?? "", storeId]);
   const points = useMemo(
     () => state.points.filter((p) => p.storeId === storeId && p.active),
     [state.points, storeId]
-  );
-  const visiblePoints = points.filter((point) =>
-    point.name.toLocaleLowerCase("es-MX").includes(pointListQuery.trim().toLocaleLowerCase("es-MX"))
   );
   const summaries = useMemo(
     () => pointSummaries(state.pointEntries.filter((e) => e.storeId === storeId)),
@@ -488,7 +544,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   function openPointById(id: string) {
-    if (openPointId === null) listReturn.current = { pointId: id, scrollY: window.scrollY };
+    if (openPointId === null) listReturn.current = { scope: listScope, pointId: id, scrollY: window.scrollY };
     const fromPointList = openPointId === null || window.history.state?.fromPointList === true;
     navigate(`/ventas/puntos/${encodeURIComponent(id)}`, { fromPointList }, openPointId !== null);
   }
@@ -940,50 +996,17 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         {openPointId !== null && !openPoint && (
           <EmptyState title="Punto de venta no encontrado" action={<Button onClick={backToPoints}>Volver a puntos</Button>} />
         )}
-        {openPointId === null && points.length > 0 && (
-          <TextField label="Buscar puntos" value={pointListQuery} onChange={(event) => setPointListQuery(event.target.value)} />
-        )}
-        {openPointId === null && points.length > 0 && visiblePoints.length === 0 && (
-          <EmptyState title="No hay coincidencias" subtitle="Prueba con otro nombre." />
-        )}
-        {openPointId === null && points.length === 0 ? (
-          <EmptyState
-            title="Aún no tienes puntos de venta"
-            subtitle="Un punto de venta es un mostrador o vitrina donde dejas mercancía. Crea el primero y dale su surtido inicial."
-            action={<Button onClick={() => setCreating(true)}>Crear el primer punto</Button>}
+        {openPointId === null && (
+          <PointsList
+            key={listScope}
+            scope={listScope}
+            points={points}
+            summaries={summaries}
+            returnTo={listReturn.current?.scope === listScope ? listReturn.current : null}
+            onOpen={openPointById}
+            onCreate={() => setCreating(true)}
           />
-        ) : null}
-        {openPointId === null
-          ? visiblePoints.map((point) => {
-            const summary = summaries.get(point.id);
-            return (
-              <Card key={point.id} className="space-y-2">
-                <Button
-                  variant="ghost"
-                  className="flex w-full flex-wrap items-baseline justify-between gap-2 text-left"
-                  id={`open-point-${point.id}`}
-                  onClick={() => openPointById(point.id)}
-                >
-                  <span className="font-semibold text-ink">{point.name}</span>
-                  <span className="text-sm text-on-surface-soft">
-                    {summary ? `${summary.units} piezas` : "Sin mercancía"}
-                  </span>
-                </Button>
-                {summary ? (
-                  <div className="grid grid-cols-2 gap-2 text-sm">
-                    <p className="text-on-surface-soft">
-                      Valor al precio marcado: <span className="font-semibold text-on-surface"><Money exact amount={pesos(summary.markedValueCents)} /></span>
-                    </p>
-                    <p className="text-on-surface-soft">
-                      Valor al costo: <span className="font-semibold text-on-surface"><Money exact amount={pesos(summary.costValueCents)} /></span>
-                      {summary.pendingCostUnits > 0 ? ` (${summary.pendingCostUnits} con costo pendiente)` : ""}
-                    </p>
-                  </div>
-                ) : null}
-              </Card>
-            );
-          })
-          : null}
+        )}
 
         {openPoint ? (
           <Card className="space-y-3">

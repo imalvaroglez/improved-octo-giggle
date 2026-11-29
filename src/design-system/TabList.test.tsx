@@ -4,9 +4,9 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { TabList } from "./TabList";
 
 describe("manual tab navigation", () => {
-  it("moves keyboard focus without changing a partially edited ticket until activation", () => {
+  it.each(["buttons", "underline"] as const)("moves keyboard focus without changing a partially edited ticket until activation (%s)", (appearance) => {
     const change = vi.fn();
-    render(<TabList id="tickets" label="Tickets" value="a" items={[{ value: "a", label: "A" }, { value: "b", label: "B" }]} onChange={change} />);
+    render(<TabList id="tickets" label="Tickets" appearance={appearance} value="a" items={[{ value: "a", label: "A" }, { value: "b", label: "B" }]} onChange={change} />);
     const first = screen.getByRole("tab", { name: "A" });
     const second = screen.getByRole("tab", { name: "B" });
     first.focus();
