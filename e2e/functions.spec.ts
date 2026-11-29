@@ -201,7 +201,13 @@ async function readDoc(path: string, token: string): Promise<Record<string, unkn
 // REST, the point through savePointIdentity (#581), then
 // stockPointFromWarehouse moves the warehouse pieces IN and creates the entry —
 // the same world the operator lives in.
-async function seed583Point(storeId: string, pointId: string, auth: { token: string; uid: string }, qty = 10) {
+async function seed583Point(
+  storeId: string,
+  pointId: string,
+  auth: { token: string; uid: string },
+  qty = 10,
+  piece = { markedPriceCents: 68000, unitCostCents: 30000 },
+) {
   await writeEmulatorDoc("adminStores", storeId, { ownerUid: auth.uid, memberUids: [auth.uid] });
   const created = await callCut("savePointIdentity", { action: "create", storeId, pointId, name: "Mostrador centro" }, auth.token);
   if (!created.ok) throw new Error(`savePointIdentity failed: ${created.status} ${await created.text()}`);
@@ -221,7 +227,7 @@ async function seed583Point(storeId: string, pointId: string, auth: { token: str
     pointId,
     intentId: `stk_${storeId}`,
     physicalDate: "2026-11-20",
-    lines: [{ productId: `prod_${storeId}`, qty, markedPriceCents: 68000, unitCostCents: 30000 }],
+    lines: [{ productId: `prod_${storeId}`, qty, ...piece }],
   }, auth.token);
   if (!res.ok) throw new Error(`stockPointFromWarehouse failed: ${res.status} ${await res.text()}`);
 }
@@ -509,4 +515,152 @@ test("@functions #583 stock insuficiente en la corrección → failed-preconditi
   const body = await res.json();
   expect(body.error?.message).toMatch(/faltan 1/i);
   expect(await consumedQtyOf(cut.corteId, auth.token)).toBe(3);
+});
+
+// ── #599 comisión decimal exacta y tasa histórica editable ──────────────────
+// The same callables over REST: the commission is the rate's EXACT decimal
+// over the gross, rounded ONCE (1.24.4 read 25¢ × 58% as 14.499…8 → 14);
+// zero is a valid rate; a correction may set the corte's historic rate, and
+// without one it keeps its own — never the point's current suggestion.
+const PIECE_25 = { markedPriceCents: 25, unitCostCents: 10 };
+
+test("@functions #599 $0.25 al 58% → comisión $0.15 y neto $0.10; la tasa exacta queda guardada", async () => {
+  const auth = admin!;
+  const storeId = "s599_exact";
+  const pointId = "s599_exact__mostrador";
+  await seed583Point(storeId, pointId, auth, 4, PIECE_25);
+  const line = { productId: `prod_${storeId}`, markedPriceCents: 25, soldQty: 1 };
+
+  const res = await callCut("registerPointCut", {
+    storeId, pointId, intentId: "i599exact", effectiveDate: "2026-12-10",
+    commissionRate: 0.58, commissionRateDecimal: "0.58", lines: [line], writeOffs: [],
+  }, auth.token);
+  const body = await res.json();
+  expect(res.ok).toBe(true);
+  expect(body.result.totals).toMatchObject({ grossSaleCents: 25, commissionCents: 15, netCents: 10, soldCostCents: 10 });
+  const corte = await readDoc(`pointOperations/${body.result.corteId}`, auth.token);
+  expect(corte.commissionRateDecimal).toBe("0.58");
+  expect(corte.status).toBe("pendiente_de_cobro");
+
+  // La tasa histórica guardada sólo como número se lee como su decimal exacto.
+  const numberOnly = await callCut("registerPointCut", {
+    storeId, pointId, intentId: "i599number", effectiveDate: "2026-12-10",
+    commissionRate: 0.58, lines: [line], writeOffs: [],
+  }, auth.token);
+  expect((await numberOnly.json()).result.totals).toMatchObject({ commissionCents: 15, netCents: 10 });
+});
+
+test("@functions #599 un solo redondeo sobre el bruto: dos piezas de 25¢ al 58% → 29¢, no 15 + 15", async () => {
+  const auth = admin!;
+  const storeId = "s599_once";
+  const pointId = "s599_once__mostrador";
+  await seed583Point(storeId, pointId, auth, 4, PIECE_25);
+  const res = await callCut("registerPointCut", {
+    storeId, pointId, intentId: "i599once", effectiveDate: "2026-12-10",
+    commissionRate: 0.58, commissionRateDecimal: "0.58",
+    lines: [{ productId: `prod_${storeId}`, markedPriceCents: 25, soldQty: 2 }], writeOffs: [],
+  }, auth.token);
+  const body = await res.json();
+  expect(res.ok).toBe(true);
+  expect(body.result.totals).toMatchObject({ grossSaleCents: 50, commissionCents: 29, netCents: 21 });
+});
+
+test("@functions #599 0% es una comisión válida: el neto es la venta completa", async () => {
+  const auth = admin!;
+  const storeId = "s599_zero";
+  const pointId = "s599_zero__mostrador";
+  await seed583Point(storeId, pointId, auth, 4, PIECE_25);
+  const res = await callCut("registerPointCut", {
+    storeId, pointId, intentId: "i599zero", effectiveDate: "2026-12-10",
+    commissionRate: 0, commissionRateDecimal: "0.00",
+    lines: [{ productId: `prod_${storeId}`, markedPriceCents: 25, soldQty: 1 }], writeOffs: [],
+  }, auth.token);
+  const body = await res.json();
+  expect(res.ok).toBe(true);
+  expect(body.result.totals).toMatchObject({ grossSaleCents: 25, commissionCents: 0, netCents: 25 });
+});
+
+test("@functions #599 una tasa fuera de 0 a 100 o un texto decimal que no coincide → invalid-argument, nada escrito", async () => {
+  const auth = admin!;
+  const storeId = "s599_bad";
+  const pointId = "s599_bad__mostrador";
+  await seed583Point(storeId, pointId, auth, 4, PIECE_25);
+  const line = { productId: `prod_${storeId}`, markedPriceCents: 25, soldQty: 1 };
+  const rejected: Array<[Record<string, unknown>, RegExp]> = [
+    [{ commissionRate: 1.2 }, /comisión/i],
+    [{ commissionRate: -0.1 }, /comisión/i],
+    [{ commissionRate: 0.58, commissionRateDecimal: "0.59" }, /porcentaje/i],
+    [{ commissionRate: 0.2, commissionRateDecimal: "58%" }, /porcentaje/i],
+  ];
+  for (const [index, [commission, reason]] of rejected.entries()) {
+    const res = await callCut("registerPointCut", {
+      storeId, pointId, intentId: `i599bad_${index}`, effectiveDate: "2026-12-10", ...commission, lines: [line], writeOffs: [],
+    }, auth.token);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error?.message).toMatch(reason);
+    const missing = await fetch(`${FIRESTORE_REST}/pointOperations/corte_i599bad_${index}`, { headers: { Authorization: `Bearer ${auth.token}` } });
+    expect(missing.status).toBe(404);
+  }
+  // Las piezas siguen en el punto: nada se consumió.
+  const corte = await callCut("registerPointCut", {
+    storeId, pointId, intentId: "i599bad_ok", effectiveDate: "2026-12-10",
+    commissionRate: 0.58, commissionRateDecimal: "0.58", lines: [line], writeOffs: [],
+  }, auth.token);
+  expect((await corte.json()).result.totals).toMatchObject({ commissionCents: 15 });
+});
+
+test("@functions #599 la tasa histórica es editable: corregir fija otra tasa y el original conserva la suya", async () => {
+  const auth = admin!;
+  const storeId = "s599_rate";
+  const pointId = "s599_rate__mostrador";
+  await seed583Point(storeId, pointId, auth);
+  const cut = await registerCut3(auth.token, storeId, pointId, "i599rate");
+
+  // La sugerencia del punto cambia mientras tanto. Escritura de configuración
+  // del miembro (las reglas reservan nombre y activación al servidor): sólo
+  // aplica hacia adelante.
+  const suggested = await fetch(
+    `${FIRESTORE_REST}/points/${pointId}?updateMask.fieldPaths=commissionRate&updateMask.fieldPaths=commissionRateDecimal`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.token}` },
+      body: JSON.stringify({ fields: { commissionRate: { doubleValue: 0.58 }, commissionRateDecimal: { stringValue: "0.58" } } }),
+    }
+  );
+  expect(suggested.ok).toBe(true);
+
+  const lines = [{ productId: `prod_${storeId}`, markedPriceCents: 68000, soldQty: 2 }];
+
+  // Sin tasa enviada: el reemplazo conserva la del corte (20%), no la sugerencia nueva.
+  const keep = await callCut("correctPointCut", { storeId, pointId, corteId: cut.corteId, intentId: "i599rate_keep", motive: "Eran 2 piezas", lines, writeOffs: [] }, auth.token);
+  expect(keep.ok).toBe(true);
+  expect((await keep.json()).result.totals).toMatchObject({ grossSaleCents: 136000, commissionCents: 27200, netCents: 108800 });
+  const kept = await readDoc("pointOperations/corte_corr_i599rate_keep", auth.token);
+  expect(kept.commissionRate).toBeCloseTo(0.2);
+
+  // Con tasa enviada: el reemplazo la usa y guarda su texto exacto.
+  const changed = await callCut("correctPointCut", {
+    storeId, pointId, corteId: "corte_corr_i599rate_keep", intentId: "i599rate_new", motive: "Comisión acordada al 58",
+    commissionRate: 0.58, commissionRateDecimal: "0.58", lines, writeOffs: [],
+  }, auth.token);
+  expect(changed.ok).toBe(true);
+  expect((await changed.json()).result.totals).toMatchObject({ grossSaleCents: 136000, commissionCents: 78880, netCents: 57120 });
+  const replacement = await readDoc("pointOperations/corte_corr_i599rate_new", auth.token);
+  expect(replacement.commissionRateDecimal).toBe("0.58");
+  expect(replacement.status).toBe("pendiente_de_cobro");
+  // El corte que reemplazó conserva su propia tasa y queda consultable.
+  const original = await readDoc("pointOperations/corte_corr_i599rate_keep", auth.token);
+  expect(original.status).toBe("anulado");
+  expect(original.replacedByCorteId).toBe("corte_corr_i599rate_new");
+  expect(original.commissionRate).toBeCloseTo(0.2);
+  expect(original.totals).toMatchObject({ commissionCents: 27200 });
+
+  // Una tasa inválida en la corrección no cambia nada.
+  const invalid = await callCut("correctPointCut", {
+    storeId, pointId, corteId: "corte_corr_i599rate_new", intentId: "i599rate_bad", motive: "Prueba",
+    commissionRate: 1.5, lines, writeOffs: [],
+  }, auth.token);
+  expect(invalid.status).toBe(400);
+  expect((await invalid.json()).error?.message).toMatch(/comisión/i);
+  expect(await consumedQtyOf("corte_corr_i599rate_new", auth.token)).toBe(2);
 });

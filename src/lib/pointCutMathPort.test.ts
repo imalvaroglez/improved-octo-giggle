@@ -67,6 +67,30 @@ describe("planCorte TS ↔ mjs port lockstep (#524)", () => {
     expect(port.totals.commissionCents).toBe(15);
     expect(port.totals.netCents).toBe(10);
   });
+
+  it("#599: el redondeo es UNO sobre el bruto — dos líneas de 25¢ al 58% dan 29 en cliente y servidor (no 15 + 15)", () => {
+    const lots = [
+      entry("e-dulce", { quantity: 2, markedPriceCents: 25, unitCostCents: 10 }),
+      entry("e-goma", { productId: "p2", quantity: 2, markedPriceCents: 25, unitCostCents: 10, entryDate: "2026-12-02" }),
+    ];
+    const lines = [
+      { productId: "p1", markedPriceCents: 25, soldQty: 1 },
+      { productId: "p2", markedPriceCents: 25, soldQty: 1 },
+    ];
+    const ts = planCorte(lots, lines, [], "0.58");
+    const port = planCortePort(lots, lines, [], "0.58");
+    expect(port).toEqual(ts);
+    // 50¢ × 58% = 29¢; per line it would read 15 + 15 = 30.
+    expect(ts.totals.commissionCents).toBe(29);
+    expect(port.totals.commissionCents).toBe(29);
+  });
+
+  it("#599: tres piezas de 25¢ al 58% dan 44 (43.5) en un solo redondeo, no 15 × 3", () => {
+    const lots = [entry("e1", { quantity: 3, markedPriceCents: 25, unitCostCents: 10 })];
+    const lines = [{ productId: "p1", markedPriceCents: 25, soldQty: 3 }];
+    expect(planCorte(lots, lines, [], "0.58").totals.commissionCents).toBe(44);
+    expect(planCortePort(lots, lines, [], "0.58").totals.commissionCents).toBe(44);
+  });
 });
 
 describe("comisión decimal exacta (#599): mismo centavo en cliente y servidor", () => {
