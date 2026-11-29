@@ -58,6 +58,7 @@ export function AppShell() {
 
   const seg = route.name === "admin" ? route.params.tab ?? "" : "";
   const sub = route.name === "admin" ? route.params.sub ?? "" : "";
+  const pointId = route.name === "admin" ? route.params.pointId ?? null : null;
   const storeSettingsRoute = seg === "tienda" && sub === "configuracion";
   // The productos parent renders the list by default and resolves to a child
   // tab when a sub-route is present (/productos/categorias). Legacy
@@ -77,7 +78,7 @@ export function AppShell() {
   // The document owns scrolling; a new route starts at its content heading.
   useEffect(() => {
     if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
-  }, [seg, sub, activeStore?.id]);
+  }, [seg, sub, pointId, activeStore?.id]);
 
   // Sticky content follows the actual mobile header height, including safe area
   // and larger theme fonts; no second scroll region or guessed pixel offset.
@@ -199,7 +200,7 @@ export function AppShell() {
       break;
     case "ventas_puntos":
       // key: switching stores must never carry one store's points into another.
-      screen = <PointsOfSaleScreen key={activeStore?.id ?? "store"} />;
+      screen = <PointsOfSaleScreen key={activeStore?.id ?? "store"} openPointId={pointId} />;
       break;
     case "pedidos":
       // key={sub}: back/forward between two editors must remount the form, or

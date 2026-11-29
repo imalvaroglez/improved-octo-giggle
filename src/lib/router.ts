@@ -8,7 +8,7 @@ export type RouteMatch =
   | { name: "public_category"; params: { slug: string; categorySlug: string } }
   | { name: "public_product"; params: { slug: string; productSlug: string } }
   | { name: "storefront_editor"; params: { slug: string } }
-  | { name: "admin"; params: { tab?: string; sub?: string } };
+  | { name: "admin"; params: { tab?: string; sub?: string; pointId?: string } };
 
 // Match a pathname against the public storefront routes, then the admin shell.
 export function matchRoute(pathname: string): RouteMatch {
@@ -33,6 +33,14 @@ export function matchRoute(pathname: string): RouteMatch {
   const storeMatch = pathname.match(/^\/catalogo\/([^/]+)\/?$/);
   if (storeMatch) {
     return { name: "public_store", params: { slug: decodeURIComponent(storeMatch[1]) } };
+  }
+  const pointMatch = pathname.match(/^\/ventas\/puntos\/([^/]+)\/?$/);
+  if (pointMatch) {
+    try {
+      return { name: "admin", params: { tab: "ventas", sub: "puntos", pointId: decodeURIComponent(pointMatch[1]) } };
+    } catch {
+      return { name: "admin", params: { tab: "ventas", sub: "puntos" } };
+    }
   }
   // Admin shell. Capture an optional second segment so /productos/categorias
   // resolves (the productos parent expands into Categorías / Compras sub-routes).
@@ -62,7 +70,8 @@ export function redirectPath(tab: string, sub: string): string | null {
   return null;
 }
 
-export function navigate(path: string): void {
-  window.history.pushState({}, "", path);
+export function navigate(path: string, state: Record<string, unknown> = {}, replace = false): void {
+  if (replace) window.history.replaceState(state, "", path);
+  else window.history.pushState(state, "", path);
   window.dispatchEvent(new PopStateEvent("popstate"));
 }

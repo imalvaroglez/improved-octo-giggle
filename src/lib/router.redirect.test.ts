@@ -44,3 +44,12 @@ describe("store management routes", () => {
     expect(matchRoute("/tienda/configuracion")).toEqual({ name: "admin", params: { tab: "tienda", sub: "configuracion" } });
   });
 });
+
+describe("point of sale routes", () => {
+  it("matches a point as an authenticated detail without changing the list URL", () => {
+    expect(matchRoute("/ventas/puntos")).toEqual({ name: "admin", params: { tab: "ventas", sub: "puntos" } });
+    expect(matchRoute("/ventas/puntos/olivia__centro")).toEqual({
+      name: "admin", params: { tab: "ventas", sub: "puntos", pointId: "olivia__centro" },
+    });
+  });
+});
