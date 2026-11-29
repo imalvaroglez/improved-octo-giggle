@@ -94,6 +94,7 @@ function validateLines(lines, writeOffs) {
  * confirmed commission rate, on an EFFECTIVE date (the month that collects
  * the sale, even when the payment lands later).
  * data: { storeId, pointId, intentId, effectiveDate, commissionRate,
+ *         commissionRateDecimal?,
  *         lines: [{productId, variantId?, markedPriceCents, soldQty}],
  *         writeOffs: [{productId, variantId?, qty, reason}] }
  */
@@ -118,6 +119,9 @@ function bumpPointCloseRevision(tx, db, storeId, date) {
   tx.set(ref, { revision: FieldValue.increment(1) }, { merge: true });
 }
 
+/** #599: the corte's commission — the historic stored number, or the exact
+ * decimal text the client sends alongside it (it must read the same as the
+ * number). Zero is valid. Returns what the exact math consumes. */
 function requireCutCommission(rate, decimal) {
   if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0 || rate > 1) {
     throw new HttpsError("invalid-argument", "La comisión debe estar entre 0% y 100%.");
@@ -534,10 +538,13 @@ function cutChain(corteId, cut, operationsById) {
  * the original turns «anulado» linked to its replacement, the entries go
  * back to exactly what the operator sees (restore + new plan applied as a
  * single net delta), and the motive + responsable ride on the correction
- * evidence. The effective date and commission stay the ORIGINAL's (no new
- * monetary rules); supports reducing an earlier cut while retaining its lots. The cut must be
- * unpaid and its month open. Idempotent per intentId.
+ * evidence. The effective date stays the ORIGINAL's, and so does its
+ * commission unless the caller supplies a new one (#599: the historic rate
+ * of a corte is editable — never the point's current suggestion); no other
+ * monetary rule changes. Supports reducing an earlier cut while retaining its
+ * lots. The cut must be unpaid and its month open. Idempotent per intentId.
  * data: { storeId, pointId, corteId, intentId, motive,
+ *         commissionRate?, commissionRateDecimal?,
  *         lines: [{productId, variantId?, markedPriceCents, soldQty}],
  *         writeOffs: [{productId, variantId?, qty, reason}] }
  */

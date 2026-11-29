@@ -1,0 +1,331 @@
+// #599 — comisión decimal exacta y conciliación del detalle de cortes, against
+// the REAL rules + auth + functions emulators: the exact commission ($0.25 at
+// 58% = $0.15, rounded ONCE over the gross), the server's validation of the
+// rate, the editable historic rate of a correction, and the point's suggested
+// commission — prospective only, written by the real client adapter under the
+// store rules. Hermetic: its own store, point and entries.
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
+import { collection, connectFirestoreEmulator, doc, getDoc, getDocs, query, setDoc, where } from "firebase/firestore";
+import { initializeFirestore, type Firestore } from "firebase/firestore";
+import { initializeApp, type FirebaseApp } from "firebase/app";
+import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
+import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
+import { readFileSync } from "node:fs";
+
+const holder = vi.hoisted(() => ({ db: null as unknown }));
+vi.mock("./config", () => ({
+  getFirebase: () => ({ db: holder.db }),
+  isFirebaseConfigured: () => true,
+  FIREBASE_EMULATOR_ENABLED: true,
+}));
+
+import { PointCommissionRefusal, updatePointCommission } from "./firestoreData";
+import { planCorte } from "../../lib/pointOfSale";
+import type { PointEntry, PointOfSale } from "../../types";
+
+let env: RulesTestEnvironment;
+
+type Operator = { app: FirebaseApp; uid: string; db: Firestore };
+
+async function emulatedOperator(prefix: string): Promise<Operator> {
+  const app = initializeApp(
+    { projectId: "store-os-dev", apiKey: "demo-api-key", authDomain: "store-os-dev.firebaseapp.com" },
+    `${prefix}-${Date.now()}-${Math.random()}`
+  );
+  const auth = getAuth(app);
+  connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? "127.0.0.1:9099"}`, { disableWarnings: true });
+  const created = await createUserWithEmailAndPassword(auth, `${prefix}-${Date.now()}-${Math.random()}@example.test`, "password123");
+  const db = initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+  const [fsHost, fsPort] = (process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080").split(":");
+  connectFirestoreEmulator(db, fsHost, Number(fsPort));
+  const [fnHost, fnPort] = (process.env.FUNCTIONS_EMULATOR_HOST ?? "127.0.0.1:5001").split(":");
+  connectFunctionsEmulator(getFunctions(app, "us-east1"), fnHost, Number(fnPort));
+  return { app, uid: created.user.uid, db };
+}
+
+const NOW = "2026-12-10T12:00:00.000Z";
+const STORE = "comm-store";
+const PT = `${STORE}__mostrador`;
+const DAY = "2026-12-10";
+
+type CutCall = "registerPointCut" | "correctPointCut" | "registerPointCutPayment";
+
+async function callCut(operator: Operator, name: CutCall, data: Record<string, unknown>) {
+  return httpsCallable(getFunctions(operator.app, "us-east1"), name)(data);
+}
+
+/** Callable → its plain result; rejections become `{ code, message }`. */
+async function outcome(operator: Operator, name: CutCall, data: Record<string, unknown>) {
+  try {
+    const res = await callCut(operator, name, data);
+    return { ok: true as const, data: res.data as Record<string, unknown> };
+  } catch (error) {
+    const { code, message } = error as { code?: string; message?: string };
+    return { ok: false as const, code: String(code ?? ""), message: String(message ?? "") };
+  }
+}
+
+function register(operator: Operator, intentId: string, commission: Record<string, unknown>, lines: Array<Record<string, unknown>>) {
+  return outcome(operator, "registerPointCut", { storeId: STORE, pointId: PT, intentId, effectiveDate: DAY, ...commission, lines, writeOffs: [] });
+}
+
+const DULCE = { productId: "p-dulce", markedPriceCents: 25 };
+const GOMA = { productId: "p-goma", markedPriceCents: 25 };
+const BOLSA = { productId: "p-bolsa", markedPriceCents: 10000 };
+
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#599 comisión exacta, tasa histórica y sugerencia del punto (callables + reglas)", () => {
+  let operator: Operator;
+  let outsider: Operator;
+  let ownerDb: Firestore; // rules-enforced reads as the store owner
+
+  beforeAll(async () => {
+    env = await initializeTestEnvironment({
+      projectId: "store-os-dev",
+      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+    });
+    operator = await emulatedOperator("comm-op");
+    outsider = await emulatedOperator("comm-out");
+    const entry = (id: string, productId: string, productName: string, entryDate: string, quantity: number, markedPriceCents: number, unitCostCents: number) => ({
+      id, storeId: STORE, pointId: PT, productId, productName, entryDate, quantity, consumedQty: 0,
+      markedPriceCents, unitCostCents, createdAt: `${entryDate}T12:00:00.000Z`, updatedAt: NOW,
+    });
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "users/comm-owner"), { role: "member" });
+      await setDoc(doc(fs, `adminStores/${STORE}`), { ownerUid: "comm-owner", memberUids: ["comm-owner", operator.uid] });
+      await setDoc(doc(fs, "adminStores/comm-other"), { ownerUid: outsider.uid, memberUids: [outsider.uid] });
+      await setDoc(doc(fs, `points/${PT}`), {
+        id: PT, storeId: STORE, name: "Mostrador centro", active: true, priceTierId: "t_retail",
+        commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      } satisfies Partial<PointOfSale>);
+      await setDoc(doc(fs, "pointEntries/pe-c599-a"), entry("pe-c599-a", "p-dulce", "Dulce", "2026-12-01", 4, 25, 10));
+      await setDoc(doc(fs, "pointEntries/pe-c599-b"), entry("pe-c599-b", "p-goma", "Goma", "2026-12-02", 4, 25, 10));
+      await setDoc(doc(fs, "pointEntries/pe-c599-c"), entry("pe-c599-c", "p-dulce", "Dulce", "2026-12-05", 6, 25, 12));
+      await setDoc(doc(fs, "pointEntries/pe-c599-big"), entry("pe-c599-big", "p-bolsa", "Bolsa", "2026-12-01", 10, 10000, 5000));
+    });
+    // The rules harness hands its own Firestore type; the app's SDK drives it.
+    ownerDb = env.authenticatedContext("comm-owner").firestore() as unknown as Firestore;
+  });
+  afterAll(async () => {
+    await env?.cleanup();
+  });
+
+  const readCorte = async (corteId: string) => (await getDoc(doc(ownerDb, "pointOperations", corteId))).data();
+  // The ficha's own read: the store's entries, scoped by storeId like the
+  // adapter (the `list` rule reads resource.data.storeId, which Firestore
+  // only knows for an equality filter).
+  const readEntries = async () =>
+    (await getDocs(query(collection(ownerDb, "pointEntries"), where("storeId", "==", STORE)))).docs
+      .map((snapshot) => snapshot.data() as PointEntry & { id: string })
+      .filter((entry) => entry.pointId === PT)
+      .sort((a, b) => a.id.localeCompare(b.id));
+
+  it("la reproducción de #599: $0.25 al 58% registran comisión $0.15 y neto $0.10 (1.24.4 daba $0.14)", async () => {
+    const before = await readEntries();
+    const preview = planCorte(before, [{ ...DULCE, soldQty: 1 }], [], "0.58");
+    const res = await register(operator, "c599-25", { commissionRate: 0.58, commissionRateDecimal: "0.58" }, [{ ...DULCE, soldQty: 1 }]);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    // What the operator previewed on the client is exactly what the server registered.
+    expect(res.data.totals).toEqual(preview.totals);
+    expect(res.data.totals).toMatchObject({ grossSaleCents: 25, commissionCents: 15, netCents: 10, soldCostCents: 10, resultCents: 0 });
+    const corte = await readCorte("corte_c599-25");
+    expect(corte).toMatchObject({ kind: "corte", status: "pendiente_de_cobro", commissionRate: 0.58, commissionRateDecimal: "0.58" });
+    expect(corte?.totals).toMatchObject({ commissionCents: 15, netCents: 10 });
+  });
+
+  it("una tasa histórica guardada sólo como número se lee como su decimal exacto: 0.58 → 15", async () => {
+    const res = await register(operator, "c599-25-number", { commissionRate: 0.58 }, [{ ...DULCE, soldQty: 1 }]);
+    expect(res.ok ? res.data.totals : res).toMatchObject({ grossSaleCents: 25, commissionCents: 15, netCents: 10 });
+  });
+
+  it("se redondea UNA vez sobre el bruto: dos piezas de 25¢ al 58% dan 29¢ (no 15 + 15 por línea)", async () => {
+    const res = await register(operator, "c599-two", { commissionRate: 0.58, commissionRateDecimal: "0.58" }, [
+      { ...DULCE, soldQty: 1 },
+      { ...GOMA, soldQty: 1 },
+    ]);
+    expect(res.ok ? res.data.totals : res).toMatchObject({ grossSaleCents: 50, commissionCents: 29, netCents: 21 });
+  });
+
+  it("la evidencia por lote queda guardada: cinco Dulce toman lo que queda del lote viejo y siguen por el siguiente", async () => {
+    const res = await register(operator, "c599-lots", { commissionRate: 0.2, commissionRateDecimal: "0.20" }, [{ ...DULCE, soldQty: 5 }]);
+    expect(res.ok).toBe(true);
+    const corte = await readCorte("corte_c599-lots");
+    // Lot a had 4, 3 already sold → 1 left; the other 4 come from lot c (cost 12¢).
+    expect(corte?.saleAllocations).toEqual([
+      { lineIndex: 0, allocations: [{ entryId: "pe-c599-a", quantity: 1 }, { entryId: "pe-c599-c", quantity: 4 }] },
+    ]);
+    expect(corte?.totals).toMatchObject({ grossSaleCents: 125, commissionCents: 25, netCents: 100, soldCostCents: 58, resultCents: 42 });
+  });
+
+  it("0% es una comisión válida: el neto es la venta completa", async () => {
+    const res = await register(operator, "c599-zero", { commissionRate: 0, commissionRateDecimal: "0.00" }, [{ ...GOMA, soldQty: 1 }]);
+    expect(res.ok ? res.data.totals : res).toMatchObject({ grossSaleCents: 25, commissionCents: 0, netCents: 25 });
+    expect(await readCorte("corte_c599-zero")).toMatchObject({ commissionRate: 0, commissionRateDecimal: "0.00", status: "pendiente_de_cobro" });
+  });
+
+  it("una tasa fuera de 0 a 100 se rechaza y no escribe nada", async () => {
+    const entriesBefore = JSON.stringify(await readEntries());
+    for (const [index, bad] of [
+      { commissionRate: 1.2 },
+      { commissionRate: -0.1 },
+      { commissionRate: 1.01, commissionRateDecimal: "1.01" },
+      { commissionRate: "0.5" },
+    ].entries()) {
+      const res = await register(operator, `c599-bad-${index}`, bad, [{ ...DULCE, soldQty: 1 }]);
+      expect(res.ok, JSON.stringify(bad)).toBe(false);
+      if (res.ok) continue;
+      expect(res.code).toBe("functions/invalid-argument");
+      expect(res.message).toMatch(/comisión/i);
+      expect((await getDoc(doc(ownerDb, "pointOperations", `corte_c599-bad-${index}`))).exists()).toBe(false);
+    }
+    // NaN ni siquiera viaja: el SDK del cliente lo rechaza antes de llamar.
+    const nan = await register(operator, "c599-bad-nan", { commissionRate: Number.NaN }, [{ ...DULCE, soldQty: 1 }]);
+    expect(nan.ok).toBe(false);
+    expect(nan.code).not.toBe("functions/invalid-argument");
+    expect(nan.message).toMatch(/NaN/);
+    expect((await getDoc(doc(ownerDb, "pointOperations", "corte_c599-bad-nan"))).exists()).toBe(false);
+    expect(JSON.stringify(await readEntries())).toBe(entriesBefore);
+  });
+
+  it("un texto decimal que no dice lo mismo que la tasa se rechaza y no escribe nada", async () => {
+    const entriesBefore = JSON.stringify(await readEntries());
+    for (const [index, bad] of [
+      { commissionRate: 0.58, commissionRateDecimal: "0.59" },
+      { commissionRate: 0.2, commissionRateDecimal: "58%" },
+      { commissionRate: 0.2, commissionRateDecimal: "1.5" },
+      { commissionRate: 0.2, commissionRateDecimal: "" },
+    ].entries()) {
+      const res = await register(operator, `c599-mismatch-${index}`, bad, [{ ...DULCE, soldQty: 1 }]);
+      expect(res.ok, JSON.stringify(bad)).toBe(false);
+      if (res.ok) continue;
+      expect(res.code).toBe("functions/invalid-argument");
+      expect(res.message).toMatch(/porcentaje/i);
+      expect((await getDoc(doc(ownerDb, "pointOperations", `corte_c599-mismatch-${index}`))).exists()).toBe(false);
+    }
+    expect(JSON.stringify(await readEntries())).toBe(entriesBefore);
+  });
+
+  it("una operadora ajena a la tienda no puede registrar con ninguna tasa", async () => {
+    const res = await register(outsider, "c599-outsider", { commissionRate: 0.58, commissionRateDecimal: "0.58" }, [{ ...DULCE, soldQty: 1 }]);
+    expect(res.ok).toBe(false);
+    expect(res.code).toBe("functions/permission-denied");
+  });
+
+  // ── The point's suggested commission: prospective only, under the real rules ──
+  it("la operadora guarda la comisión sugerida del punto; el corte pasado conserva su tasa y sus importes", async () => {
+    const registered = await register(operator, "c599-big", { commissionRate: 0.2, commissionRateDecimal: "0.20" }, [{ ...BOLSA, soldQty: 3 }]);
+    expect(registered.ok ? registered.data.totals : registered).toMatchObject({ grossSaleCents: 30000, commissionCents: 6000, netCents: 24000 });
+    const before = (await getDoc(doc(ownerDb, "pointOperations", "corte_c599-big"))).data();
+
+    // The REAL client adapter (a transaction under the store rules), as the ficha calls it.
+    holder.db = operator.db;
+    await updatePointCommission(
+      { id: PT, storeId: STORE, commissionRate: 0.2, commissionRateDecimal: undefined },
+      { rate: 0.58, decimal: "0.58" }
+    );
+    const point = (await getDoc(doc(ownerDb, "points", PT))).data();
+    expect(point).toMatchObject({ commissionRate: 0.58, commissionRateDecimal: "0.58", name: "Mostrador centro", active: true, priceTierId: "t_retail" });
+
+    // Prospective only: the registered corte is byte-for-byte the same.
+    expect((await getDoc(doc(ownerDb, "pointOperations", "corte_c599-big"))).data()).toEqual(before);
+  });
+
+  it("corregir sin tocar la tasa conserva la del corte — no la sugerencia nueva del punto", async () => {
+    const res = await outcome(operator, "correctPointCut", {
+      storeId: STORE, pointId: PT, corteId: "corte_c599-big", intentId: "c599-keep", motive: "Eran 2 piezas, no 3",
+      lines: [{ ...BOLSA, soldQty: 2 }], writeOffs: [],
+    });
+    expect(res.ok ? res.data.totals : res).toMatchObject({ grossSaleCents: 20000, commissionCents: 4000, netCents: 16000 });
+    const replacement = await readCorte("corte_corr_c599-keep");
+    expect(replacement).toMatchObject({ kind: "corte", status: "pendiente_de_cobro", commissionRate: 0.2, commissionRateDecimal: "0.20", replacesCorteId: "corte_c599-big" });
+    expect(await readCorte("corte_c599-big")).toMatchObject({ status: "anulado", replacedByCorteId: "corte_corr_c599-keep", commissionRate: 0.2, totals: { netCents: 24000 } });
+  });
+
+  it("la tasa histórica de un corte es editable: la corrección puede fijar otra y el original conserva la suya", async () => {
+    const res = await outcome(operator, "correctPointCut", {
+      storeId: STORE, pointId: PT, corteId: "corte_corr_c599-keep", intentId: "c599-new-rate", motive: "Comisión acordada al 58",
+      commissionRate: 0.58, commissionRateDecimal: "0.58",
+      lines: [{ ...BOLSA, soldQty: 2 }], writeOffs: [],
+    });
+    expect(res.ok ? res.data.totals : res).toMatchObject({ grossSaleCents: 20000, commissionCents: 11600, netCents: 8400 });
+    const replacement = await readCorte("corte_corr_c599-new-rate");
+    expect(replacement).toMatchObject({ status: "pendiente_de_cobro", commissionRate: 0.58, commissionRateDecimal: "0.58", replacesCorteId: "corte_corr_c599-keep" });
+    // The corte it replaced keeps the rate it had; its history stays consultable.
+    expect(await readCorte("corte_corr_c599-keep")).toMatchObject({ status: "anulado", replacedByCorteId: "corte_corr_c599-new-rate", commissionRate: 0.2, totals: { commissionCents: 4000, netCents: 16000 } });
+  });
+
+  it("corregir a 0% es válido: la comisión desaparece y el neto es la venta completa", async () => {
+    const res = await outcome(operator, "correctPointCut", {
+      storeId: STORE, pointId: PT, corteId: "corte_corr_c599-new-rate", intentId: "c599-rate-zero", motive: "Sin comisión este mes",
+      commissionRate: 0, commissionRateDecimal: "0.00",
+      lines: [{ ...BOLSA, soldQty: 2 }], writeOffs: [],
+    });
+    expect(res.ok ? res.data.totals : res).toMatchObject({ grossSaleCents: 20000, commissionCents: 0, netCents: 20000 });
+    expect(await readCorte("corte_corr_c599-rate-zero")).toMatchObject({ commissionRate: 0, commissionRateDecimal: "0.00", status: "pendiente_de_cobro" });
+  });
+
+  it("una tasa inválida en la corrección se rechaza y no cambia nada", async () => {
+    const latest = await readCorte("corte_corr_c599-rate-zero");
+    const entriesBefore = JSON.stringify(await readEntries());
+    for (const [index, bad] of [
+      { commissionRate: 1.5 },
+      { commissionRate: 0.58, commissionRateDecimal: "0.59" },
+      { commissionRate: -1, commissionRateDecimal: "-1" },
+    ].entries()) {
+      const res = await outcome(operator, "correctPointCut", {
+        storeId: STORE, pointId: PT, corteId: "corte_corr_c599-rate-zero", intentId: `c599-corr-bad-${index}`, motive: "Prueba",
+        ...bad, lines: [{ ...BOLSA, soldQty: 2 }], writeOffs: [],
+      });
+      expect(res.ok, JSON.stringify(bad)).toBe(false);
+      if (res.ok) continue;
+      expect(res.code).toBe("functions/invalid-argument");
+      expect((await getDoc(doc(ownerDb, "pointOperations", `corte_corr_c599-corr-bad-${index}`))).exists()).toBe(false);
+    }
+    expect(await readCorte("corte_corr_c599-rate-zero")).toEqual(latest);
+    expect(JSON.stringify(await readEntries())).toBe(entriesBefore);
+  });
+
+  it("si otra sesión cambió la comisión del punto, el guardado se rechaza en vez de sobrescribirla", async () => {
+    holder.db = operator.db;
+    // The dialog opened on the OLD suggestion (0.2) while the stored one is already 0.58.
+    await expect(updatePointCommission(
+      { id: PT, storeId: STORE, commissionRate: 0.2, commissionRateDecimal: undefined },
+      { rate: 0.15, decimal: "0.15" }
+    )).rejects.toBeInstanceOf(PointCommissionRefusal);
+    expect((await getDoc(doc(ownerDb, "points", PT))).data()).toMatchObject({ commissionRate: 0.58, commissionRateDecimal: "0.58" });
+  });
+
+  it("una operadora ajena a la tienda no puede guardar la comisión del punto (reglas)", async () => {
+    holder.db = outsider.db;
+    await expect(updatePointCommission(
+      { id: PT, storeId: STORE, commissionRate: 0.58, commissionRateDecimal: "0.58" },
+      { rate: 0.15, decimal: "0.15" }
+    )).rejects.toMatchObject({ code: "permission-denied" });
+    expect((await getDoc(doc(ownerDb, "points", PT))).data()).toMatchObject({ commissionRate: 0.58, commissionRateDecimal: "0.58" });
+  });
+
+  it("un punto de otra tienda o inexistente se rechaza con el motivo", async () => {
+    holder.db = operator.db;
+    await expect(updatePointCommission(
+      { id: PT, storeId: "comm-other", commissionRate: 0.58, commissionRateDecimal: "0.58" },
+      { rate: 0.15, decimal: "0.15" }
+    )).rejects.toBeInstanceOf(PointCommissionRefusal);
+    await expect(updatePointCommission(
+      { id: "comm-store__fantasma", storeId: STORE, commissionRate: 0.2, commissionRateDecimal: undefined },
+      { rate: 0.15, decimal: "0.15" }
+    )).rejects.toBeInstanceOf(PointCommissionRefusal);
+    expect((await getDoc(doc(ownerDb, "points", PT))).data()).toMatchObject({ commissionRate: 0.58, commissionRateDecimal: "0.58" });
+  });
+
+  it("cero es una comisión sugerida válida y el corte siguiente la sugiere sin tocar los anteriores", async () => {
+    holder.db = operator.db;
+    await updatePointCommission(
+      { id: PT, storeId: STORE, commissionRate: 0.58, commissionRateDecimal: "0.58" },
+      { rate: 0, decimal: "0.00" }
+    );
+    expect((await getDoc(doc(ownerDb, "points", PT))).data()).toMatchObject({ commissionRate: 0, commissionRateDecimal: "0.00" });
+    expect(await readCorte("corte_c599-big")).toMatchObject({ commissionRate: 0.2, totals: { commissionCents: 6000, netCents: 24000 } });
+  });
+});

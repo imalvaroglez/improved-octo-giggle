@@ -41,6 +41,7 @@ CALLABLE_FILES=(
   src/app/firebase/deleteStoreRetention.emulator.test.ts
   src/app/firebase/pointConversion.emulator.test.ts
   src/app/firebase/pointCut.emulator.test.ts
+  src/app/firebase/pointCutCommission.emulator.test.ts
   src/app/firebase/pointsOfSale.emulator.test.ts
   src/app/firebase/pointStock.emulator.test.ts
   src/app/firebase/pointExhibitors.emulator.test.ts
