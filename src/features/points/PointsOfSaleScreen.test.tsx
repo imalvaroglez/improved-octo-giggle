@@ -2494,6 +2494,81 @@ describe("#599 comisión del punto: la sugerencia se edita y sólo aplica hacia 
   });
 });
 
+// #599 — la comisión EFECTIVA se confirma en cada corte: el campo «Comisión
+// (%)» arranca sugiriendo la del punto y la operadora puede cambiarla sólo
+// para ese corte. Lo que viaja es la fracción y su texto decimal exacto.
+describe("#599 comisión efectiva del corte: se confirma en cada captura", () => {
+  function withStock() {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.pointEntries = [
+      { id: "pe1", storeId: "store_olivia", pointId: "store_olivia__mostrador", productId: "p1",
+        productName: "Reloj Citizen", entryDate: "2026-11-01", quantity: 10, consumedQty: 0,
+        markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW, updatedAt: NOW } as PointEntry,
+    ];
+    state.pointOperations = [];
+  }
+
+  function abrirCaptura() {
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "1" } });
+  }
+
+  it("sin capturar nada se usa la sugerencia del punto; una tasa distinta cambia el resumen y viaja exacta", async () => {
+    withStock();
+    abrirCaptura();
+    // Una pieza de $100 al 20% sugerido.
+    expect(screen.getByText("Comisión (20%)").closest("div")?.textContent).toContain("$20.00");
+    expect(screen.getByLabelText("Comisión (%)")).toHaveAttribute("placeholder", "20");
+
+    fireEvent.change(screen.getByLabelText("Comisión (%)"), { target: { value: "58,5" } });
+    expect(screen.getByText("Comisión (58.5%)").closest("div")?.textContent).toContain("$58.50");
+    expect(screen.getByText(/Neto a cobrar/).closest("div")?.textContent).toContain("$41.50");
+
+    // El botón del panel es el último «Registrar corte» visible.
+    fireEvent.click(screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0]);
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledWith(expect.objectContaining({
+      commissionRate: 0.585,
+      commissionRateDecimal: "0.585",
+      lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
+    }));
+  });
+
+  it("cero es una comisión efectiva válida: el neto es la venta completa", async () => {
+    withStock();
+    abrirCaptura();
+    fireEvent.change(screen.getByLabelText("Comisión (%)"), { target: { value: "0" } });
+    expect(screen.getByText("Comisión (0%)").closest("div")?.textContent).toContain("$0.00");
+    expect(screen.getByText(/Neto a cobrar/).closest("div")?.textContent).toContain("$100.00");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0]);
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledWith(expect.objectContaining({ commissionRate: 0, commissionRateDecimal: "0.00" }));
+  });
+
+  it("una comisión efectiva que no está entre 0 y 100 se explica junto al campo y no se registra", () => {
+    withStock();
+    abrirCaptura();
+    for (const invalido of ["120", "abc", "-5", "58."]) {
+      fireEvent.change(screen.getByLabelText("Comisión (%)"), { target: { value: invalido } });
+      expect(screen.getByRole("alert")).toHaveTextContent("Escribe un porcentaje entre 0 y 100.");
+      expect(screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0]).toBeDisabled();
+    }
+    expect(screen.queryByText(/Venta bruta/)).toBeNull();
+    expect(mocks.registerPointCut).not.toHaveBeenCalled();
+    // Al corregir el porcentaje, el resumen y el botón vuelven.
+    fireEvent.change(screen.getByLabelText("Comisión (%)"), { target: { value: "10" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Comisión (10%)").closest("div")?.textContent).toContain("$10.00");
+    expect(screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0]).toBeEnabled();
+  });
+});
+
 it("separa el inventario, los cortes y los exhibidores en la ficha", () => {
   state.points = [{ id: "store_olivia__centro", storeId: "store_olivia", name: "Centro", active: true, createdAt: NOW, updatedAt: NOW }];
   mount();
