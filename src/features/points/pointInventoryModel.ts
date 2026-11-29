@@ -171,10 +171,14 @@ export type SelectionDraft = {
   byPrice: Record<string, Record<string, string>>;
 };
 
-/** Digits text → integer ≥ 0 ("" and garbage are 0 — never NaN in state). */
-function parseQty(text: string | undefined): number {
-  const value = Number(text ?? "");
-  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+/** Digits text → whole pieces ≥ 0; empty is 0. Null when the text is not a
+ * whole number (#597 «validar enteros»): a capture is never floored in
+ * silence — it is named as a problem so the operator corrects it. */
+function wholeQty(text: string | undefined): number | null {
+  const raw = (text ?? "").trim();
+  if (raw === "") return 0;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 /**
@@ -193,9 +197,14 @@ export function resolveSelection(rows: InventoryRow[], draft: SelectionDraft): P
   let unpricedUnits = 0;
 
   for (const [key, qtyText] of Object.entries(draft.qty)) {
-    const qty = parseQty(qtyText);
     const row = byKey.get(key);
-    if (!row || qty <= 0) continue;
+    if (!row) continue;
+    const qty = wholeQty(qtyText);
+    if (qty === null) {
+      problems.push(`${row.label}: escribe una cantidad entera (dice «${(qtyText ?? "").trim()}»).`);
+      continue;
+    }
+    if (qty <= 0) continue;
     units += qty;
     const dimension = dimensionTotals.get(row.key) ?? {
       productId: row.productId,
@@ -222,7 +231,11 @@ export function resolveSelection(rows: InventoryRow[], draft: SelectionDraft): P
     let assigned = 0;
     for (const priceText of Object.keys(split)) {
       const priceCents = Number(priceText);
-      const priceQty = parseQty(split[priceText]);
+      const priceQty = wholeQty(split[priceText]);
+      if (priceQty === null) {
+        problems.push(`${row.label}: escribe una cantidad entera (dice «${split[priceText].trim()}»).`);
+        continue;
+      }
       if (priceQty <= 0 || !row.distinctPrices.includes(priceCents)) continue;
       assigned += priceQty;
       const capacity = availableAtPrice(row, priceCents);

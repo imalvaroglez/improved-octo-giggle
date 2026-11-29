@@ -264,5 +264,27 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     fireEvent.change(qty, { target: { value: "2.7" } });
     expect(qty.value).toBe("2.7");
     expect(qty.getAttribute("inputmode")).toBe("numeric");
+    // #597 «validar enteros»: the capture is never floored in silence.
+    expect(screen.getByRole("alert")).toHaveTextContent("Cartera de piel: escribe una cantidad entera (dice «2.7»).");
+    expect(screen.getByRole("button", { name: "Registrar corte" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retirar al almacén" })).toBeDisabled();
+    fireEvent.change(qty, { target: { value: "2" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Registrar corte" })).toBeEnabled();
+  });
+
+  it("una baja que choca con la venta de su propia fila explica el conflicto", () => {
+    mountInventory({ entries: [entryOf("e1", { quantity: 1 })] });
+    fireEvent.click(selectRow("Cartera de piel")); // la venta arranca en 1
+    fireEvent.click(screen.getAllByRole("button", { name: "Detalles" })[0]);
+    fireEvent.change(screen.getAllByLabelText("Piezas de baja")[0], { target: { value: "1" } });
+    fireEvent.change(screen.getAllByLabelText("Motivo de la baja")[0], { target: { value: "Daño" } });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "La venta y la baja de Cartera de piel suman 2 piezas y sólo hay 1 disponible."
+    );
+    fireEvent.change(rowQty("Cartera de piel"), { target: { value: "0" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Registrar corte" })).toBeEnabled();
   });
 });

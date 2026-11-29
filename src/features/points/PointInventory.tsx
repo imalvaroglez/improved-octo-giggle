@@ -247,6 +247,12 @@ export function PointInventory({
   const badLoss = activeLosses.find(({ row, count, reason }) =>
     !reason || !Number.isSafeInteger(count) || count <= 0 || count + Number(qty[row.key]) > row.available
   );
+  // The clash with the row's own sale has its own explanation: quantity and
+  // motive are fine, the two together exceed what the row holds.
+  const lossClash = activeLosses.find(
+    ({ row, count, reason }) =>
+      reason && Number.isSafeInteger(count) && count > 0 && count + Number(qty[row.key]) > row.available
+  );
   const writeOffs = activeLosses.map(({ row, count, reason }) => ({
     productId: row.productId,
     ...(row.variantId ? { variantId: row.variantId } : {}),
@@ -376,7 +382,13 @@ export function PointInventory({
 
   return (
     <section aria-label="Inventario del punto" className="space-y-3">
-      {badLoss && <p role="alert" className="text-sm text-danger">Revisa la cantidad y el motivo de la baja de {badLoss.row.label}.</p>}
+      {badLoss && (
+        <p role="alert" className="text-sm text-danger">
+          {lossClash
+            ? `La venta y la baja de ${lossClash.row.label} suman ${count(lossClash.count + Number(qty[lossClash.row.key]), "pieza", "piezas")} y sólo hay ${count(lossClash.row.available, "disponible", "disponibles")}.`
+            : `Revisa la cantidad y el motivo de la baja de ${badLoss.row.label}.`}
+        </p>
+      )}
       <div className="grid grid-cols-2 gap-2">
         <div className="col-span-2">
           <TextField

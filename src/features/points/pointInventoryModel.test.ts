@@ -166,6 +166,24 @@ describe("resolveSelection · selección contextual", () => {
     expect(selection.lines).toEqual([{ productId: "p_cartera", markedPriceCents: 21500, quantity: 1 }]);
   });
 
+  it("cantidades que no son enteros se señalan y nunca se recortan en silencio (#597 validar enteros)", () => {
+    for (const text of ["2.7", "abc", "-3", "1,5"]) {
+      const selection = resolveSelection(single, { qty: { [single[0].key]: text }, byPrice: {} });
+      expect(selection.problems[0]).toContain("cantidad entera");
+      expect(selection.lines).toEqual([]);
+      expect(selection.units).toBe(0);
+      expect(selection.grossCents).toBe(0);
+    }
+    // A whole number written with decimals is still whole; empty is zero.
+    expect(resolveSelection(single, { qty: { [single[0].key]: "2.0" }, byPrice: {} }).lines).toHaveLength(1);
+    expect(resolveSelection(single, { qty: { [single[0].key]: "" }, byPrice: {} }).units).toBe(0);
+    // The per-price split follows the same rule.
+    const key = multi[0].key;
+    const split = resolveSelection(multi, { qty: { [key]: "2" }, byPrice: { [key]: { "21500": "1.5", "22000": "1" } } });
+    expect(split.problems.some((problem) => problem.includes("cantidad entera"))).toBe(true);
+    expect(split.lines).toEqual([{ productId: "p_cartera", markedPriceCents: 22000, quantity: 1 }]);
+  });
+
   it("disponibilidad insuficiente (p. ej. concurrente) produce problema explícito", () => {
     const key = multi[0].key;
     const selection = resolveSelection(multi, { qty: { [key]: "6" }, byPrice: {} });
