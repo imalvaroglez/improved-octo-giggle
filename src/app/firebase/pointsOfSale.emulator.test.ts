@@ -3,7 +3,7 @@ import { initializeTestEnvironment, type RulesTestEnvironment, type RulesTestCon
 import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } from "firebase/firestore";
 import { readFileSync } from "node:fs";
 
-import { renamePointTx } from "./firestoreData";
+import { createPointTx, renamePointTx } from "./firestoreData";
 
 const runtime = vi.hoisted(() => ({ db: null as ReturnType<RulesTestContext["firestore"]> | null }));
 vi.mock("./config", async (importOriginal) => ({
@@ -144,6 +144,18 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 puntos de venta (reg
       id: "pt-store__intruso", storeId: "pt-store", name: "Intruso", active: true,
     })).rejects.toThrow();
     await expect(updateDoc(doc(foreign, "points/pt-store__mostrador"), { name: "Ajeno" })).rejects.toThrow();
+  });
+
+  it("reintentar un alta confirmada no reemplaza la configuración más reciente", async () => {
+    const owner = env.authenticatedContext("pt-owner").firestore();
+    runtime.db = owner;
+    const original = { id: "pt-store__new-intent", storeId: "pt-store", active: true, name: "Mesa del fondo",
+      commissionRate: 0.2, createdAt: "2026-11-21T00:00:00Z", updatedAt: "2026-11-21T00:00:00Z" };
+    const ref = doc(owner, "points", original.id);
+    expect(await createPointTx(original)).toEqual(original);
+    await updateDoc(ref, { commissionRate: 0 });
+    expect(await createPointTx(original)).toMatchObject({ id: original.id, commissionRate: 0 });
+    expect((await getDoc(ref)).data()).toMatchObject({ name: original.name, commissionRate: 0 });
   });
 
   it("renombrar escribe el nombre sin alterar configuración reciente ni evidencia", async () => {

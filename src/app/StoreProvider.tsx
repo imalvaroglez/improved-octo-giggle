@@ -72,6 +72,7 @@ import {
   loadCardPayments,
   saveCardPayment,
   convertOrderToFirstSurtidoTx,
+  createPointTx,
   renamePointTx,
 } from "./firebase/firestoreData";
 import { effectiveOrderStatus, migrateOrder, paymentStatusForOrder } from "../lib/orders";
@@ -1737,9 +1738,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // through their transactions and land via the entity listeners.
     savePoint: async (point) => {
       requireAuthenticatedUser();
-      const stamped = { ...point, updatedAt: nowIso() };
-      await persistEntity("points", stamped);
-      dispatch({ type: "UPSERT_POINT", point: stamped });
+      const created = await createPointTx(point);
+      dispatch({ type: "UPSERT_POINT", point: created });
     },
     renamePoint: async (input) => {
       requireAuthenticatedUser();

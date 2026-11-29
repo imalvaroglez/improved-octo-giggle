@@ -294,6 +294,25 @@ export function projectAdminStore(store: { id: string } & Record<string, unknown
 }
 
 /** Upsert a single entity doc. */
+export async function createPointTx(point: PointOfSale): Promise<PointOfSale> {
+  const { db } = getFirebase();
+  const { id, ...values } = point;
+  const ref = doc(db, "points", id);
+
+  return runTransaction(db, async (tx) => {
+    const snapshot = await tx.get(ref);
+    const current = snapshot.data() as PointOfSale | undefined;
+    if (!current) {
+      tx.set(ref, stripUndefined(values));
+      return point;
+    }
+    if (current.storeId !== point.storeId || current.name !== point.name) {
+      throw new Error("No se pudo recuperar este intento de alta.");
+    }
+    return { ...current, id };
+  });
+}
+
 export async function renamePointTx(input: {
   storeId: string;
   pointId: string;

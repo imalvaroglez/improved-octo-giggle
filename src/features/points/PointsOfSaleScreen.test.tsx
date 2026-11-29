@@ -268,6 +268,45 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(mocks.savePoint).not.toHaveBeenCalled();
   });
 
+  it("bloquea el cierre del diálogo mientras el renombre se guarda", () => {
+    state.points = [{ id: "store_olivia__p", storeId: "store_olivia", name: "Vitrina centro",
+      active: true, createdAt: NOW, updatedAt: NOW }];
+    mocks.renamePoint.mockReturnValueOnce(new Promise(() => {}));
+    mount();
+    fireEvent.click(screen.getByText("Vitrina centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    fireEvent.change(screen.getByLabelText(/Nombre del punto/), { target: { value: "Otro nombre" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+
+    expect(screen.getByRole("button", { name: "Cancelar" })).toBeDisabled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Editar punto" })).toBeInTheDocument();
+  });
+
+  it("reintentar la captura después de un error conserva la identidad del alta", async () => {
+    mocks.savePoint.mockRejectedValueOnce(new Error("unavailable"));
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "Vitrina centro" } });
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+    await screen.findByText(/No se pudo crear/);
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+    await screen.findByText(/creado/i);
+    expect(mocks.savePoint.mock.calls[0][0].id).toBe(mocks.savePoint.mock.calls[1][0].id);
+  });
+
+  it("después de recargar, un punto activo con el mismo nombre evita un alta duplicada", async () => {
+    state.points = [{ id: "store_olivia__point_exists", storeId: "store_olivia", name: "Vitrina centro",
+      active: true, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "vitrina centro" } });
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+
+    expect(await screen.findByText(/Ya existe un punto activo/)).toBeInTheDocument();
+    expect(mocks.savePoint).not.toHaveBeenCalled();
+  });
+
   it("#581: cancelar el renombre no toca el punto", async () => {
     state.points = [
       { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
@@ -278,7 +317,7 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     fireEvent.change(screen.getByLabelText(/Nombre del punto/), { target: { value: "Otro" } });
     fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
     await waitFor(() => expect(screen.queryByLabelText("Nombre del punto")).toBeNull());
-    expect(mocks.savePoint).not.toHaveBeenCalled();
+    expect(mocks.renamePoint).not.toHaveBeenCalled();
   });
 
   it("un punto con entradas muestra piezas y valores; el costo pendiente se nombra", () => {
