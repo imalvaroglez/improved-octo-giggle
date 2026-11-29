@@ -54,6 +54,16 @@ async function readPoint(tx, db, storeId, pointId) {
   return snap;
 }
 
+/** #598: the selection travels as the allocations the operator reviewed. A
+ * malformed expectation is refused as an argument, never compared as if it
+ * were one. */
+function validExpectedGroups(groups) {
+  return Array.isArray(groups) && groups.every((group) =>
+    Number.isSafeInteger(group?.lineIndex) && Array.isArray(group?.allocations) &&
+    group.allocations.every((allocation) =>
+      typeof allocation?.entryId === "string" && Number.isSafeInteger(allocation.quantity) && allocation.quantity > 0));
+}
+
 function validateLines(lines, writeOffs) {
   for (const line of lines ?? []) {
     if (typeof line?.productId !== "string" || !line.productId) {
@@ -160,16 +170,13 @@ export const registerPointCut = onCall(
         [expectedSaleAllocations, plan.saleAllocations], [expectedWriteOffAllocations, plan.writeOffAllocations],
       ]) {
         if (expectedGroups === undefined) continue;
+        if (!validExpectedGroups(expectedGroups)) {
+          throw new HttpsError("invalid-argument", "Revisa las entradas seleccionadas.");
+        }
         const allocationKeys = (groups) => groups.map((group) => [
           group.lineIndex, group.allocations.map(({ entryId, quantity }) => [entryId, quantity]),
         ]);
-        let expected;
-        try {
-          expected = JSON.stringify(allocationKeys(expectedGroups));
-        } catch {
-          throw new HttpsError("invalid-argument", "Revisa las entradas seleccionadas.");
-        }
-        if (expected !== JSON.stringify(allocationKeys(groups))) {
+        if (JSON.stringify(allocationKeys(expectedGroups)) !== JSON.stringify(allocationKeys(groups))) {
           throw new HttpsError("failed-precondition", "Cambió el inventario del corte. Vuelve a la selección y revisa las piezas antes de confirmar.");
         }
       }

@@ -345,7 +345,13 @@ export const withdrawFromPoint = onCall(
         units += line.qty;
       }
       if (expectedAllocations !== undefined) {
-        if (!Array.isArray(expectedAllocations) || expectedAllocations.length !== consumption.size ||
+        // #598: the preview travels as the allocations the operator reviewed. A
+        // malformed expectation is refused as an argument, never read as a match.
+        if (!Array.isArray(expectedAllocations) || expectedAllocations.some((allocation) =>
+          typeof allocation?.entryId !== "string" || !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0)) {
+          throw new HttpsError("invalid-argument", "Revisa las piezas seleccionadas.");
+        }
+        if (expectedAllocations.length !== consumption.size ||
           new Set(expectedAllocations.map((allocation) => allocation?.entryId)).size !== consumption.size ||
           expectedAllocations.some((allocation) => !allocation || consumption.get(allocation.entryId) !== allocation.quantity)) {
           throw new HttpsError("failed-precondition", "Cambiaron las entradas del retiro. Vuelve a la selección y revisa las piezas.");

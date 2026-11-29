@@ -4,7 +4,7 @@
 // Retirar returns sellable pieces to their exact variant (FIFO over entries).
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { connectFirestoreEmulator, doc, getDoc, setDoc } from "firebase/firestore";
+import { connectFirestoreEmulator, doc, getDoc, setDoc, type Firestore } from "firebase/firestore";
 import { initializeFirestore } from "firebase/firestore";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
@@ -319,5 +319,100 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
       storeId: "pt-store", pointId: PT, intentId: "ret-x",
       lines: [{ productId: "p1", qty: 1 }],
     })).rejects.toThrow();
+  });
+});
+
+// #598 — the server half of «retirar desde el inventario»: the selection
+// travels as the FIFO allocations the operator reviewed, and the callable
+// revalidates them against the fresh entries INSIDE the transaction. Own store
+// and point, so nothing here depends on the order of the suite above.
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del retiro (withdrawFromPoint)", () => {
+  let env2: RulesTestEnvironment;
+  let reader: Firestore;
+  let operator: { app: FirebaseApp; uid: string };
+  const STORE = "rw-store";
+  const RW = "rw-store__mostrador";
+  const LOTS = ["pe-rw-a", "pe-rw-b"];
+  const consumed = async () =>
+    Promise.all(LOTS.map((id) => getDoc(doc(reader, `pointEntries/${id}`)).then((snap) => snap.data()!.consumedQty)));
+  const onHand = async () => (await getDoc(doc(reader, "products/rw-p1"))).data()!.quantityOnHand;
+  const retiroDoc = async (id: string) => getDoc(doc(reader, `pointOperations/${id}`)).then((snap) => snap.data());
+  const withdraw = (data: Record<string, unknown>) =>
+    callStock(operator.app, "withdrawFromPoint", { storeId: STORE, pointId: RW, ...data });
+  const resData = (res: { data: unknown }) => res.data as Record<string, unknown>;
+
+  beforeAll(async () => {
+    env2 = await initializeTestEnvironment({
+      projectId: "store-os-dev",
+      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+    });
+    operator = await emulatedClientApp(`rw-op-${Date.now()}`);
+    // The test environment's client carries its own Firestore types.
+    reader = env2.authenticatedContext("rw-user").firestore() as unknown as Firestore;
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "users/rw-user"), { role: "member" });
+      await setDoc(doc(fs, `adminStores/${STORE}`), { ownerUid: "rw-user", memberUids: ["rw-user", operator.uid] });
+      await setDoc(doc(fs, `points/${RW}`), {
+        id: RW, storeId: STORE, name: "Mostrador", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "products/rw-p1"), {
+        storeId: STORE, name: "Perfume", sku: "RW1", category: "perfume", isPublic: true,
+        cost: 400, prices: { t_retail: 950 }, quantityOnHand: 10, createdAt: NOW, updatedAt: NOW,
+      });
+      // Two deliveries of the same design: FIFO takes the oldest first.
+      await setDoc(doc(fs, "pointEntries/pe-rw-a"), {
+        id: "pe-rw-a", storeId: STORE, pointId: RW, productId: "rw-p1", productName: "Perfume",
+        entryDate: "2026-11-01", quantity: 4, consumedQty: 0, markedPriceCents: 9500, unitCostCents: 40000, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-rw-b"), {
+        id: "pe-rw-b", storeId: STORE, pointId: RW, productId: "rw-p1", productName: "Perfume",
+        entryDate: "2026-11-05", quantity: 4, consumedQty: 0, markedPriceCents: 9500, unitCostCents: 40000, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+  });
+  afterAll(async () => {
+    await env2?.cleanup();
+  });
+
+  it("vista previa que coincide: retira de la entrega revisada y devuelve al almacén una sola vez", async () => {
+    const res = await withdraw({
+      intentId: "rw-ok", lines: [{ productId: "rw-p1", qty: 3 }], expectedAllocations: [{ entryId: "pe-rw-a", quantity: 3 }],
+    });
+    expect(resData(res)).toMatchObject({ withdrawn: true, units: 3 });
+    expect(await consumed()).toEqual([3, 0]);
+    expect(await onHand()).toBe(13);
+    expect((await retiroDoc("reti_rw-ok"))!.entryAllocations).toEqual([{ entryId: "pe-rw-a", quantity: 3 }]);
+  });
+
+  it("vista previa repetida tras un cambio de inventario: rechaza sin mover piezas ni almacén", async () => {
+    // One piece is left of the first delivery: taking 2 now uses one of each.
+    await expect(withdraw({
+      intentId: "rw-stale", lines: [{ productId: "rw-p1", qty: 2 }], expectedAllocations: [{ entryId: "pe-rw-a", quantity: 2 }],
+    })).rejects.toThrow(/Cambiaron las entradas del retiro/);
+    expect(await retiroDoc("reti_rw-stale")).toBeUndefined();
+    expect(await consumed()).toEqual([3, 0]);
+    expect(await onHand()).toBe(13);
+  });
+
+  it("asignaciones esperadas mal formadas: rechazo de argumentos y sin cambios", async () => {
+    const malformed = [[{}], [null], [5], ["x"], {}, [[{ entryId: "pe-rw-a" }]], [{ quantity: 1 }], [{ entryId: "pe-rw-a", quantity: 0 }]];
+    for (const [index, expected] of malformed.entries()) {
+      await expect(withdraw({ intentId: `rw-bad-${index}`, lines: [{ productId: "rw-p1", qty: 1 }], expectedAllocations: expected }))
+        .rejects.toThrow(/Revisa las piezas seleccionadas/);
+      expect(await retiroDoc(`reti_rw-bad-${index}`)).toBeUndefined();
+    }
+    expect(await consumed()).toEqual([3, 0]);
+    expect(await onHand()).toBe(13);
+  });
+
+  it("el reintento con la misma intención responde ya aplicado sin volver a tocar el almacén", async () => {
+    const res = await withdraw({
+      intentId: "rw-ok", lines: [{ productId: "rw-p1", qty: 3 }], expectedAllocations: [{ entryId: "pe-rw-a", quantity: 3 }],
+    });
+    expect(resData(res)).toMatchObject({ withdrawn: false, alreadyWithdrawn: true, units: 3 });
+    expect(await consumed()).toEqual([3, 0]);
+    expect(await onHand()).toBe(13);
   });
 });

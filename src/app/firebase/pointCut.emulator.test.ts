@@ -4,7 +4,7 @@
 // production would. The happy path is the issue's own worked example.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { connectFirestoreEmulator, deleteDoc, doc, getDoc, setDoc } from "firebase/firestore";
+import { connectFirestoreEmulator, deleteDoc, doc, getDoc, setDoc, type Firestore } from "firebase/firestore";
 import { initializeFirestore } from "firebase/firestore";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
@@ -936,5 +936,154 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(resData(await annul(point, "corte_s0", "s_annul"))).toMatchObject({ registered: true });
       expect((await entryOf("pe594s")).consumedQty).toBe(1);
     });
+  });
+});
+
+// #598 — the server half of «vender desde el inventario»: the operator's
+// selection travels as the allocations she reviewed, and the callable
+// revalidates them against the fresh plan INSIDE the transaction (a concurrent
+// move refuses the cut instead of selling other pieces). Own store and point,
+// so nothing here depends on the order of the suite above.
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación de asignaciones y observaciones (registerPointCut)", () => {
+  let env2: RulesTestEnvironment;
+  let reader: Firestore;
+  let operator: { app: FirebaseApp; uid: string };
+  const STORE = "rx-store";
+  const RX = "rx-store__vitrina";
+  const base = { storeId: STORE, pointId: RX, effectiveDate: "2026-11-21", commissionRate: 0.2 };
+  // Lots: «Collar» arrived twice at two prices, «Aretes» once.
+  const LOTS = ["pe-rx-a", "pe-rx-b", "pe-rx-c"];
+  const consumed = async () =>
+    Promise.all(LOTS.map((id) => getDoc(doc(reader, `pointEntries/${id}`)).then((snap) => snap.data()!.consumedQty)));
+  const corteDoc = async (id: string) => getDoc(doc(reader, `pointOperations/${id}`)).then((snap) => snap.data());
+  const sale = { productId: "p1", markedPriceCents: 10000, soldQty: 1 };
+
+  beforeAll(async () => {
+    env2 = await initializeTestEnvironment({
+      projectId: "store-os-dev",
+      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+    });
+    operator = await emulatedClientApp(`rx-op-${Date.now()}`);
+    // The test environment's client carries its own Firestore types.
+    reader = env2.authenticatedContext("rx-user").firestore() as unknown as Firestore;
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "users/rx-user"), { role: "member" });
+      await setDoc(doc(fs, `adminStores/${STORE}`), { ownerUid: "rx-user", memberUids: ["rx-user", operator.uid] });
+      await setDoc(doc(fs, `points/${RX}`), {
+        id: RX, storeId: STORE, name: "Vitrina", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      const lot = (id: string, productId: string, productName: string, entryDate: string, markedPriceCents: number) =>
+        setDoc(doc(fs, `pointEntries/${id}`), {
+          id, storeId: STORE, pointId: RX, productId, productName, entryDate,
+          quantity: 4, consumedQty: 0, markedPriceCents, unitCostCents: 4000, createdAt: NOW, updatedAt: NOW,
+        });
+      await lot("pe-rx-a", "p1", "Collar", "2026-11-01", 10000);
+      await lot("pe-rx-b", "p1", "Collar", "2026-11-05", 12000);
+      await lot("pe-rx-c", "p2", "Aretes", "2026-11-02", 10000);
+    });
+  });
+  afterAll(async () => {
+    await env2?.cleanup();
+  });
+
+  it("venta: las asignaciones que coinciden con lo revisado registran y consumen de esa entrega", async () => {
+    const expected = [{ lineIndex: 0, allocations: [{ entryId: "pe-rx-a", quantity: 3 }] }];
+    const res = await callCut(operator.app, "registerPointCut", {
+      ...base, intentId: "rx-sale-ok", lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 3 }],
+      expectedSaleAllocations: expected,
+    });
+    expect(resData(res)).toMatchObject({ registered: true, corteId: "corte_rx-sale-ok" });
+    expect(await consumed()).toEqual([3, 0, 0]);
+    const corte = (await corteDoc("corte_rx-sale-ok"))!;
+    expect(corte.saleAllocations).toEqual(expected);
+    expect(corte.writeOffAllocations).toEqual([]);
+  });
+
+  it("venta: una vista previa desactualizada (otra entrega u otra cantidad) se rechaza y no cambia nada", async () => {
+    const stale = [
+      // The $120 lot, not the $100 one the line sells at.
+      [{ lineIndex: 0, allocations: [{ entryId: "pe-rx-b", quantity: 1 }] }],
+      // Another quantity than the one reviewed.
+      [{ lineIndex: 0, allocations: [{ entryId: "pe-rx-a", quantity: 2 }] }],
+    ];
+    for (const [index, expected] of stale.entries()) {
+      await expect(callCut(operator.app, "registerPointCut", {
+        ...base, intentId: `rx-sale-stale-${index}`, lines: [sale], expectedSaleAllocations: expected,
+      })).rejects.toThrow(/Cambió el inventario del corte/);
+      expect(await corteDoc(`corte_rx-sale-stale-${index}`)).toBeUndefined();
+    }
+    expect(await consumed()).toEqual([3, 0, 0]);
+  });
+
+  it("asignaciones esperadas mal formadas: rechazo de argumentos y sin cambios", async () => {
+    const malformed = [{}, null, 5, "x", [null], [{ lineIndex: 0 }], [[]], [{ lineIndex: 0, allocations: [{}] }]];
+    for (const [index, expected] of malformed.entries()) {
+      await expect(callCut(operator.app, "registerPointCut", {
+        ...base, intentId: `rx-sale-bad-${index}`, lines: [sale], expectedSaleAllocations: expected,
+      })).rejects.toThrow(/Revisa las entradas seleccionadas/);
+      expect(await corteDoc(`corte_rx-sale-bad-${index}`)).toBeUndefined();
+    }
+    expect(await consumed()).toEqual([3, 0, 0]);
+  });
+
+  it("bajas: la asignación que coincide registra; una desactualizada se rechaza sin cambiar nada", async () => {
+    // A baja takes the oldest pieces whatever their price: one is left of the
+    // first delivery, so two come one from each delivery.
+    const loss = { productId: "p1", markedPriceCents: 10000, qty: 2, reason: "Rota en vitrina" };
+    const res = await callCut(operator.app, "registerPointCut", {
+      ...base, intentId: "rx-loss-ok", lines: [], writeOffs: [loss],
+      expectedWriteOffAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-rx-a", quantity: 1 }, { entryId: "pe-rx-b", quantity: 1 }] }],
+    });
+    expect(resData(res)).toMatchObject({ registered: true });
+    expect(await consumed()).toEqual([4, 1, 0]);
+
+    await expect(callCut(operator.app, "registerPointCut", {
+      ...base, intentId: "rx-loss-stale", lines: [], writeOffs: [loss],
+      expectedWriteOffAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-rx-a", quantity: 2 }] }],
+    })).rejects.toThrow(/Cambió el inventario del corte/);
+    expect(await corteDoc("corte_rx-loss-stale")).toBeUndefined();
+    expect(await consumed()).toEqual([4, 1, 0]);
+  });
+
+  it("observaciones: se guardan recortadas; más de 500 caracteres o un tipo distinto se rechazan; sólo espacios no se guardan", async () => {
+    const lines = [{ productId: "p2", markedPriceCents: 10000, soldQty: 1 }];
+    await callCut(operator.app, "registerPointCut", { ...base, intentId: "rx-obs-ok", lines, observations: "  Cliente recogió en la tarde  " });
+    expect((await corteDoc("corte_rx-obs-ok"))!.observations).toBe("Cliente recogió en la tarde");
+
+    await callCut(operator.app, "registerPointCut", { ...base, intentId: "rx-obs-500", lines, observations: "a".repeat(500) });
+    expect((await corteDoc("corte_rx-obs-500"))!.observations).toHaveLength(500);
+
+    const rejected = ["a".repeat(501), 25, ["una"], { text: "x" }];
+    for (const [index, observations] of rejected.entries()) {
+      await expect(callCut(operator.app, "registerPointCut", {
+        ...base, intentId: `rx-obs-bad-${index}`, lines, observations,
+      })).rejects.toThrow(/hasta 500 caracteres/);
+      expect(await corteDoc(`corte_rx-obs-bad-${index}`)).toBeUndefined();
+    }
+
+    await callCut(operator.app, "registerPointCut", { ...base, intentId: "rx-obs-blank", lines, observations: "   " });
+    expect(await corteDoc("corte_rx-obs-blank")).not.toHaveProperty("observations");
+    // Three cuts of one «Aretes» each.
+    expect(await consumed()).toEqual([4, 1, 3]);
+  });
+
+  it("un cliente sin asignaciones esperadas (versión anterior en caché) todavía registra con el FIFO del servidor", async () => {
+    const res = await callCut(operator.app, "registerPointCut", {
+      ...base, intentId: "rx-legacy", lines: [{ productId: "p2", markedPriceCents: 10000, soldQty: 1 }],
+    });
+    expect(resData(res)).toMatchObject({ registered: true });
+    expect((await corteDoc("corte_rx-legacy"))!.saleAllocations)
+      .toEqual([{ lineIndex: 0, allocations: [{ entryId: "pe-rx-c", quantity: 1 }] }]);
+  });
+
+  it("el reintento de la misma intención responde ya registrado sin volver a consumir", async () => {
+    const res = await callCut(operator.app, "registerPointCut", {
+      ...base, intentId: "rx-legacy", lines: [{ productId: "p2", markedPriceCents: 10000, soldQty: 1 }],
+      expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-rx-c", quantity: 1 }] }],
+    });
+    expect(resData(res)).toMatchObject({ registered: false, alreadyRegistered: true });
+    expect(await consumed()).toEqual([4, 1, 4]);
   });
 });
