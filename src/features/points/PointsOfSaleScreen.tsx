@@ -24,7 +24,7 @@ import {
   TextField,
   useToast,
 } from "../../design-system";
-import { looseText } from "../../lib/text";
+import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
@@ -530,7 +530,7 @@ export function PointsOfSaleScreen() {
 
   async function createPoint() {
     const clean = name.trim();
-    if (busy || !clean || !storeId) return;
+    if (busy || !hasVisibleText(name) || !storeId) return;
     const attempt = creationAttempt.current;
     setBusy(true);
     try {
@@ -1520,7 +1520,7 @@ export function PointsOfSaleScreen() {
         footer={
           <>
             <Button variant="ghost" disabled={busy} onClick={closeCreation}>Cancelar</Button>
-            <Button disabled={busy || !name.trim()} onClick={() => void createPoint()}>Crear punto</Button>
+            <Button disabled={busy || !hasVisibleText(name)} onClick={() => void createPoint()}>Crear punto</Button>
           </>
         }
       >
@@ -1625,11 +1625,11 @@ export function PointsOfSaleScreen() {
           <>
             <Button variant="ghost" disabled={busy} onClick={() => setEditingPoint(null)}>Cancelar</Button>
             <Button
-              disabled={busy || !editName.trim() || editName.trim() === editingPoint?.expectedName}
+              disabled={busy || !hasVisibleText(editName) || editName.trim() === editingPoint?.expectedName}
               onClick={() => {
                 if (!openPoint || editingPoint?.id !== openPoint.id) return;
                 const clean = editName.trim();
-                if (!clean || clean === editingPoint.expectedName) return;
+                if (!hasVisibleText(editName) || clean === editingPoint.expectedName) return;
                 setBusy(true);
                 (async () => {
                   try {
