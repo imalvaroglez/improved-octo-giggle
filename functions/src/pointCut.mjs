@@ -135,6 +135,7 @@ export const registerPointCut = onCall(
       const opRef = db.collection("pointOperations").doc(opId);
       const saved = await tx.get(opRef);
       if (saved.exists) {
+        checkIntent(saved, storeId, pointId);
         return { registered: false, alreadyRegistered: true, corteId: opId, totals: saved.get("totals") };
       }
       // #524 QA r2/M1: idempotency runs BEFORE the sealed-month guard — a
@@ -219,6 +220,7 @@ export const registerPointCutPayment = onCall(
       const paymentRef = db.collection("pointOperations").doc(paymentOpId);
       const savedPayment = await tx.get(paymentRef);
       if (savedPayment.exists) {
+        checkIntent(savedPayment, storeId, pointId, corteId);
         return { registered: false, alreadyRegistered: true, amountCents: savedPayment.get("amountCents") };
       }
       // #524 QA r2/M1: idempotency first; the sealed guard follows.
@@ -346,7 +348,8 @@ function cutLossKey(line) {
 }
 
 function checkIntent(snap, storeId, pointId, corteId) {
-  if (snap.get("storeId") !== storeId || snap.get("pointId") !== pointId || snap.get("corteId") !== corteId) {
+  if (snap.get("storeId") !== storeId || snap.get("pointId") !== pointId ||
+      (corteId !== undefined && snap.get("corteId") !== corteId)) {
     throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
   }
 }
