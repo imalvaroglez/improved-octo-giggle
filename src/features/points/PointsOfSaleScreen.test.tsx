@@ -9,6 +9,7 @@ import { resetListRestoreForTests } from "../../lib/listRestore";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, cleanup, within, waitFor } from "@testing-library/react";
 import { PointNameTakenError } from "../../app/firebase/pointFunctions";
+import { PointCommissionRefusal } from "../../app/firebase/firestoreData";
 import { PointsOfSaleScreen } from "./PointsOfSaleScreen";
 import { ToastProvider } from "../../design-system";
 import { fixtureState } from "../../lib/testFixtures";
@@ -29,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   confirmExhibitorCost: vi.fn(),
   withdrawPointExhibitors: vi.fn(),
   closes: [] as Array<{ period: string }>,
+  updatePointCommission: vi.fn(),
 }));
 
 vi.mock("../../app/firebase/firestoreData", async (importOriginal) => {
@@ -36,6 +38,7 @@ vi.mock("../../app/firebase/firestoreData", async (importOriginal) => {
   return {
     ...actual,
     loadClosesForStore: vi.fn(async () => mocks.closes as never[]),
+    updatePointCommission: mocks.updatePointCommission,
   };
 });
 vi.mock("../../app/StoreProvider", async (importOriginal) => {
@@ -171,6 +174,8 @@ beforeEach(() => {
   mocks.confirmExhibitorCost.mockResolvedValue({ confirmed: 1 });
   mocks.withdrawPointExhibitors.mockReset();
   mocks.withdrawPointExhibitors.mockResolvedValue({ withdrawn: true, pieces: 1 });
+  mocks.updatePointCommission.mockReset();
+  mocks.updatePointCommission.mockResolvedValue(undefined);
   mocks.closes = [];
 });
 
@@ -2295,6 +2300,190 @@ describe("#574 × #583 cruce: visita completa y corrección desde la ficha como 
     expect(screen.queryByText("Café")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
     expect(await screen.findByText("Mostrador centro")).toBeInTheDocument();
+  });
+});
+
+// #599 — la comisión SUGERIDA del punto se edita desde la ficha y sólo aplica
+// hacia adelante: los cortes ya registrados conservan su tasa y sus importes.
+// Un rechazo se lee DENTRO del diálogo (los avisos flotantes quedan debajo
+// del velo), con la misma disciplina que «Editar punto» (#581).
+describe("#599 comisión del punto: la sugerencia se edita y sólo aplica hacia adelante", () => {
+  const PUNTO = { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW };
+  const CORTE_PASADO = {
+    id: "corte_octubre", storeId: "store_olivia", pointId: PUNTO.id, kind: "corte" as const,
+    status: "cobrado" as const, effectiveDate: "2026-10-30", commissionRate: 0.2, confirmedBy: "u1", confirmedAt: "2026-10-30T12:00:00.000Z",
+    lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }], writeOffs: [], saleAllocations: [], writeOffAllocations: [],
+    totals: { grossSaleCents: 10000, commissionCents: 2000, netCents: 8000, soldCostCents: 5000, pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 3000, remainingUnits: 9 },
+  };
+  const MOVIMIENTOS = () => [
+    mocks.registerPointCut, mocks.registerPointCutPayment, mocks.correctPointCut, mocks.annulPointCut, mocks.stockPoint,
+    mocks.withdrawFromPoint, mocks.deliverPointExhibitors, mocks.confirmExhibitorCost, mocks.withdrawPointExhibitors,
+    mocks.convertOrderToFirstSurtido, mocks.renamePoint, mocks.savePoint,
+  ];
+
+  function withPointAndPastCorte(commission: Partial<typeof PUNTO> = {}) {
+    state.points = [{ ...PUNTO, ...commission }];
+    state.pointEntries = [
+      { id: "pe1", storeId: "store_olivia", pointId: PUNTO.id, productId: "p1", productName: "Reloj Citizen", entryDate: "2026-11-01", quantity: 10, consumedQty: 1,
+        markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW, updatedAt: NOW } as PointEntry,
+    ];
+    state.pointOperations = [CORTE_PASADO];
+  }
+
+  function abrirComision() {
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Comisión del punto" }));
+    return screen.getByRole("dialog", { name: "Comisión del punto" });
+  }
+
+  it("abre con la sugerencia actual, explica que sólo aplica a cortes nuevos y guarda la tasa nueva sin tocar ningún corte", async () => {
+    withPointAndPastCorte();
+    mount();
+    const dialog = abrirComision();
+    const campo = within(dialog).getByLabelText("Comisión sugerida (%)");
+    expect(campo).toHaveValue("20");
+    // La regla está a la vista ANTES de guardar.
+    expect(within(dialog).getByText(/cortes ya registrados conservan su comisión/i)).toBeInTheDocument();
+
+    fireEvent.change(campo, { target: { value: "15,5" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    await screen.findByText(/Comisión del punto actualizada/i);
+
+    expect(mocks.updatePointCommission).toHaveBeenCalledTimes(1);
+    // Lo que viaja: el punto tal como se abrió (para detectar un cambio ajeno) y la tasa exacta.
+    expect(mocks.updatePointCommission).toHaveBeenCalledWith(
+      expect.objectContaining({ id: PUNTO.id, storeId: "store_olivia", commissionRate: 0.2 }),
+      { rate: 0.155, decimal: "0.155" },
+    );
+    // Sólo hacia adelante: ningún corte, cobro ni movimiento se reescribe.
+    for (const movimiento of MOVIMIENTOS()) expect(movimiento).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Comisión del punto" })).toBeNull());
+  });
+
+  it("la tasa nueva se sugiere en el corte siguiente; el corte pasado conserva la suya", async () => {
+    withPointAndPastCorte();
+    mount();
+    const dialog = abrirComision();
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "15,5" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    await screen.findByText(/Comisión del punto actualizada/i);
+    // El listener de puntos refresca la ficha con lo guardado.
+    state.points = [{ ...PUNTO, commissionRate: 0.155, commissionRateDecimal: "0.155" }];
+
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    expect(screen.getByLabelText("Comisión (%)")).toHaveAttribute("placeholder", "15.5");
+    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "1" } });
+    expect(screen.getByText("Comisión (15.5%)").closest("div")?.textContent).toContain("$15.50");
+    expect(screen.getByText(/Neto a cobrar/).closest("div")?.textContent).toContain("$84.50");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
+    const detalle = screen.getByRole("dialog", { name: "Detalle del corte" });
+    expect(within(detalle).getByText(/Comisión \(20%\)/)).toBeInTheDocument();
+    expect(within(detalle).getByText("$80.00")).toBeInTheDocument();
+  });
+
+  it("cero es una comisión válida", async () => {
+    withPointAndPastCorte();
+    mount();
+    const dialog = abrirComision();
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "0" } });
+    expect(within(dialog).getByRole("button", { name: "Guardar" })).toBeEnabled();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    await screen.findByText(/Comisión del punto actualizada/i);
+    expect(mocks.updatePointCommission).toHaveBeenCalledWith(expect.objectContaining({ id: PUNTO.id }), { rate: 0, decimal: "0.00" });
+  });
+
+  it("un porcentaje fuera de 0 a 100 se explica dentro del diálogo y no se guarda", () => {
+    withPointAndPastCorte();
+    mount();
+    const dialog = abrirComision();
+    for (const invalido of ["120", "abc", "-5", "58.", ""]) {
+      fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: invalido } });
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("Escribe un porcentaje entre 0 y 100.");
+      expect(within(dialog).getByRole("button", { name: "Guardar" })).toBeDisabled();
+    }
+    expect(mocks.updatePointCommission).not.toHaveBeenCalled();
+    // Corregir el dato retira el aviso.
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "12,5" } });
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Guardar" })).toBeEnabled();
+  });
+
+  it("un rechazo al guardar se lee dentro del diálogo, conserva lo capturado y acepta un reintento", async () => {
+    withPointAndPastCorte();
+    mocks.updatePointCommission.mockRejectedValueOnce(new PointCommissionRefusal("La comisión del punto cambió. Vuelve a abrir la configuración para revisarla."));
+    mocks.updatePointCommission.mockRejectedValueOnce(new Error("Missing or insufficient permissions."));
+    mount();
+    const dialog = abrirComision();
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "10" } });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("La comisión del punto cambió. Vuelve a abrir la configuración para revisarla.");
+    expect(within(dialog).getByLabelText("Comisión sugerida (%)")).toHaveValue("10");
+    expect(within(dialog).getByLabelText("Comisión sugerida (%)")).toHaveFocus();
+
+    // Un rechazo sin motivo entendible nunca llega en inglés: se explica en español.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("No se pudo guardar la comisión. Intenta de nuevo."));
+    expect(screen.queryByRole("dialog", { name: "Comisión del punto" })).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    await screen.findByText(/Comisión del punto actualizada/i);
+    expect(mocks.updatePointCommission).toHaveBeenCalledTimes(3);
+  });
+
+  it("cancelar no toca el punto", async () => {
+    withPointAndPastCorte();
+    mount();
+    const dialog = abrirComision();
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "10" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancelar" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Comisión del punto" })).toBeNull());
+    expect(mocks.updatePointCommission).not.toHaveBeenCalled();
+    // Al reabrir arranca de la sugerencia guardada, no de lo que se abandonó.
+    expect(within(abrirComision()).getByLabelText("Comisión sugerida (%)")).toHaveValue("20");
+  });
+
+  it("mientras guarda, el diálogo no se cierra ni se envía dos veces", async () => {
+    withPointAndPastCorte();
+    let release: (value: undefined) => void = () => {};
+    mocks.updatePointCommission.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    mount();
+    const dialog = abrirComision();
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "10" } });
+    const guardar = within(dialog).getByRole("button", { name: "Guardar" });
+    fireEvent.click(guardar);
+
+    expect(guardar).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Cancelar" })).toBeDisabled();
+    expect(within(dialog).getByLabelText("Comisión sugerida (%)")).toBeDisabled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(guardar);
+    expect(screen.getByRole("dialog", { name: "Comisión del punto" })).toBeInTheDocument();
+    expect(mocks.updatePointCommission).toHaveBeenCalledTimes(1);
+
+    release(undefined);
+    await screen.findByText(/Comisión del punto actualizada/i);
+    expect(mocks.updatePointCommission).toHaveBeenCalledTimes(1);
+  });
+
+  it("el diálogo abierto no viaja a la ficha de otro punto por el historial", async () => {
+    withPointAndPastCorte();
+    state.points.push({ id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina plaza", active: true, commissionRate: 0.1, createdAt: NOW, updatedAt: NOW });
+    mount();
+    const dialog = abrirComision();
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "33" } });
+
+    window.history.back();
+    fireEvent.click(await screen.findByRole("button", { name: /Vitrina plaza/ }));
+    await screen.findByRole("button", { name: "Volver a puntos" });
+    // La ficha nueva no hereda el diálogo ni lo capturado para el otro punto.
+    expect(screen.queryByRole("dialog", { name: "Comisión del punto" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Comisión del punto" }));
+    expect(within(screen.getByRole("dialog", { name: "Comisión del punto" })).getByLabelText("Comisión sugerida (%)")).toHaveValue("10");
+    expect(mocks.updatePointCommission).not.toHaveBeenCalled();
   });
 });
 

@@ -12,6 +12,7 @@ import { PendingAttemptNotice, PointInventory } from "./PointInventory";
 import type { PointSelection } from "./pointInventoryModel";
 import { StockPointDialog } from "./StockPointDialog";
 import { annulSummary, corteRefusal } from "./corteEdits";
+import { PointCommissionDialog } from "./PointCutDialogs";
 import {
   Badge,
   Button,
@@ -32,7 +33,7 @@ import {
 import { navigate } from "../../lib/router";
 import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
-import { loadClosesForStore, updatePointCommission } from "../../app/firebase/firestoreData";
+import { loadClosesForStore, PointCommissionRefusal, updatePointCommission } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
 import { orderTotals } from "../../lib/orders";
 import { formatMoneyExact, parseAmount } from "../../lib/money";
@@ -298,6 +299,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [detailCutId, setDetailCutId] = useState<string | null>(null);
   const [editingCommission, setEditingCommission] = useState<PointOfSale | null>(null);
   const [suggestedRateText, setSuggestedRateText] = useState("");
+  // #599: the save's refusal is read inside the dialog, never in a floating toast.
+  const [commissionError, setCommissionError] = useState<string | null>(null);
   const [annulling, setAnnulling] = useState<string | null>(null);
   const [annulMotive, setAnnulMotive] = useState("");
   // #594: a refusal reads INSIDE its dialog (the floating notice stays under the veil).
@@ -599,6 +602,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setEditingPoint(null);
     setEditName("");
     setSelection(null);
+    // #599: the commission dialog, the corte detail and the history filter
+    // belong to the point they were opened on.
+    setEditingCommission(null);
+    setCommissionError(null);
+    setDetailCutId(null);
+    setHistoryPeriod("");
+    setIncludeArchived(false);
     setPointTab("mercancia");
     setCutOpen(false);
     setCommissionPct("");
@@ -850,7 +860,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setEditingCommission(null);
       toast.success("Comisión del punto actualizada.");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudo guardar la comisión.");
+      // The adapter's own refusal names what to do; anything else (Firestore,
+      // network) arrives in English and gets the generic explanation.
+      setCommissionError(error instanceof PointCommissionRefusal
+        ? error.message
+        : "No se pudo guardar la comisión. Intenta de nuevo.");
     } finally {
       setBusy(false);
     }
@@ -1217,6 +1231,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 </Button>
                 <Button variant="ghost" size="sm" onClick={() => {
                   setSuggestedRateText(suggestedCommission);
+                  setCommissionError(null);
                   setEditingCommission(openPoint);
                 }}>Comisión del punto</Button>
               </div>
@@ -1656,15 +1671,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
         />
       </Dialog>
-      <Dialog open={!!editingCommission} title="Comisión del punto" onClose={() => setEditingCommission(null)}
-        footer={<>
-          <Button variant="ghost" onClick={() => setEditingCommission(null)}>Cancelar</Button>
-          <Button disabled={busy || !commissionFromPercent(suggestedRateText)} onClick={() => void saveSuggestedCommission()}>Guardar</Button>
-        </>}>
-        <TextField label="Comisión sugerida (%)" inputMode="decimal" value={suggestedRateText}
-          onChange={(event) => setSuggestedRateText(event.target.value)} />
-        <p className="mt-2 text-sm">Se usa como sugerencia para los cortes nuevos.</p>
-      </Dialog>
+      {/* #599: the suggestion travels with the point it was opened on — it
+          never edits another ficha reached through the history. */}
+      <PointCommissionDialog
+        open={editingCommission !== null && editingCommission.id === openPoint?.id}
+        value={suggestedRateText}
+        error={commissionError}
+        busy={busy}
+        unchanged={commissionFromPercent(suggestedRateText)?.rate === editingCommission?.commissionRate}
+        onChange={(value) => { setSuggestedRateText(value); setCommissionError(null); }}
+        onSave={() => void saveSuggestedCommission()}
+        onClose={() => setEditingCommission(null)}
+      />
       <Dialog open={!!detailCut} title="Detalle del corte" wide onClose={() => setDetailCutId(null)}
         footer={<Button variant="ghost" onClick={() => setDetailCutId(null)}>Cerrar</Button>}>
         {detailCut && (

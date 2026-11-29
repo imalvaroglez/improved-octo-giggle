@@ -56,6 +56,7 @@ import { reconcileIncidentMoney, restitutionReleasedCents } from "../../features
 import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOfSale, PointExhibitor, PointOperation } from "../../types";
 import { formatMoneyExact, publicPrice } from "../../lib/money";
 import { tiersForStore, defaultTier } from "../../lib/pricing";
+import type { CommissionFraction } from "../../lib/pointCutCommission";
 
 /** Private writes may succeed before this public projection is denied/fails. */
 import { emptySnapshotFromCacheIsFailure, STARTUP_LOAD_ERROR } from "./startupOutage";
@@ -623,18 +624,34 @@ function pointCloseConflict(): Error {
   return error;
 }
 
+
+/** #599: the adapter's own refusal of a commission save — Spanish and
+ * actionable. Anything else that escapes is a Firestore/network failure the
+ * dialog explains with its generic text (their messages arrive in English). */
+export class PointCommissionRefusal extends Error {}
+
+/**
+ * #599: edit the point's SUGGESTED commission. PROSPECTIVE ONLY — the write
+ * touches this one `points` doc; no corte, cobro nor movement is rewritten
+ * (each corte keeps the rate it was registered with). Optimistic on the
+ * commission the operator saw when the dialog opened: if another session
+ * changed it meanwhile, the save is refused instead of overwriting it.
+ * Firestore rules allow a store member to update a point's configuration.
+ */
 export async function updatePointCommission(
   point: Pick<PointOfSale, "id" | "storeId" | "commissionRate" | "commissionRateDecimal">,
-  commission: { rate: number; decimal: string }
+  commission: CommissionFraction
 ): Promise<void> {
   const { db } = getFirebase();
   const ref = doc(db, "points", point.id);
   await runTransaction(db, async (tx) => {
     const current = await tx.get(ref);
-    if (!current.exists() || current.get("storeId") !== point.storeId) throw new Error("No se encontró este punto.");
+    if (!current.exists() || current.get("storeId") !== point.storeId) {
+      throw new PointCommissionRefusal("No se encontró este punto. Vuelve a abrirlo para revisar su comisión.");
+    }
     if (current.get("commissionRate") !== point.commissionRate ||
       current.get("commissionRateDecimal") !== point.commissionRateDecimal) {
-      throw new Error("La comisión del punto cambió. Vuelve a abrir la configuración para revisarla.");
+      throw new PointCommissionRefusal("La comisión del punto cambió. Vuelve a abrir la configuración para revisarla.");
     }
     tx.update(ref, {
       commissionRate: commission.rate,
