@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.25.0",
+    "date": "2026.11.29",
+    "title": "La ficha de tu punto en su propia pantalla",
+    "notes": [
+      "Puntos de venta. Cada punto abre en su propia ficha, con su propia dirección en el navegador y tres secciones: Inventario, Cortes y Exhibidores. «Volver a puntos» te regresa al listado con tu búsqueda y en la posición donde lo dejaste.",
+      "La ficha muestra cuántas piezas tiene el punto, su valor al precio marcado y su valor al costo. En Inventario puedes buscar por producto o variante; en computadora las existencias se leen en una tabla con encabezados y en el celular en renglones con etiquetas claras.",
+      "«Editar punto» cambia el nombre del mismo punto sin tocar sus existencias, movimientos ni cortes. Dos puntos activos de tu tienda ya no pueden llamarse igual: si el nombre está ocupado, la app te avisa y conserva lo que escribiste."
+    ]
+  },
+  {
     "version": "1.24.4",
     "date": "2026.11.28",
     "title": "Captura más clara al surtir un punto",
