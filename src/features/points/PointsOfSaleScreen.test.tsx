@@ -3,7 +3,7 @@
 // pieces/valuation, point creation with pilot defaults, and the
 // «Usar como surtido inicial» preview + trusted conversion call.
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, within, waitFor } from "@testing-library/react";
 import { PointsOfSaleScreen } from "./PointsOfSaleScreen";
 import { ToastProvider } from "../../design-system";
 import { fixtureState } from "../../lib/testFixtures";
@@ -238,7 +238,8 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(screen.getByText(/Valor al precio marcado/)).toBeTruthy();
     fireEvent.click(screen.getByText("Mostrador centro"));
     expect(screen.getAllByText(/costo pendiente/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/3 de 5/).length).toBe(2); // una por entrada
+    // #574: una por entrada en cada presentación (tabla de escritorio + renglón móvil).
+    expect(screen.getAllByText(/3 de 5/).length).toBe(4);
   });
 });
 
@@ -920,8 +921,10 @@ describe("#569 surtido directo con variantes y captura en lote", () => {
     ]);
     expect(mocks.stockPoint.mock.calls[0][0].intentId).toBeTruthy();
     expect(mocks.stockPoint.mock.calls[0][0].pointId).toBe("store_olivia__mostrador");
-    // El punto sigue abierto tras el surtido.
-    expect(screen.getAllByText("Mostrador centro").length).toBeGreaterThan(1);
+    // #574: la ficha sigue abierta tras el surtido (la vista propia reemplaza
+    // al listado, así que el nombre aparece una vez: el título de la ficha).
+    expect(screen.getByText("Mostrador centro")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Volver a puntos" })).toBeInTheDocument();
   });
 
   it("un renglón agregado queda «Agregado» (sin duplicar) y «Quitar» lo libera", () => {
@@ -1224,5 +1227,439 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     await screen.findByText(/movimientos posteriores en este punto/i);
     // El diálogo sigue abierto con la captura: el fallo no anonada nada.
     expect((screen.getAllByLabelText("Vendidas")[0] as HTMLInputElement).value).toBe("2");
+  });
+});
+
+describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
+  const VITRINA = "store_olivia__vitrina";
+  const MOSTRADOR = "store_olivia__mostrador";
+
+  const COLLAR = "Collar Baúl Vintage con Dije de Moneda Antigua y Cadena Eslabón Largo";
+  const RELOJ = "Reloj de Bolsillo con Tapa Grabada y Cadena Extra Larga";
+  const ARETES = "Aretes Largos de Aro con Cuentas de Vidrio Soplado Artesanal";
+
+  function pointDoc(id: string, name: string) {
+    return {
+      id,
+      storeId: "store_olivia",
+      name,
+      active: true,
+      priceTierId: "t_retail",
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+  }
+
+  function entryDoc(id: string, extra: Partial<PointEntry> = {}): PointEntry {
+    return {
+      id,
+      storeId: "store_olivia",
+      pointId: VITRINA,
+      productId: "p1",
+      productName: "Producto",
+      quantity: 3,
+      consumedQty: 0,
+      markedPriceCents: 12000,
+      entryDate: "2026-11-12",
+      createdAt: NOW,
+      updatedAt: NOW,
+      ...extra,
+    } as PointEntry;
+  }
+
+  beforeEach(() => {
+    state.points = [pointDoc(VITRINA, "Vitrina fondo"), pointDoc(MOSTRADOR, "Mostrador entrada")];
+    state.pointEntries = [
+      entryDoc("e1", { productId: "p1", productName: COLLAR, variantId: "v_champan", variantColor: "Dorado champán", quantity: 5, consumedQty: 1, markedPriceCents: 22000, unitCostCents: 8000, entryDate: "2026-11-03" }),
+      entryDoc("e2", { productId: "p1", productName: COLLAR, variantId: "v_rhodium", variantColor: "Plateado rhodium", quantity: 3, markedPriceCents: 22000, unitCostCents: 8200, entryDate: "2026-11-03" }),
+      entryDoc("e3", { productId: "p_reloj", productName: RELOJ, quantity: 4, markedPriceCents: 12000, unitCostCents: 4500, entryDate: "2026-11-10" }),
+      entryDoc("e4", { productId: "p_aretes", productName: ARETES, variantId: "v_turquesa", variantColor: "Turquesa hilado a mano", quantity: 2, markedPriceCents: 9500, entryDate: "2026-11-17" }),
+      entryDoc("e5", { productId: "p_reloj", productName: RELOJ, quantity: 2, markedPriceCents: 12500, unitCostCents: 4500, entryDate: "2026-11-24" }),
+    ];
+    state.pointOperations = [];
+    state.pointExhibitors = [];
+  });
+
+  const abrirVitrina = () => {
+    fireEvent.click(screen.getByText("Vitrina fondo"));
+  };
+
+  it("1a. seleccionar un punto abre su propia ficha y «Volver a puntos» regresa al listado", () => {
+    mount();
+    expect(screen.getByText("Vitrina fondo")).toBeInTheDocument();
+    expect(screen.getByText("Mostrador entrada")).toBeInTheDocument();
+    abrirVitrina();
+    // La ficha es la vista: el otro punto ya no está a la vista.
+    expect(screen.queryByText("Mostrador entrada")).toBeNull();
+    expect(screen.getByRole("button", { name: "Volver a puntos" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    expect(screen.getByText("Mostrador entrada")).toBeInTheDocument();
+    expect(screen.getByText("Vitrina fondo")).toBeInTheDocument();
+  });
+
+  it("desde el listado desplazado abre la cabecera y vuelve al punto de origen", async () => {
+    const scroll = Object.getOwnPropertyDescriptor(window, "scrollY")!;
+    let y = 640;
+    Object.defineProperty(window, "scrollY", { get: () => y, configurable: true });
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation((position?: ScrollToOptions | number, top?: number) => {
+      y = typeof position === "number" ? (top ?? 0) : (position?.top ?? 0);
+    });
+    try {
+      mount();
+      abrirVitrina();
+      const heading = screen.getByRole("heading", { name: "Vitrina fondo" });
+      await waitFor(() => {
+        expect(y).toBe(0);
+        expect(heading).toHaveFocus();
+      });
+      y = 110;
+      fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+      await waitFor(() => {
+        expect(y).toBe(640);
+        expect(screen.getByRole("button", { name: /Vitrina fondo/ })).toHaveFocus();
+      });
+    } finally {
+      scrollTo.mockRestore();
+      Object.defineProperty(window, "scrollY", scroll);
+    }
+  });
+
+  it("busca puntos por nombre y conserva la búsqueda al abrir y volver", () => {
+    mount();
+    fireEvent.change(screen.getByLabelText("Buscar puntos"), { target: { value: "vitrina" } });
+    expect(screen.queryByText("Mostrador entrada")).toBeNull();
+    abrirVitrina();
+    expect(screen.queryByLabelText("Buscar puntos")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    const search = screen.getByLabelText("Buscar puntos");
+    expect(search).toHaveValue("vitrina");
+    expect(screen.getByRole("button", { name: /Vitrina fondo/ })).toHaveFocus();
+    fireEvent.change(search, { target: { value: "otra vitrina" } });
+    expect(screen.getByText("No hay coincidencias")).toBeInTheDocument();
+  });
+
+  it("la captura de un corte queda en blanco al cambiar de punto aunque coincidan variante y precio", () => {
+    state.pointEntries.push({ ...state.pointEntries[0], id: "same-variant", pointId: MOSTRADOR });
+    mount();
+    abrirVitrina();
+    fireEvent.click(screen.getByRole("button", { name: /^Registrar corte$/ }));
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    fireEvent.click(screen.getByRole("button", { name: /Mostrador entrada/ }));
+
+    expect(screen.queryByLabelText("Vendidas")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Registrar corte$/ }));
+    expect(screen.getByLabelText("Vendidas")).toHaveValue("");
+    expect(mocks.registerPointCut).not.toHaveBeenCalled();
+  });
+
+  it("al volver desde un punto recién creado enfoca el botón que abrió el alta", async () => {
+    mocks.savePoint.mockImplementation(async (point: { id: string }) => {
+      mocks.state!.points = [...mocks.state!.points, point as never];
+    });
+    mount();
+    const create = screen.getByRole("button", { name: "+ Nuevo punto" });
+    fireEvent.click(create);
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "Mostrador nuevo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+    await screen.findByText(/creado/i);
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await waitFor(() => expect(create).toHaveFocus());
+  });
+
+  it.each([0, 320])("1b. «Volver a puntos» restaura la posición %i tras volver al listado", async (target) => {
+    const detailScroll = target === 0 ? 48 : 0;
+    let y = target;
+    let interrupted = true;
+    const scrollTo = vi.fn(({ top = 0 }: ScrollToOptions) => {
+      y = interrupted ? detailScroll : top;
+      interrupted = false;
+    });
+    const originalScrollY = Object.getOwnPropertyDescriptor(window, "scrollY")!;
+    const originalScrollTo = Object.getOwnPropertyDescriptor(window, "scrollTo")!;
+    Object.defineProperty(window, "scrollY", { get: () => y, configurable: true });
+    Object.defineProperty(window, "scrollTo", { value: scrollTo, configurable: true });
+    try {
+      mount();
+      abrirVitrina();
+      y = detailScroll;
+      fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+      expect(scrollTo).not.toHaveBeenCalled();
+      await waitFor(() => {
+        expect(y).toBe(target);
+        expect(scrollTo.mock.calls.length).toBeGreaterThanOrEqual(2);
+      });
+    } finally {
+      Object.defineProperty(window, "scrollY", originalScrollY);
+      Object.defineProperty(window, "scrollTo", originalScrollTo);
+    }
+  });
+
+  it("1c. crear un punto desde dentro de una ficha conserva la posición del listado al volver", async () => {
+    let y = 120;
+    const landed: number[] = [];
+    Object.defineProperty(window, "scrollY", { get: () => y, configurable: true });
+    Object.defineProperty(window, "scrollTo", {
+      // Cubre ambas formas: scrollTo(x, y) (Dialog) y scrollTo({top}) (re-aterrizaje).
+      value: (arg: number | { top?: number }, second?: number) => {
+        const top = second ?? (typeof arg === "number" ? arg : (arg.top ?? 0));
+        landed.push(top);
+        y = top;
+      },
+      configurable: true,
+    });
+    mocks.savePoint.mockImplementation(async (point: { id: string }) => {
+      // Nueva referencia: el useMemo de la pantalla compara por identidad.
+      mocks.state!.points = [...mocks.state!.points, point as never];
+    });
+    mount();
+    abrirVitrina(); // guarda la posición del listado: 120
+    y = 480; // la ficha se desplazó; crear desde aquí no debe pisar el 120
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "Mostrador nuevo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+    await screen.findByText(/creado/i);
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    // El Dialog de creación restaura su propia posición (480) al cerrarse;
+    // tras «Volver a puntos» el listado queda en 120, la posición original.
+    await waitFor(() => expect(landed[landed.length - 1]).toBe(120), { timeout: 2000 });
+    Object.defineProperty(window, "scrollY", { value: 0, configurable: true });
+    Object.defineProperty(window, "scrollTo", { value: () => {}, configurable: true });
+  });
+
+  it("1d. con la captura de corte abierta sólo existe un campo «Buscar»", () => {
+    mount();
+    abrirVitrina();
+    expect(screen.getAllByLabelText("Buscar").length).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    // La captura trae su propia búsqueda: la de la ficha se retira para no
+    // convivir dos campos con la misma etiqueta.
+    expect(screen.getAllByLabelText("Buscar").length).toBe(1);
+    expect(screen.getByLabelText("Buscar").closest("div")?.textContent).not.toContain("Producto o variante");
+  });
+
+  it("2. escritorio: encabezados de columna estables y cifras a la derecha", () => {
+    mount();
+    abrirVitrina();
+    const encabezados = ["Producto y variante", "Disponibles", "Precio marcado", "Costo unitario", "Fecha de entrada"];
+    for (const nombre of encabezados) {
+      expect(screen.getByRole("columnheader", { name: nombre })).toBeInTheDocument();
+    }
+    for (const nombre of encabezados.slice(1)) {
+      expect(screen.getByRole("columnheader", { name: nombre }).className).toContain("text-right");
+    }
+    // Disponibles con consumo muestra el disponible de la entrada (4 de 5).
+    expect(screen.getAllByText(/^4( de 5)?$/).length).toBeGreaterThan(0);
+    // El costo pendiente se nombra dentro de la ficha.
+    expect(screen.getAllByText(/costo pendiente/i).length).toBeGreaterThan(0);
+  });
+
+  it("3. móvil: renglones con etiquetas claras y variante completa", () => {
+    mount();
+    abrirVitrina();
+    // Cada renglón móvil etiqueta sus cifras (además del encabezado de tabla).
+    for (const etiqueta of ["Disponibles", "Precio marcado", "Fecha de entrada"]) {
+      expect(screen.getAllByText(etiqueta).length).toBeGreaterThanOrEqual(2);
+    }
+    // Las variantes largas se leen completas en ambas presentaciones.
+    const dorado = screen.getAllByText("Dorado champán");
+    expect(dorado.length).toBeGreaterThan(0);
+    for (const elemento of dorado) {
+      expect(elemento.className).not.toContain("truncate");
+    }
+    expect(screen.getAllByText("Turquesa hilado a mano").length).toBeGreaterThan(0);
+  });
+
+  it("4a. la búsqueda de la ficha encuentra por producto o variante; sin resultados lo dice", () => {
+    mount();
+    abrirVitrina();
+    const buscar = screen.getByPlaceholderText("Producto o variante…");
+    // Por variante: sólo la entrada con esa variante.
+    fireEvent.change(buscar, { target: { value: "champan" } });
+    expect(screen.getAllByText("Dorado champán").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Plateado rhodium")).toBeNull();
+    // Por producto: ambas variantes del collar, sin el resto.
+    fireEvent.change(buscar, { target: { value: "collar baúl" } });
+    expect(screen.getAllByText("Dorado champán").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Plateado rhodium").length).toBeGreaterThan(0);
+    expect(screen.queryByText(RELOJ)).toBeNull();
+    // Sin coincidencias.
+    fireEvent.change(buscar, { target: { value: "noexiste" } });
+    expect(screen.getByText(/sin resultados/i)).toBeInTheDocument();
+  });
+
+  it("4b. abrir → leer → surtir → volver conserva contexto, totales e historial", () => {
+    mount();
+    abrirVitrina();
+    // Leer: totales del punto dentro de la ficha (15 = 4+3+4+2+2 disponibles).
+    expect(screen.getAllByText(/Valor al precio marcado/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Valor al costo/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("15 piezas")).toBeInTheDocument();
+    // Surtir: se abre el diálogo del almacén y se cancela sin mover nada.
+    fireEvent.click(screen.getByRole("button", { name: "Surtir del almacén" }));
+    const dialogo = screen.getByRole("dialog");
+    expect(dialogo).toBeInTheDocument();
+    fireEvent.click(within(dialogo).getByRole("button", { name: "Cancelar" }));
+    // La ficha sigue abierta con su historial completo.
+    expect(screen.getByRole("button", { name: "Volver a puntos" })).toBeInTheDocument();
+    expect(screen.getAllByText("Dorado champán").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Plateado rhodium").length).toBeGreaterThan(0);
+    expect(mocks.stockPoint).not.toHaveBeenCalled();
+    // Volver y reabrir: el contexto del punto se conserva.
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    expect(screen.getByText("Mostrador entrada")).toBeInTheDocument();
+    abrirVitrina();
+    expect(screen.getAllByText("Dorado champán").length).toBeGreaterThan(0);
+  });
+
+  it("regresión: la ficha vacía sigue ofreciendo su surtido inicial en la vista propia", () => {
+    mount();
+    fireEvent.click(screen.getByText("Mostrador entrada"));
+    expect(screen.getByRole("button", { name: "Volver a puntos" })).toBeInTheDocument();
+    expect(screen.getByText("Este punto todavía no tiene mercancía")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Usar como surtido inicial" })).toBeInTheDocument();
+  });
+});
+
+// #574 × #583 — regression of the crossing: the ficha became its own view
+// (#574) while «Corregir corte» and the registros landed on that same ficha
+// (#583). Both must compose: the full visita (corte → retiro → resurtido) and
+// the correction of the last eligible corte happen FROM the own view, keep it
+// open, and keep its context (historial, búsqueda, regreso al listado).
+describe("#574 × #583 cruce: visita completa y corrección desde la ficha como vista propia", () => {
+  const PUNTO = "store_olivia__mostrador";
+
+  function entrada(id: string, extra: Partial<PointEntry> = {}): PointEntry {
+    return {
+      id,
+      storeId: "store_olivia",
+      pointId: PUNTO,
+      productId: "p1",
+      productName: "Perfume",
+      quantity: 5,
+      consumedQty: 0,
+      markedPriceCents: 95000,
+      unitCostCents: 40000,
+      entryDate: "2026-11-20",
+      createdAt: NOW,
+      updatedAt: NOW,
+      ...extra,
+    } as PointEntry;
+  }
+
+  function withVisitaStock() {
+    state.points = [
+      { id: PUNTO, storeId: "store_olivia", name: "Mostrador centro", active: true, priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+      { id: "store_olivia__bodega", storeId: "store_olivia", name: "Bodega", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.pointEntries = [
+      entrada("pe-perfume"),
+      entrada("pe-cartera", { productId: "p2", variantId: "v-cafe", productName: "Cartera", variantColor: "Café", quantity: 3, consumedQty: 1, markedPriceCents: 68000, unitCostCents: 30000 }),
+    ];
+    state.pointOperations = [];
+  }
+
+  it("visita corte → retiro → resurtido: cada operación devuelve a la misma ficha y el contexto sobrevive", async () => {
+    withVisitaStock();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    const enLaFicha = () => screen.getByRole("button", { name: "Volver a puntos" });
+    expect(enLaFicha()).toBeInTheDocument();
+
+    // 1. Corte: 2 perfumes vendidos (de 5 disponibles).
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "2" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0]);
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
+    expect(mocks.registerPointCut.mock.calls[0][0]).toMatchObject({
+      storeId: "store_olivia",
+      pointId: PUNTO,
+      lines: [{ productId: "p1", markedPriceCents: 95000, soldQty: 2 }],
+    });
+    expect(enLaFicha()).toBeInTheDocument();
+
+    // 2. Retiro: 1 cartera Café devuelta al almacén (quedan 2 de 3).
+    fireEvent.click(screen.getByRole("button", { name: "Retirar" }));
+    fireEvent.change(screen.getAllByLabelText("Piezas")[1], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retirar piezas" }));
+    await screen.findByText(/Retiro: 1 piezas/i);
+    expect(mocks.withdrawFromPoint).toHaveBeenCalledWith(
+      expect.objectContaining({ storeId: "store_olivia", pointId: PUNTO, lines: [{ productId: "p2", variantId: "v-cafe", qty: 1 }] })
+    );
+    expect(enLaFicha()).toBeInTheDocument();
+
+    // 3. Resurtido: 2 perfumes desde el almacén al mismo punto.
+    fireEvent.click(screen.getByRole("button", { name: "Surtir del almacén" }));
+    fireEvent.change(screen.getByLabelText("Cantidad de Perfume Chanel Chance 100 ml"), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Agregar Perfume Chanel Chance 100 ml" }));
+    fireEvent.click(screen.getByRole("button", { name: "Surtir piezas" }));
+    await screen.findByText(/Surtido: 2 piezas/i);
+    expect(mocks.stockPoint).toHaveBeenCalledWith(
+      expect.objectContaining({ storeId: "store_olivia", pointId: PUNTO, lines: [{ productId: "p1", qty: 2, markedPriceCents: 95000 }] })
+    );
+    expect(enLaFicha()).toBeInTheDocument();
+
+    // 4. El contexto de la ficha sobrevivió a las tres operaciones: el
+    // historial sigue a la vista y la búsqueda sigue acotando por variante.
+    expect(screen.getAllByText("Café").length).toBeGreaterThan(0);
+    fireEvent.change(screen.getByPlaceholderText("Producto o variante…"), { target: { value: "Café" } });
+    expect(screen.getAllByText("Café").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/^Perfume$/)).toBeNull();
+
+    // 5. Volver: el listado reaparece con el segundo punto (control).
+    fireEvent.click(enLaFicha());
+    expect(screen.getByText("Bodega")).toBeInTheDocument();
+    expect(screen.getByText("Mostrador centro")).toBeInTheDocument();
+  });
+
+  it("corrección del último corte elegible desde la ficha nueva: la vista propia y su búsqueda sobreviven a corregir", async () => {
+    const CORTE_VIEJO = {
+      id: "corte_viejo", storeId: "store_olivia", pointId: PUNTO, kind: "corte" as const,
+      status: "cobrado" as const, effectiveDate: "2026-11-25", commissionRate: 0.2, confirmedBy: "u1", confirmedAt: "2026-11-25T10:00:00.000Z",
+      lines: [], writeOffs: [], saleAllocations: [], writeOffAllocations: [],
+      totals: { grossSaleCents: 68000, commissionCents: 13600, netCents: 54400, soldCostCents: 30000, pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 24400, remainingUnits: 10 },
+    };
+    const CORTE_ULTIMO = {
+      ...CORTE_VIEJO, id: "corte_ultimo", status: "pendiente_de_cobro" as const, effectiveDate: "2026-11-26", confirmedAt: "2026-11-26T12:00:00.000Z",
+      lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 3 }],
+      saleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-cafe", quantity: 3 }] }],
+      totals: { ...CORTE_VIEJO.totals, grossSaleCents: 204000, commissionCents: 40800, netCents: 163200, soldCostCents: 90000, resultCents: 73200, remainingUnits: 8 },
+    };
+    state.points = [{ id: PUNTO, storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    state.pointEntries = [
+      entrada("pe-cafe", { productId: "p2", variantId: "v-cafe", productName: "Cartera de piel", variantColor: "Café", quantity: 10, consumedQty: 3, markedPriceCents: 68000, unitCostCents: 30000 }),
+      entrada("pe-negra", { productId: "p2", variantId: "v-negra", productName: "Cartera de piel", variantColor: "Negra", quantity: 4, consumedQty: 0, markedPriceCents: 68000, unitCostCents: 30000 }),
+    ];
+    state.pointOperations = [CORTE_VIEJO, CORTE_ULTIMO];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    expect(screen.getByText("Cortes del punto")).toBeInTheDocument();
+    // Elegibilidad compartida: sólo el ÚLTIMO corte sin movimiento posterior
+    // ofrece corregirse; el cobrado anterior no.
+    expect(screen.getAllByRole("button", { name: "Corregir corte" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    // La captura original se recupera sobre la disponibilidad restaurada (7 + 3).
+    expect((screen.getAllByLabelText("Vendidas")[0] as HTMLInputElement).value).toBe("3");
+    expect(screen.getByText(/10 disponibles/)).toBeTruthy();
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Eran 2, no 3" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+    await screen.findByText(/Corte corregido/i);
+    expect(mocks.correctPointCut).toHaveBeenCalledTimes(1);
+    expect(mocks.correctPointCut.mock.calls[0][0]).toMatchObject({
+      storeId: "store_olivia",
+      pointId: PUNTO,
+      corteId: "corte_ultimo",
+      lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 2 }],
+    });
+    // El cruce con #574: tras corregir, la ficha sigue siendo la vista propia
+    // y su búsqueda por variante sigue viva (nada regresó al listado solo).
+    expect(screen.getByRole("button", { name: "Volver a puntos" })).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Producto o variante…"), { target: { value: "Negra" } });
+    expect(screen.getAllByText("Negra").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Café")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    expect(screen.getByText("Mostrador centro")).toBeInTheDocument();
   });
 });
