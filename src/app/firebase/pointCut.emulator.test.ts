@@ -249,11 +249,27 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     expect(resData(retry)).toMatchObject({ registered: false, alreadyRegistered: true });
   });
 
+  it("#594: un corte anterior a su entrega no consume la entrada futura", async () => {
+    await expect(callCut(operator.app, "registerPointCut", {
+      storeId: "pt-store", pointId: PT, intentId: "cut-future-entry", effectiveDate: "2026-10-15",
+      commissionRate: 0,
+      lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
+    })).rejects.toThrow(/faltan 1/i);
+    expect((await getDoc(doc(holder.db, "pointOperations/corte_cut-future-entry"))).exists()).toBe(false);
+  });
+
   it("M1: reintentar el MISMO cobro tras sellarse su mes responde idempotente, no rechazo", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "pointEntries/pe-m1-oct"), {
+        id: "pe-m1-oct", storeId: "pt-store", pointId: PT, productId: "p-oct",
+        productName: "Pieza de octubre", entryDate: "2026-10-01", quantity: 1, consumedQty: 0,
+        markedPriceCents: 10000, unitCostCents: 5000, createdAt: "2026-10-01T12:00:00.000Z", updatedAt: NOW,
+      });
+    });
     await callCut(operator.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-m1b", effectiveDate: "2026-10-15",
       commissionRate: 0,
-      lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
+      lines: [{ productId: "p-oct", markedPriceCents: 10000, soldQty: 1 }],
     });
     // The payment lands while October is still open...
     await callCut(operator.app, "registerPointCutPayment", {
