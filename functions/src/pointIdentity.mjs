@@ -8,8 +8,11 @@ function isDocumentId(id) {
   return typeof id === "string" && id.length > 0 && id !== "." && id !== ".." && !id.includes("/");
 }
 
+// Names differ by their letters: not by case, by the edges' whitespace nor by
+// how much whitespace sits between words (two spaces, a non-breaking space or
+// a tab all draw the same label in the list).
 function comparableName(name) {
-  return name.trim().normalize("NFC").toLocaleLowerCase("es-MX");
+  return name.trim().normalize("NFC").replace(/\s+/g, " ").toLocaleLowerCase("es-MX");
 }
 
 // Writers of one store take turns with a ticket: every write creates the NEXT

@@ -267,6 +267,28 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
       expectedName: "Mostrador centro", name: "Mostrador principal",
     });
     expect(mocks.savePoint).not.toHaveBeenCalled();
+    // Renaming only changes identity: no movement callable runs.
+    for (const movement of [mocks.registerPointCut, mocks.registerPointCutPayment, mocks.correctPointCut, mocks.stockPoint,
+      mocks.withdrawFromPoint, mocks.annulPointCut, mocks.deliverPointExhibitors, mocks.confirmExhibitorCost,
+      mocks.withdrawPointExhibitors, mocks.convertOrderToFirstSurtido]) {
+      expect(movement).not.toHaveBeenCalled();
+    }
+  });
+
+  it("si otra sesión cambió el nombre, no se guarda y se explica qué hacer", async () => {
+    state.points = [{ id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina centro",
+      active: true, createdAt: NOW, updatedAt: NOW }];
+    mocks.renamePoint.mockResolvedValueOnce(false);
+    mount();
+    fireEvent.click(screen.getByText("Vitrina centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    fireEvent.change(screen.getByLabelText(/Nombre del punto/), { target: { value: "Vitrina norte" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+
+    expect(await screen.findByText(/Otra sesión cambió el nombre/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Editar punto" })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Nombre del punto/)).toHaveValue("Vitrina norte");
+    expect(screen.getByRole("heading", { name: "Vitrina centro" })).toBeInTheDocument();
   });
 
   it("renombrar a un nombre ocupado deja abierto el diálogo y conserva la captura", async () => {

@@ -270,6 +270,62 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AU
     expect((await getDoc(point)).data()).toMatchObject({ name: "Vitrina plaza", active: false });
   });
 
+  it("nombres que sólo se distinguen por sus espacios internos se toman como el mismo", async () => {
+    const id = crypto.randomUUID();
+    await createPointTx({ id: `pt-store__${id}-espacios`, storeId: "pt-store", name: `Caja ${id}` });
+    // Doble espacio, espacio duro y tabulador dibujan la misma etiqueta en el listado.
+    await expect(createPointTx({ id: `pt-store__${id}-doble`, storeId: "pt-store", name: `Caja  ${id}` }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+    await expect(createPointTx({ id: `pt-store__${id}-duro`, storeId: "pt-store", name: `Caja\u00A0${id}` }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+    await expect(createPointTx({ id: `pt-store__${id}-tab`, storeId: "pt-store", name: `Caja\t${id}` }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+
+    await createPointTx({ id: `pt-store__${id}-otro`, storeId: "pt-store", name: `Otro ${id}` });
+    await expect(renamePointTx({ storeId: "pt-store", pointId: `pt-store__${id}-otro`, expectedName: `Otro ${id}`, name: `  Caja   ${id}  ` }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+  });
+
+  it("renombrar hacia un nombre ocupado se rechaza con el motivo", async () => {
+    const id = crypto.randomUUID();
+    await createPointTx({ id: `pt-store__${id}-uno`, storeId: "pt-store", name: `Mesa uno ${id}` });
+    await createPointTx({ id: `pt-store__${id}-dos`, storeId: "pt-store", name: `Mesa dos ${id}` });
+
+    await expect(renamePointTx({ storeId: "pt-store", pointId: `pt-store__${id}-dos`, expectedName: `Mesa dos ${id}`, name: `MESA UNO ${id}` }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+    const owner = env.authenticatedContext("pt-owner").firestore();
+    expect((await getDoc(doc(owner, "points", `pt-store__${id}-dos`))).get("name")).toBe(`Mesa dos ${id}`);
+  });
+
+  it("altas inválidas o de fuera de la tienda no crean puntos", async () => {
+    const id = crypto.randomUUID();
+    await expect(createPointTx({ id: `otro-proyecto__${id}`, storeId: "pt-store", name: `Sin prefijo ${id}` }))
+      .rejects.toMatchObject({ code: "functions/invalid-argument" });
+    await expect(createPointTx({ id: `pt-store__${id}-ajeno`, storeId: "pt-store", name: `Ajeno ${id}` }, outsider.app))
+      .rejects.toMatchObject({ code: "functions/permission-denied" });
+
+    // Sin sesión: una app sin usuario, conectada sólo al emulador de Functions.
+    const anonymous = initializeApp({ projectId: "store-os-dev", apiKey: "demo-api-key" }, `anon-${id}`);
+    const [host, port] = (process.env.FUNCTIONS_EMULATOR_HOST ?? "127.0.0.1:5001").split(":");
+    connectFunctionsEmulator(getFunctions(anonymous, "us-east1"), host, Number(port));
+    await expect(saveIdentity(anonymous, { action: "create", storeId: "pt-store", pointId: `pt-store__${id}-anon`, name: `Anónimo ${id}` }))
+      .rejects.toMatchObject({ code: "functions/unauthenticated" });
+
+    const owner = env.authenticatedContext("pt-owner").firestore();
+    const created = (await getDocs(query(collection(owner, "points"), where("storeId", "==", "pt-store")))).docs
+      .filter((point) => String(point.get("name")).includes(id));
+    expect(created).toHaveLength(0);
+  });
+
+  it("el cliente no lee ni escribe la revisión ni los boletos de identidad", async () => {
+    const owner = env.authenticatedContext("pt-owner").firestore();
+    const identity = "adminStores/pt-store/pointIdentity";
+    await expect(getDoc(doc(owner, `${identity}/revision`))).rejects.toThrow();
+    await expect(getDoc(doc(owner, `${identity}/tickets/tickets/1`))).rejects.toThrow();
+    await expect(setDoc(doc(owner, `${identity}/tickets/tickets/999`), { pointId: "pt-store__vitrina", name: "Falso" })).rejects.toThrow();
+    await expect(setDoc(doc(owner, `${identity}/revision`), { revision: 0 })).rejects.toThrow();
+  });
+
   it("un nombre libre se reutiliza sin tocar el punto anterior, y es independiente por tienda", async () => {
     const id = crypto.randomUUID();
     const name = `Vitrina libre ${id}`;
