@@ -275,6 +275,7 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(await screen.findByText(/Otra sesión cambió el nombre/)).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Editar punto" })).toBeInTheDocument();
     expect(screen.getByLabelText(/Nombre del punto/)).toHaveValue("Vitrina norte");
+    expect(screen.getByLabelText(/Nombre del punto/)).toHaveFocus();
     expect(screen.getByRole("heading", { name: "Vitrina de otra" })).toBeInTheDocument();
     expect(mocks.renamePoint).toHaveBeenCalledTimes(1);
   });
@@ -293,6 +294,8 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     const creation = await screen.findByRole("dialog", { name: "Nuevo punto de venta" });
     expect(within(creation).getByText("Ya existe un punto activo con ese nombre.")).toBeInTheDocument();
     expect(within(creation).getByLabelText(/Nombre del punto/)).toHaveAttribute("aria-invalid", "true");
+    // The refusal sends the focus back to the name so it can be corrected.
+    expect(within(creation).getByLabelText(/Nombre del punto/)).toHaveFocus();
     // Writing again clears the reason.
     fireEvent.change(within(creation).getByLabelText(/Nombre del punto/), { target: { value: "Caja" } });
     expect(within(creation).queryByText("Ya existe un punto activo con ese nombre.")).toBeNull();
@@ -308,6 +311,7 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
 
     expect(await within(edition).findByText("Ya existe un punto activo con ese nombre.")).toBeInTheDocument();
     expect(within(edition).getByLabelText(/Nombre del punto/)).toHaveAttribute("aria-invalid", "true");
+    expect(within(edition).getByLabelText(/Nombre del punto/)).toHaveFocus();
   });
 
   it("un rechazo del servidor con motivo se muestra tal cual dentro del diálogo", async () => {
