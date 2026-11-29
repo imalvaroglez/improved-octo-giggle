@@ -1591,6 +1591,96 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
 
   });
 
+  it("desde el listado desplazado abre la cabecera y vuelve al punto de origen", async () => {
+    const scroll = Object.getOwnPropertyDescriptor(window, "scrollY")!;
+    let y = 640;
+    Object.defineProperty(window, "scrollY", { get: () => y, configurable: true });
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation((position?: ScrollToOptions | number, top?: number) => {
+      y = typeof position === "number" ? (top ?? 0) : (position?.top ?? 0);
+    });
+    try {
+      mount();
+      abrirVitrina();
+      const heading = await screen.findByRole("heading", { name: "Vitrina fondo" });
+      await waitFor(() => {
+        expect(y).toBe(0);
+        expect(heading).toHaveFocus();
+      });
+      y = 110;
+      fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+      await waitFor(() => {
+        expect(y).toBe(640);
+        expect(screen.getByRole("button", { name: /Vitrina fondo/ })).toHaveFocus();
+      });
+    } finally {
+      scrollTo.mockRestore();
+      Object.defineProperty(window, "scrollY", scroll);
+    }
+  });
+
+  it("busca puntos sin distinguir mayúsculas ni acentos y avisa cuando no hay coincidencias", () => {
+    state.points = [...state.points, pointDoc("store_olivia__pacifica", "Vitrina pacífico")];
+    mount();
+    const search = screen.getByLabelText("Buscar puntos");
+    fireEvent.change(search, { target: { value: "VITRINA" } });
+    expect(screen.getByText("Vitrina fondo")).toBeInTheDocument();
+    expect(screen.getByText("Vitrina pacífico")).toBeInTheDocument();
+    expect(screen.queryByText("Mostrador entrada")).toBeNull();
+    fireEvent.change(search, { target: { value: "pacifico" } });
+    expect(screen.queryByText("Vitrina fondo")).toBeNull();
+    expect(screen.getByText("Vitrina pacífico")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "otra vitrina" } });
+    expect(screen.getByText("No hay coincidencias")).toBeInTheDocument();
+  });
+
+  it("si la búsqueda sigue encontrando al punto renombrado, se conserva tal cual", async () => {
+    const vitrina = state.points.find((point) => point.name === "Vitrina fondo")!;
+    mocks.renamePoint.mockImplementationOnce(async ({ name }: { name: string }) => {
+      state.points = state.points.map((point) => (point.id === vitrina.id ? { ...point, name } : point));
+      return true;
+    });
+    mount();
+    fireEvent.change(screen.getByLabelText("Buscar puntos"), { target: { value: "vitrina" } });
+    abrirVitrina();
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    fireEvent.change(screen.getByLabelText(/Nombre del punto/), { target: { value: "Vitrina norte" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    await screen.findByRole("heading", { name: "Vitrina norte" });
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+
+    expect(await screen.findByLabelText("Buscar puntos")).toHaveValue("vitrina");
+    expect(screen.getByRole("button", { name: /Vitrina norte/ })).toHaveFocus();
+  });
+
+  it("la captura de un corte queda en blanco al cambiar de punto aunque coincidan variante y precio", async () => {
+    state.pointEntries.push({ ...state.pointEntries[0], id: "same-variant", pointId: MOSTRADOR });
+    mount();
+    abrirVitrina();
+    fireEvent.click(await screen.findByRole("button", { name: /^Registrar corte$/ }));
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Mostrador entrada/ }));
+
+    expect(await screen.findByRole("button", { name: /^Registrar corte$/ })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Vendidas")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Registrar corte$/ }));
+    expect(screen.getByLabelText("Vendidas")).toHaveValue("");
+    expect(mocks.registerPointCut).not.toHaveBeenCalled();
+  });
+
+  it("al volver desde un punto recién creado enfoca el botón que abrió el alta", async () => {
+    mocks.savePoint.mockImplementation(async (point: { id: string }) => {
+      state.points = [...state.points, point as never];
+    });
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "Mostrador nuevo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+    await screen.findByRole("heading", { name: "Mostrador nuevo" });
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "+ Nuevo punto" })).toHaveFocus());
+  });
+
   it.each([0, 320])("1b. «Volver a puntos» restaura la posición %i tras volver al listado", async (target) => {
     const detailScroll = target === 0 ? 48 : 0;
     let y = target;

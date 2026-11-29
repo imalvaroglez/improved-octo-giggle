@@ -101,7 +101,12 @@ function isRealDate(text: string): boolean {
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
 }
 
-type PointListReturn = { scope: string; pointId: string; scrollY: number; originalName?: string };
+type PointListReturn = {
+  scope: string; pointId: string; scrollY: number; originalName?: string;
+  // #574: set only when the ficha was opened from «+ Nuevo punto»; a card
+  // focuses itself by its own id.
+  focusId?: string;
+};
 
 function PointsList({ scope, points, summaries, returnTo, onOpen, onCreate }: {
   scope: string;
@@ -113,11 +118,11 @@ function PointsList({ scope, points, summaries, returnTo, onOpen, onCreate }: {
 }) {
   const { filters, setFilters, restoreScroll } = useListRestore(scope, { query: "" });
   const restored = useRef(false);
-  const query = filters.query.trim().toLocaleLowerCase("es-MX");
+  const query = looseText(filters.query);
   const returningPoint = returnTo && points.find((point) => point.id === returnTo.pointId);
-  const renamedQuery = returningPoint &&
-    returnTo?.originalName?.toLocaleLowerCase("es-MX").includes(query) &&
-    !returningPoint.name.toLocaleLowerCase("es-MX").includes(query)
+  const renamedQuery = returningPoint && !returnTo?.focusId &&
+    looseText(returnTo?.originalName ?? "").includes(query) &&
+    !looseText(returningPoint.name).includes(query)
     ? returningPoint.name
     : null;
 
@@ -129,7 +134,7 @@ function PointsList({ scope, points, summaries, returnTo, onOpen, onCreate }: {
     }
     restored.current = true;
     if (returnTo) {
-      document.getElementById(`open-point-${returnTo.pointId}`)?.focus({ preventScroll: true });
+      document.getElementById(returnTo.focusId ?? `open-point-${returnTo.pointId}`)?.focus({ preventScroll: true });
       landScrollTop(returnTo.scrollY);
     } else {
       restoreScroll();
@@ -146,7 +151,7 @@ function PointsList({ scope, points, summaries, returnTo, onOpen, onCreate }: {
     );
   }
 
-  const visiblePoints = points.filter((point) => point.name.toLocaleLowerCase("es-MX").includes(query));
+  const visiblePoints = points.filter((point) => looseText(point.name).includes(query));
 
   return (
     <>
@@ -275,6 +280,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   );
 
   const openPoint = points.find((p) => p.id === openPointId) ?? null;
+  const detailPointId = openPoint?.id;
+  // #574: the ficha opens from its start, with the focus on its heading,
+  // whatever position the list was in (the list itself lands back via PointsList).
+  useEffect(() => {
+    if (!detailPointId) return;
+    document.getElementById(`point-detail-${detailPointId}`)?.focus({ preventScroll: true });
+    return landScrollTop(0);
+  }, [detailPointId]);
 
   const openSummary = openPoint ? summaries.get(openPoint.id) ?? null : null;
   const pointEntries = useMemo(
@@ -566,13 +579,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     );
   }
 
-  function openPointById(id: string) {
+  function openPointById(id: string, focusId?: string) {
     if (openPointId === null) {
       listReturn.current = {
         scope: listScope,
         pointId: id,
         scrollY: window.scrollY,
         originalName: points.find((point) => point.id === id)?.name,
+        // Set only when the ficha was opened from somewhere else than its card.
+        ...(focusId ? { focusId } : {}),
       };
     }
     const fromPointList = openPointId === null || window.history.state?.fromPointList === true;
@@ -617,7 +632,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       toast.success(`Punto «${clean}» creado.`);
       setCreating(false);
       setName("");
-      openPointById(point.id);
+      openPointById(point.id, "points-create");
     } catch (error) {
       toast.error(error instanceof PointNameTakenError
         ? error.message : "No se pudo crear el punto de venta. Intenta de nuevo.");
