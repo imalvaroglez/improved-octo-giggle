@@ -1507,6 +1507,26 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     expect(screen.getByText("Vitrina fondo")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
     expect(screen.getByText("Mostrador entrada")).toBeInTheDocument();
+    // Nothing remembers where the operator came from: the search is where she continues.
+    expect(screen.getByLabelText("Buscar puntos")).toHaveFocus();
+  });
+
+  it("la captura de una entrega de exhibidores no viaja a otro punto por el historial", async () => {
+    mount();
+    abrirVitrina();
+    fireEvent.click(screen.getByRole("tab", { name: "Exhibidores" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar entrega" }));
+    fireEvent.change(screen.getByLabelText("Exhibidor"), { target: { value: "Tabla plegable" } });
+    fireEvent.change(screen.getByLabelText("Piezas"), { target: { value: "3" } });
+
+    window.history.back();
+    fireEvent.click(await screen.findByRole("button", { name: /Mostrador entrada/ }));
+    await screen.findByRole("tab", { name: "Exhibidores" });
+    fireEvent.click(screen.getByRole("tab", { name: "Exhibidores" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar entrega" }));
+
+    expect(screen.getByLabelText("Exhibidor")).toHaveValue("");
+    expect(screen.getByLabelText("Piezas")).toHaveValue("");
   });
 
   it("cambiar de ficha por el historial no reutiliza el nombre que se estaba editando", async () => {
@@ -1592,6 +1612,7 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     expect(await screen.findByText("Mostrador entrada")).toBeInTheDocument();
     expect(window.location.pathname).toBe("/ventas/puntos");
     expect(window.history.length).toBe(historyLength);
+    expect(screen.getByLabelText("Buscar puntos")).toHaveFocus();
   });
 
   it("la ruta directa de un punto ajeno no expone su ficha ni la mezcla con el listado", () => {

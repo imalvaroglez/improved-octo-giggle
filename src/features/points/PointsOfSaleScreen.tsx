@@ -101,6 +101,9 @@ function isRealDate(text: string): boolean {
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
 }
 
+// Where the list lands the focus when no point of the list was the origin.
+const LIST_SEARCH_ID = "points-list-search";
+
 type PointListReturn = {
   scope: string; pointId: string; scrollY: number; originalName?: string;
   // #574: set only when the ficha was opened from «+ Nuevo punto»; a card
@@ -155,7 +158,7 @@ function PointsList({ scope, points, summaries, returnTo, onOpen, onCreate }: {
 
   return (
     <>
-      <TextField label="Buscar puntos" value={filters.query} onChange={(event) => setFilters({ query: event.target.value })} />
+      <TextField id={LIST_SEARCH_ID} label="Buscar puntos" value={filters.query} onChange={(event) => setFilters({ query: event.target.value })} />
       {visiblePoints.length === 0 && <EmptyState title="No hay coincidencias" subtitle="Prueba con otro nombre." />}
       {visiblePoints.map((point) => {
         const summary = summaries.get(point.id);
@@ -270,6 +273,16 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
 
   const storeId = activeStore?.id ?? "";
   const listScope = JSON.stringify(["points", authUser?.uid ?? "", storeId]);
+  // After a reload the in-memory opening context is gone, but the list entry in
+  // the history still says this ficha was opened from the list: «Volver» can
+  // at least land the focus on the search.
+  useEffect(() => {
+    if (listReturn.current === null && window.history.state?.fromPointList && openPointId !== null) {
+      listReturn.current = { scope: listScope, pointId: "", scrollY: 0, focusId: LIST_SEARCH_ID };
+    }
+    // Mount only: later contexts come from opening points.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const points = useMemo(
     () => state.points.filter((p) => p.storeId === storeId && p.active),
     [state.points, storeId]
@@ -561,6 +574,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setDelivering(false);
     setConfirmingCostKey(null);
     setWithdrawingExhibitors(false);
+    // Captures that otherwise only clear when their dialog confirms.
+    setExhibLines([{ key: uid("exl"), name: "", qty: "", cost: "" }]);
+    setExhibDate(todayIso());
+    setExhibOpening(false);
+    setPayMethod("cash");
   }, [openPointId]);
 
   const annulTarget = pointOperations.find((op) => op.id === annulling) ?? null;
@@ -596,7 +614,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
 
   function backToPoints() {
     if (window.history.state?.fromPointList) window.history.back();
-    else navigate("/ventas/puntos");
+    else {
+      // No list context (direct link or a point of another store): the list
+      // lands on its search instead of leaving the focus on the document.
+      listReturn.current = { scope: listScope, pointId: "", scrollY: 0, focusId: LIST_SEARCH_ID };
+      navigate("/ventas/puntos");
+    }
   }
 
   function closeCreation() {
@@ -642,6 +665,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   const [orderQuery, setOrderQuery] = useState("");
+  // The order search is a capture too: it belongs to the point being served.
+  useEffect(() => {
+    setOrderQuery("");
+  }, [openPointId]);
   // #524 review (Mayor 1): candidates are the OPEN confirmed orders, newest
   // first, with a search — never an arbitrary cap over a set that grows with
   // every conversion (the 1.11.0 class of defect).
