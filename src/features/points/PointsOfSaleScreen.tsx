@@ -232,6 +232,16 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [editName, setEditName] = useState("");
   // A refusal is the only explanation of these dialogs, so it is read inside them.
   const [editError, setEditError] = useState<string | null>(null);
+  const createNameRef = useRef<HTMLInputElement>(null);
+  const editNameRef = useRef<HTMLInputElement>(null);
+  // A refusal drops the focus when the saving button disables: send it back to
+  // the name, where the operator corrects it.
+  useEffect(() => {
+    if (createError) createNameRef.current?.focus();
+  }, [createError]);
+  useEffect(() => {
+    if (editError) editNameRef.current?.focus();
+  }, [editError]);
   const [cutQuery, setCutQuery] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [cutDate, setCutDate] = useState(todayIso());
@@ -1607,6 +1617,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       >
         <TextField
           label="Nombre del punto"
+          inputRef={createNameRef}
           placeholder="Mostrador centro, vitrina plaza…"
           error={createError ?? undefined}
           value={name}
@@ -1747,6 +1758,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       >
         <TextField
           label="Nombre del punto"
+          inputRef={editNameRef}
           disabled={busy}
           error={editError ?? undefined}
           value={editName}
