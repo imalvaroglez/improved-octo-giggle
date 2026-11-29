@@ -1450,6 +1450,45 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     expect(screen.getByText("No hay coincidencias")).toBeInTheDocument();
   });
 
+  it("#581 × #574: tras renombrar, el listado sigue al punto aunque la búsqueda ya no lo incluya", async () => {
+    const vitrina = state.points.find((point) => point.name === "Vitrina fondo")!;
+    mocks.renamePoint.mockImplementationOnce(async ({ name }: { name: string }) => {
+      mocks.state!.points = mocks.state!.points.map((point) => (point.id === vitrina.id ? { ...point, name } : point));
+      return true;
+    });
+    mount();
+    fireEvent.change(screen.getByLabelText("Buscar puntos"), { target: { value: "vitrina fon" } });
+    abrirVitrina();
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    fireEvent.change(screen.getByLabelText(/Nombre del punto/), { target: { value: "Repisa de la caja" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    await screen.findByRole("heading", { name: "Repisa de la caja" });
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+
+    // La búsqueda de la operadora ya escondería al punto: el listado lo sigue con su nombre nuevo.
+    await waitFor(() => expect(screen.getByLabelText("Buscar puntos")).toHaveValue("Repisa de la caja"));
+    expect(screen.getByRole("button", { name: /Repisa de la caja/ })).toHaveFocus();
+  });
+
+  it("si la búsqueda sigue encontrando al punto renombrado, se conserva tal cual", async () => {
+    const vitrina = state.points.find((point) => point.name === "Vitrina fondo")!;
+    mocks.renamePoint.mockImplementationOnce(async ({ name }: { name: string }) => {
+      mocks.state!.points = mocks.state!.points.map((point) => (point.id === vitrina.id ? { ...point, name } : point));
+      return true;
+    });
+    mount();
+    fireEvent.change(screen.getByLabelText("Buscar puntos"), { target: { value: "vitrina" } });
+    abrirVitrina();
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    fireEvent.change(screen.getByLabelText(/Nombre del punto/), { target: { value: "Vitrina norte" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    await screen.findByRole("heading", { name: "Vitrina norte" });
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+
+    expect(screen.getByLabelText("Buscar puntos")).toHaveValue("vitrina");
+    expect(screen.getByRole("button", { name: /Vitrina norte/ })).toHaveFocus();
+  });
+
   it("la captura de un corte queda en blanco al cambiar de punto aunque coincidan variante y precio", () => {
     state.pointEntries.push({ ...state.pointEntries[0], id: "same-variant", pointId: MOSTRADOR });
     mount();

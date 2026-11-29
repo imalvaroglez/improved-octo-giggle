@@ -129,6 +129,9 @@ export function PointsOfSaleScreen() {
   // the re-flow and the position is lost (QA Mayor, trusted clicks 6/6).
   const savedListScrollY = useRef(0);
   const savedListFocusId = useRef<string | null>(null);
+  // #581 × #574: the name the point had when the list opened it — «Volver a
+  // puntos» uses it to follow a renamed point out of the operator's own search.
+  const savedListName = useRef<string | null>(null);
   const pendingRestoreY = useRef<number | null>(null);
   // #574: search the open ficha's entries by product or variant.
   const [fichaQuery, setFichaQuery] = useState("");
@@ -492,6 +495,7 @@ export function PointsOfSaleScreen() {
     if (openPointId === null) {
       savedListScrollY.current = window.scrollY;
       savedListFocusId.current = sourceId;
+      savedListName.current = points.find((point) => point.id === id)?.name ?? null;
     }
     setFichaQuery("");
     setPointTab("mercancia");
@@ -507,6 +511,18 @@ export function PointsOfSaleScreen() {
   }
 
   function backToPoints() {
+    // A rename can take the point out of the operator's own search; the list
+    // follows it under its new name so it stays visible and keeps the focus.
+    const original = savedListName.current;
+    if (
+      openPoint &&
+      original &&
+      nameQuery &&
+      looseText(original).includes(nameQuery) &&
+      !looseText(openPoint.name).includes(nameQuery)
+    ) {
+      setPointListQuery(openPoint.name);
+    }
     pendingRestoreY.current = savedListScrollY.current;
     setOpenPointId(null);
     setFichaQuery("");
