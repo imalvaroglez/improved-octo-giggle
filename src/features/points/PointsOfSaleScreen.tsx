@@ -5,7 +5,7 @@
 // prices (from the order, exact cents), and the TRUSTED callable does the
 // whole movement in one transaction. Cortes/cobros/anulación and manual
 // Surtir/Retirar arrive in later cuts.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
 import {
@@ -114,6 +114,7 @@ export function PointsOfSaleScreen() {
   } = useStore();
   const toast = useToast();
   const [creating, setCreating] = useState(false);
+  const creationAttempt = useRef<PointOfSale | null>(null);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [openPointId, setOpenPointId] = useState<string | null>(null);
@@ -432,13 +433,26 @@ export function PointsOfSaleScreen() {
     );
   }
 
+  function closeCreation() {
+    if (busy) return;
+    creationAttempt.current = null;
+    setCreating(false);
+    setName("");
+  }
+
   async function createPoint() {
     const clean = name.trim();
-    if (!clean || !storeId) return;
+    if (busy || !clean || !storeId) return;
+    const attempt = creationAttempt.current;
+    const existing = points.find((point) => point.name.toLocaleLowerCase("es-MX") === clean.toLocaleLowerCase("es-MX"));
+    if (existing && existing.id !== attempt?.id) {
+      toast.error("Ya existe un punto activo con ese nombre. Ábrelo desde el listado.");
+      return;
+    }
     setBusy(true);
     try {
       const now = new Date().toISOString();
-      const point: PointOfSale = {
+      const point: PointOfSale = attempt?.name === clean && attempt.storeId === storeId ? attempt : {
         id: `${storeId}__${uid("point")}`,
         storeId,
         name: clean,
@@ -451,7 +465,9 @@ export function PointsOfSaleScreen() {
         createdAt: now,
         updatedAt: now,
       };
+      creationAttempt.current = point;
       await savePoint(point);
+      creationAttempt.current = null;
       toast.success(`Punto «${clean}» creado.`);
       setCreating(false);
       setName("");
@@ -1317,11 +1333,11 @@ export function PointsOfSaleScreen() {
 
       <Dialog
         open={creating}
-        onClose={() => setCreating(false)}
+        onClose={closeCreation}
         title="Nuevo punto de venta"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setCreating(false)}>Cancelar</Button>
+            <Button variant="ghost" disabled={busy} onClick={closeCreation}>Cancelar</Button>
             <Button disabled={busy || !name.trim()} onClick={() => void createPoint()}>Crear punto</Button>
           </>
         }
@@ -1421,11 +1437,11 @@ export function PointsOfSaleScreen() {
           (tarifa, comisión, estado) espera las decisiones de Producto. */}
       <Dialog
         open={editingPoint !== null && editingPoint.id === openPoint?.id}
-        onClose={() => setEditingPoint(null)}
+        onClose={() => { if (!busy) setEditingPoint(null); }}
         title="Editar punto"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setEditingPoint(null)}>Cancelar</Button>
+            <Button variant="ghost" disabled={busy} onClick={() => setEditingPoint(null)}>Cancelar</Button>
             <Button
               disabled={busy || !editName.trim() || editName.trim() === editingPoint?.expectedName}
               onClick={() => {
@@ -1455,13 +1471,14 @@ export function PointsOfSaleScreen() {
                 })();
               }}
             >
-              Guardar
+              {busy ? "Guardando…" : "Guardar"}
             </Button>
           </>
         }
       >
         <TextField
           label="Nombre del punto"
+          disabled={busy}
           value={editName}
           onChange={(e) => setEditName(e.target.value)}
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
