@@ -24,6 +24,7 @@ import {
   useToast,
 } from "../../design-system";
 import { slugify } from "../../lib/catalog";
+import { looseText } from "../../lib/text";
 import { landScrollTop } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
@@ -118,13 +119,14 @@ export function PointsOfSaleScreen() {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [openPointId, setOpenPointId] = useState<string | null>(null);
+  const [pointListQuery, setPointListQuery] = useState("");
   // #574: the ficha is its own view — remember where the list was so
   // «Volver a puntos» lands the operator back in the same position. The
   // restore runs AFTER the commit that re-mounts the list (effect with
   // verified re-landing): scrolling inside the click handler fires before
   // the re-flow and the position is lost (QA Mayor, trusted clicks 6/6).
   const savedListScrollY = useRef(0);
-  const savedListPointId = useRef<string | null>(null);
+  const savedListFocusId = useRef<string | null>(null);
   const pendingRestoreY = useRef<number | null>(null);
   // #574: search the open ficha's entries by product or variant.
   const [fichaQuery, setFichaQuery] = useState("");
@@ -181,6 +183,8 @@ export function PointsOfSaleScreen() {
     () => state.points.filter((p) => p.storeId === storeId && p.active),
     [state.points, storeId]
   );
+  const nameQuery = looseText(pointListQuery);
+  const visiblePoints = points.filter((point) => looseText(point.name).includes(nameQuery));
   const summaries = useMemo(
     () => pointSummaries(state.pointEntries.filter((e) => e.storeId === storeId)),
     [state.pointEntries, storeId]
@@ -197,7 +201,7 @@ export function PointsOfSaleScreen() {
     const target = pendingRestoreY.current;
     if (openPointId !== null || target === null) return;
     pendingRestoreY.current = null;
-    document.getElementById(`open-point-${savedListPointId.current}`)?.focus({ preventScroll: true });
+    if (savedListFocusId.current) document.getElementById(savedListFocusId.current)?.focus({ preventScroll: true });
     return landScrollTop(target);
   }, [detailPointId, openPointId]);
 
@@ -215,12 +219,12 @@ export function PointsOfSaleScreen() {
   // #574: the ficha's visible entries — the search narrows what the operator
   // SEES, never the underlying historial (clearing the box brings it back).
   const visibleEntries = useMemo(() => {
-    const needle = fichaQuery.trim().toLowerCase();
+    const needle = looseText(fichaQuery);
     if (!needle) return pointEntries;
     return pointEntries.filter(
       (entry) =>
-        entry.productName.toLowerCase().includes(needle) ||
-        (entry.variantColor ?? "").toLowerCase().includes(needle)
+        looseText(entry.productName).includes(needle) ||
+        looseText(entry.variantColor ?? "").includes(needle)
     );
   }, [pointEntries, fichaQuery]);
 
@@ -468,15 +472,24 @@ export function PointsOfSaleScreen() {
 
   // #574: opening a point swaps the list for its ficha and remembers the
   // scroll position; «Volver a puntos» restores it and clears the search.
-  function openPointById(id: string) {
+  function openPointById(id: string, sourceId = `open-point-${id}`) {
     // Only the list → ficha hop saves the position: creating a point from
     // inside another ficha must not overwrite it with the ficha's own scroll
     // (QA Menor 2 — «Volver a puntos» would land somewhere in the middle).
     if (openPointId === null) {
       savedListScrollY.current = window.scrollY;
-      savedListPointId.current = id;
+      savedListFocusId.current = sourceId;
     }
     setFichaQuery("");
+    setPointTab("mercancia");
+    setCutOpen(false);
+    setSoldByRow({});
+    setBajas([]);
+    setCommissionPct("");
+    setCutDate(todayIso());
+    setCutIntentId("");
+    setCutQuery("");
+    setOnlyChanged(false);
     setOpenPointId(id);
   }
 
@@ -509,7 +522,7 @@ export function PointsOfSaleScreen() {
       toast.success(`Punto «${clean}» creado.`);
       setCreating(false);
       setName("");
-      openPointById(point.id);
+      openPointById(point.id, "points-create");
     } catch {
       toast.error("No se pudo crear el punto de venta. Intenta de nuevo.");
     } finally {
@@ -922,9 +935,15 @@ export function PointsOfSaleScreen() {
       <ScreenHeader
         title="Puntos de venta"
         subtitle="Mercancía que exhibes en mostradores y vitrinas — sigue siendo tuya hasta que se vende"
-        action={<Button size="sm" onClick={() => setCreating(true)}>+ Nuevo punto</Button>}
+        action={<Button id="points-create" size="sm" onClick={() => setCreating(true)}>+ Nuevo punto</Button>}
       />
       <div className="space-y-4">
+        {!openPoint && points.length > 0 && (
+          <TextField label="Buscar puntos" value={pointListQuery} onChange={(event) => setPointListQuery(event.target.value)} />
+        )}
+        {!openPoint && points.length > 0 && visiblePoints.length === 0 && (
+          <EmptyState title="No hay coincidencias" subtitle="Prueba con otro nombre." />
+        )}
         {!openPoint && points.length === 0 ? (
           <EmptyState
             title="Aún no tienes puntos de venta"
@@ -933,7 +952,7 @@ export function PointsOfSaleScreen() {
           />
         ) : null}
         {!openPoint
-          ? points.map((point) => {
+          ? visiblePoints.map((point) => {
             const summary = summaries.get(point.id);
             return (
               <Card key={point.id} className="space-y-2">
@@ -1021,7 +1040,10 @@ export function PointsOfSaleScreen() {
               <Button
                 variant="secondary"
                 onClick={() => {
-                  if (!cutOpen) setCutIntentId(uid());
+                  if (!cutOpen) {
+                    setCutIntentId(uid());
+                    setFichaQuery("");
+                  }
                   setCutOpen(!cutOpen);
                   setCutDate(todayIso());
                 }}

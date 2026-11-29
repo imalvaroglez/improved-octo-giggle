@@ -1324,6 +1324,49 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     }
   });
 
+  it("busca puntos por nombre y conserva la búsqueda al abrir y volver", () => {
+    mount();
+    fireEvent.change(screen.getByLabelText("Buscar puntos"), { target: { value: "vitrina" } });
+    expect(screen.queryByText("Mostrador entrada")).toBeNull();
+    abrirVitrina();
+    expect(screen.queryByLabelText("Buscar puntos")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    const search = screen.getByLabelText("Buscar puntos");
+    expect(search).toHaveValue("vitrina");
+    expect(screen.getByRole("button", { name: /Vitrina fondo/ })).toHaveFocus();
+    fireEvent.change(search, { target: { value: "otra vitrina" } });
+    expect(screen.getByText("No hay coincidencias")).toBeInTheDocument();
+  });
+
+  it("la captura de un corte queda en blanco al cambiar de punto aunque coincidan variante y precio", () => {
+    state.pointEntries.push({ ...state.pointEntries[0], id: "same-variant", pointId: MOSTRADOR });
+    mount();
+    abrirVitrina();
+    fireEvent.click(screen.getByRole("button", { name: /^Registrar corte$/ }));
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    fireEvent.click(screen.getByRole("button", { name: /Mostrador entrada/ }));
+
+    expect(screen.queryByLabelText("Vendidas")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Registrar corte$/ }));
+    expect(screen.getByLabelText("Vendidas")).toHaveValue("");
+    expect(mocks.registerPointCut).not.toHaveBeenCalled();
+  });
+
+  it("al volver desde un punto recién creado enfoca el botón que abrió el alta", async () => {
+    mocks.savePoint.mockImplementation(async (point: { id: string }) => {
+      mocks.state!.points = [...mocks.state!.points, point as never];
+    });
+    mount();
+    const create = screen.getByRole("button", { name: "+ Nuevo punto" });
+    fireEvent.click(create);
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "Mostrador nuevo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+    await screen.findByText(/creado/i);
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await waitFor(() => expect(create).toHaveFocus());
+  });
+
   it.each([0, 320])("1b. «Volver a puntos» restaura la posición %i tras volver al listado", async (target) => {
     const detailScroll = target === 0 ? 48 : 0;
     let y = target;
@@ -1432,7 +1475,7 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     abrirVitrina();
     const buscar = screen.getByPlaceholderText("Producto o variante…");
     // Por variante: sólo la entrada con esa variante.
-    fireEvent.change(buscar, { target: { value: "champán" } });
+    fireEvent.change(buscar, { target: { value: "champan" } });
     expect(screen.getAllByText("Dorado champán").length).toBeGreaterThan(0);
     expect(screen.queryByText("Plateado rhodium")).toBeNull();
     // Por producto: ambas variantes del collar, sin el resto.
