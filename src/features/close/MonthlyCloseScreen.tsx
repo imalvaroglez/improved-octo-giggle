@@ -601,7 +601,9 @@ export function MonthlyCloseScreen() {
                 Periodo verificado. Solo la dueña de la tienda puede confirmar este cierre.
               </p>
             )}
-            {closeError && <p className="text-xs text-danger mt-2">{closeError}</p>}
+            {/* #594: a refusal reads where the operator is looking — inside the
+                confirmation while it stays open, on the card once it closed. */}
+            {closeError && !confirmClose && <p role="alert" className="text-xs text-danger mt-2">{closeError}</p>}
           </Card>
         ) : null}
 
@@ -656,6 +658,7 @@ export function MonthlyCloseScreen() {
             inmutable del periodo a tu nombre. No autoriza ni realiza un reparto; las correcciones posteriores generan
             versiones nuevas, nunca editan ésta.
           </p>
+          {closeError && <p role="alert" className="text-sm text-danger mt-3">{closeError}</p>}
         </Dialog>
 
         <p className="text-xs text-ink-soft px-1">
