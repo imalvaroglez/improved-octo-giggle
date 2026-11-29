@@ -124,6 +124,7 @@ export function PointsOfSaleScreen() {
   // verified re-landing): scrolling inside the click handler fires before
   // the re-flow and the position is lost (QA Mayor, trusted clicks 6/6).
   const savedListScrollY = useRef(0);
+  const savedListPointId = useRef<string | null>(null);
   const pendingRestoreY = useRef<number | null>(null);
   // #574: search the open ficha's entries by product or variant.
   const [fichaQuery, setFichaQuery] = useState("");
@@ -175,15 +176,6 @@ export function PointsOfSaleScreen() {
   const [exhibWithdrawQty, setExhibWithdrawQty] = useState<Record<string, string>>({});
   const [exhibWithdrawIntentId, setExhibWithdrawIntentId] = useState("");
 
-  // Restore after React has put the list back in the DOM. Zero is a saved
-  // position too: the operator can scroll the detail after opening it.
-  useEffect(() => {
-    const target = pendingRestoreY.current;
-    if (openPointId !== null || target === null) return;
-    pendingRestoreY.current = null;
-    landScrollTop(target);
-  }, [openPointId]);
-
   const storeId = activeStore?.id ?? "";
   const points = useMemo(
     () => state.points.filter((p) => p.storeId === storeId && p.active),
@@ -195,6 +187,20 @@ export function PointsOfSaleScreen() {
   );
 
   const openPoint = points.find((p) => p.id === openPointId) ?? null;
+  const detailPointId = openPoint?.id;
+  // The document scroll belongs to the currently mounted view.
+  useEffect(() => {
+    if (detailPointId) {
+      document.getElementById(`point-detail-${detailPointId}`)?.focus({ preventScroll: true });
+      return landScrollTop(0);
+    }
+    const target = pendingRestoreY.current;
+    if (openPointId !== null || target === null) return;
+    pendingRestoreY.current = null;
+    document.getElementById(`open-point-${savedListPointId.current}`)?.focus({ preventScroll: true });
+    return landScrollTop(target);
+  }, [detailPointId, openPointId]);
+
   const openSummary = openPoint ? summaries.get(openPoint.id) ?? null : null;
   const pointEntries = useMemo(
     () =>
@@ -466,7 +472,10 @@ export function PointsOfSaleScreen() {
     // Only the list → ficha hop saves the position: creating a point from
     // inside another ficha must not overwrite it with the ficha's own scroll
     // (QA Menor 2 — «Volver a puntos» would land somewhere in the middle).
-    if (openPointId === null) savedListScrollY.current = window.scrollY;
+    if (openPointId === null) {
+      savedListScrollY.current = window.scrollY;
+      savedListPointId.current = id;
+    }
     setFichaQuery("");
     setOpenPointId(id);
   }
@@ -931,6 +940,7 @@ export function PointsOfSaleScreen() {
                 <Button
                   variant="ghost"
                   className="flex w-full flex-wrap items-baseline justify-between gap-2 text-left"
+                  id={`open-point-${point.id}`}
                   onClick={() => openPointById(point.id)}
                 >
                   <span className="font-semibold text-ink">{point.name}</span>
@@ -963,7 +973,7 @@ export function PointsOfSaleScreen() {
               <Badge>{(() => { const oldest = summaries.get(openPoint.id)?.oldestEntryDate; return oldest ? `Pieza más antigua desde el ${formatDate(oldest)}` : "Ficha"; })()}</Badge>
             </div>
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="font-semibold text-ink">{openPoint.name}</h3>
+              <h3 id={`point-detail-${openPoint.id}`} tabIndex={-1} className="font-semibold text-ink">{openPoint.name}</h3>
               <span className="text-sm text-on-surface-soft">
                 {openSummary ? `${openSummary.units} piezas` : "Sin mercancía"}
               </span>

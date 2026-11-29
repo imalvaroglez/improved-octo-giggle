@@ -99,9 +99,11 @@ export function useListRestore<F extends ListFilters>(key: string, defaults: F) 
  * the target makes the restoration deterministic — bounded so a pathological
  * page can never loop forever.
  */
-export function landScrollTop(target: number, onLand?: () => void): void {
+export function landScrollTop(target: number, onLand?: () => void): () => void {
+  let cancelled = false;
   let attempts = 0;
   const land = () => {
+    if (cancelled) return;
     attempts += 1;
     window.scrollTo({ top: target });
     // A programmatic instant scroll may not fire the listener in every
@@ -117,6 +119,7 @@ export function landScrollTop(target: number, onLand?: () => void): void {
   // inside the handler loses the position when the document re-flows
   // (#574 QA Mayor: trusted clicks failed 6/6 with the handler-scroll).
   requestAnimationFrame(() => requestAnimationFrame(land));
+  return () => { cancelled = true; };
 }
 
 /** Test seam: wipe the session cache between cases. */

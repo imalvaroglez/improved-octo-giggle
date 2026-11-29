@@ -1297,6 +1297,33 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     expect(screen.getByText("Vitrina fondo")).toBeInTheDocument();
   });
 
+  it("desde el listado desplazado abre la cabecera y vuelve al punto de origen", async () => {
+    const scroll = Object.getOwnPropertyDescriptor(window, "scrollY")!;
+    let y = 640;
+    Object.defineProperty(window, "scrollY", { get: () => y, configurable: true });
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation((position?: ScrollToOptions | number, top?: number) => {
+      y = typeof position === "number" ? (top ?? 0) : (position?.top ?? 0);
+    });
+    try {
+      mount();
+      abrirVitrina();
+      const heading = screen.getByRole("heading", { name: "Vitrina fondo" });
+      await waitFor(() => {
+        expect(y).toBe(0);
+        expect(heading).toHaveFocus();
+      });
+      y = 110;
+      fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+      await waitFor(() => {
+        expect(y).toBe(640);
+        expect(screen.getByRole("button", { name: /Vitrina fondo/ })).toHaveFocus();
+      });
+    } finally {
+      scrollTo.mockRestore();
+      Object.defineProperty(window, "scrollY", scroll);
+    }
+  });
+
   it.each([0, 320])("1b. «Volver a puntos» restaura la posición %i tras volver al listado", async (target) => {
     const detailScroll = target === 0 ? 48 : 0;
     let y = target;
