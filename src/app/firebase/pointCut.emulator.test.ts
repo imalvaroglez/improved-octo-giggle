@@ -4,7 +4,7 @@
 // production would. The happy path is the issue's own worked example.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { connectFirestoreEmulator, doc, getDoc, setDoc } from "firebase/firestore";
+import { connectFirestoreEmulator, deleteDoc, doc, getDoc, setDoc } from "firebase/firestore";
 import { initializeFirestore } from "firebase/firestore";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
@@ -333,5 +333,428 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       date: "2026-11-15", method: "cash",
     })).rejects.toThrow(/mes cerrado|sellado|cerrado/i);
     expect((await getDoc(doc(holder.db, "pointOperations/cobro_pay-sealed"))).exists()).toBe(false);
+  });
+
+  // ── #594: cortes históricos ──────────────────────────────────────────────
+  // An unpaid cut of an open month can be reduced or annulled even when later
+  // cuts or withdrawals exist: its recorded lots are kept and only the excess
+  // goes back. Every case lives in its own store so the sealed months above
+  // never leak in.
+  describe("#594 cortes históricos", () => {
+    const PRICE = 10000;
+    const COST = 5000;
+
+    async function seedPoint(
+      storeId: string,
+      entries: Array<{ id: string; entryDate: string; quantity: number }>
+    ) {
+      const pointId = `${storeId}__mostrador`;
+      const productId = `p_${storeId}`;
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        const fs = ctx.firestore();
+        await setDoc(doc(fs, `adminStores/${storeId}`), { ownerUid: "tx-user", memberUids: ["tx-user", operator.uid] });
+        await setDoc(doc(fs, `points/${pointId}`), {
+          id: pointId, storeId, name: "Mostrador centro", active: true,
+          priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+        });
+        // The warehouse side of the product a withdrawal returns pieces to.
+        await setDoc(doc(fs, `products/${productId}`), {
+          id: productId, storeId, name: "Reloj", category: "other", isPublic: false,
+          quantityOnHand: 0, cost: COST / 100, createdAt: NOW, updatedAt: NOW,
+        });
+        for (const entry of entries) {
+          await setDoc(doc(fs, `pointEntries/${entry.id}`), {
+            id: entry.id, storeId, pointId, productId, productName: "Reloj", entryDate: entry.entryDate,
+            quantity: entry.quantity, consumedQty: 0,
+            markedPriceCents: PRICE, unitCostCents: COST, createdAt: NOW, updatedAt: NOW,
+          });
+        }
+      });
+      return { storeId, pointId, productId };
+    }
+
+    function sell(point: { storeId: string; pointId: string; productId: string }, intentId: string, effectiveDate: string, soldQty: number) {
+      return callCut(operator.app, "registerPointCut", {
+        storeId: point.storeId, pointId: point.pointId, intentId, effectiveDate, commissionRate: 0.2,
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty }], writeOffs: [],
+      });
+    }
+    const entryOf = async (id: string) =>
+      (await getDoc(doc(holder.db, `pointEntries/${id}`))).data() as { quantity: number; consumedQty: number };
+    const opOf = async (id: string) => {
+      const snap = await getDoc(doc(holder.db, `pointOperations/${id}`));
+      expect(snap.exists(), `pointOperations/${id} must exist`).toBe(true);
+      return snap.data()!;
+    };
+    const opExists = async (id: string) => (await getDoc(doc(holder.db, `pointOperations/${id}`))).exists();
+    const leftOf = async (entryId: string) => {
+      const entry = await entryOf(entryId);
+      return entry.quantity - entry.consumedQty;
+    };
+    const revisionOf = async (storeId: string, period: string) =>
+      (await getDoc(doc(holder.db, `adminStores/${storeId}/pointCloseRevisions/${period}`))).data()?.revision;
+    const withAdmin = (path: string, data: Record<string, unknown>) =>
+      env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), path), data, { merge: true }));
+
+    /** The point's real sequence: pieces available before the first cut and
+     * after each cut in effective-date order. */
+    async function sequence(entryId: string, corteIds: string[]): Promise<number[]> {
+      const sold = new Map<string, number>();
+      for (const id of corteIds) {
+        const corte = await opOf(id);
+        const units = (corte.saleAllocations as Array<{ allocations: Array<{ entryId: string; quantity: number }> }>)
+          .flatMap((group) => group.allocations)
+          .filter((allocation) => allocation.entryId === entryId)
+          .reduce((sum, allocation) => sum + allocation.quantity, 0);
+        sold.set(corte.effectiveDate, (sold.get(corte.effectiveDate) ?? 0) + units);
+      }
+      const available = (await entryOf(entryId)).quantity;
+      return [...sold.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .reduce((acc, [, units]) => [...acc, acc[acc.length - 1] - units], [available]);
+    }
+
+    it("reduce 2 → 1 the first of three cuts: two left, sequence 5 → 4 → 3 → 2, later cuts untouched", async () => {
+      const point = await seedPoint("pt594a", [{ id: "pe594a", entryDate: "2026-12-01", quantity: 5 }]);
+      for (const [index, soldQty] of [2, 1, 1].entries()) {
+        expect(resData(await sell(point, `a${index}`, `2026-12-1${index}`, soldQty))).toMatchObject({ registered: true });
+      }
+      const [first, second, third] = ["corte_a0", "corte_a1", "corte_a2"];
+      // The mistaken history: 5 → 3 → 2 → 1.
+      expect(await sequence("pe594a", [first, second, third])).toEqual([5, 3, 2, 1]);
+      const laterBefore = await Promise.all([second, third].map(opOf));
+
+      const request = {
+        storeId: point.storeId, pointId: point.pointId, corteId: first, intentId: "a_reduce", motive: "Era una pieza, no dos",
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
+      };
+      expect(resData(await callCut(operator.app, "correctPointCut", request))).toMatchObject({
+        corrected: true, corteId: "corte_corr_a_reduce",
+        totals: { grossSaleCents: 10000, commissionCents: 2000, netCents: 8000, soldCostCents: 5000, remainingUnits: 2 },
+      });
+
+      expect(await leftOf("pe594a")).toBe(2);
+      // Recomposed with the cut as it should have been captured: 5 → 4 → 3 → 2.
+      expect(await sequence("pe594a", ["corte_corr_a_reduce", second, third])).toEqual([5, 4, 3, 2]);
+      // The replacement keeps ONE of the two pieces the original recorded.
+      const replacement = await opOf("corte_corr_a_reduce");
+      expect(replacement.saleAllocations).toEqual([{ lineIndex: 0, allocations: [{ entryId: "pe594a", quantity: 1 }] }]);
+      expect(replacement).toMatchObject({
+        kind: "corte", status: "pendiente_de_cobro", replacesCorteId: first, effectiveDate: "2026-12-10", commissionRate: 0.2,
+      });
+      expect(await opOf(first)).toMatchObject({ status: "anulado", replacedByCorteId: "corte_corr_a_reduce" });
+      expect(await opOf("corr_a_reduce")).toMatchObject({
+        kind: "correccion", corteId: first, newCorteId: "corte_corr_a_reduce", motive: "Era una pieza, no dos", confirmedBy: operator.uid,
+      });
+      // The other two cuts keep their fields, allocations and amounts.
+      expect(await Promise.all([second, third].map(opOf))).toEqual(laterBefore);
+      // The correction is a change to the period's point money: its revision moves.
+      expect(await revisionOf(point.storeId, "2026-12")).toBe(4);
+    });
+
+    it("annul the first of three cuts (separate fixture): three left, later cuts untouched", async () => {
+      const point = await seedPoint("pt594b", [{ id: "pe594b", entryDate: "2026-12-01", quantity: 5 }]);
+      for (const [index, soldQty] of [2, 1, 1].entries()) {
+        expect(resData(await sell(point, `b${index}`, `2026-12-1${index}`, soldQty))).toMatchObject({ registered: true });
+      }
+      const [first, second, third] = ["corte_b0", "corte_b1", "corte_b2"];
+      expect(await leftOf("pe594b")).toBe(1);
+      const laterBefore = await Promise.all([second, third].map(opOf));
+
+      expect(resData(await callCut(operator.app, "annulPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: first, intentId: "b_annul", motive: "Se capturó dos veces",
+      }))).toMatchObject({ registered: true });
+
+      expect(await leftOf("pe594b")).toBe(3);
+      expect(await sequence("pe594b", [second, third])).toEqual([5, 4, 3]);
+      expect(await opOf(first)).toMatchObject({ status: "anulado", annulmentOperationId: "anul_b_annul" });
+      expect(await opOf("anul_b_annul")).toMatchObject({
+        kind: "anulacion", corteId: first, motive: "Se capturó dos veces", confirmedBy: operator.uid,
+      });
+      expect(await Promise.all([second, third].map(opOf))).toEqual(laterBefore);
+      expect(await revisionOf(point.storeId, "2026-12")).toBe(4);
+    });
+
+    it("keeps the original lots and releases only the excess: later cuts and the withdrawal keep their allocations", async () => {
+      const point = await seedPoint("pt594c", [
+        { id: "pe594c_1", entryDate: "2026-12-01", quantity: 3 },
+        { id: "pe594c_2", entryDate: "2026-12-05", quantity: 3 },
+        { id: "pe594c_3", entryDate: "2026-12-20", quantity: 4 },
+      ]);
+      const lots = ["pe594c_1", "pe594c_2", "pe594c_3"];
+      const laterIds = ["corte_c1", "corte_c2", "reti_c_withdraw"];
+      expect(resData(await sell(point, "c0", "2026-12-10", 4))).toMatchObject({ registered: true }); // lot 1 ×3 + lot 2 ×1
+      expect(resData(await sell(point, "c1", "2026-12-15", 1))).toMatchObject({ registered: true }); // lot 2 ×1
+      expect(resData(await callCut(operator.app, "withdrawFromPoint", {
+        storeId: point.storeId, pointId: point.pointId, intentId: "c_withdraw", lines: [{ productId: point.productId, qty: 1 }],
+      }))).toMatchObject({ withdrawn: true }); // lot 2 ×1 (FIFO)
+      expect(resData(await sell(point, "c2", "2026-12-22", 1))).toMatchObject({ registered: true }); // lot 3 ×1
+      expect(await Promise.all(lots.map(leftOf))).toEqual([0, 0, 3]);
+      const laterBefore = await Promise.all(laterIds.map(opOf));
+
+      // 4 → 2: lot 1 keeps two of its three pieces; lot 2 and the tail of lot 1 go back.
+      expect(resData(await callCut(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_c0", intentId: "c_reduce", motive: "Eran 2, no 4",
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 2 }], writeOffs: [],
+      }))).toMatchObject({ corrected: true });
+      expect((await opOf("corte_corr_c_reduce")).saleAllocations).toEqual([
+        { lineIndex: 0, allocations: [{ entryId: "pe594c_1", quantity: 2 }] },
+      ]);
+      // Only the excess (4 − 2 = 2 pieces) went back; lot 3 never took part.
+      expect(await Promise.all(lots.map(leftOf))).toEqual([1, 1, 3]);
+      expect(await Promise.all(laterIds.map(opOf))).toEqual(laterBefore);
+
+      // Annulling the reduced cut hands its two pieces back; the withdrawal
+      // that came after the original keeps every allocation it recorded.
+      expect(resData(await callCut(operator.app, "annulPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_corr_c_reduce", intentId: "c_annul", motive: "No fue venta",
+      }))).toMatchObject({ registered: true });
+      expect(await Promise.all(lots.map(leftOf))).toEqual([3, 1, 3]);
+      expect(await Promise.all(laterIds.map(opOf))).toEqual(laterBefore);
+    });
+
+    it("annulling a cut that a later withdrawal closed over: its pieces come back and the withdrawal is untouched", async () => {
+      const point = await seedPoint("pt594d", [{ id: "pe594d", entryDate: "2026-12-01", quantity: 5 }]);
+      expect(resData(await sell(point, "d0", "2026-12-10", 2))).toMatchObject({ registered: true });
+      expect(resData(await callCut(operator.app, "withdrawFromPoint", {
+        storeId: point.storeId, pointId: point.pointId, intentId: "d_withdraw", lines: [{ productId: point.productId, qty: 3 }],
+      }))).toMatchObject({ withdrawn: true });
+      expect(await leftOf("pe594d")).toBe(0);
+      const withdrawalBefore = await opOf("reti_d_withdraw");
+
+      expect(resData(await callCut(operator.app, "annulPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_d0", intentId: "d_annul", motive: "Se capturó dos veces",
+      }))).toMatchObject({ registered: true });
+
+      expect(await leftOf("pe594d")).toBe(2);
+      expect(await opOf("reti_d_withdraw")).toEqual(withdrawalBefore);
+    });
+
+    it("an old client asking for MORE than the original with later movements keeps the refusal", async () => {
+      const point = await seedPoint("pt594e", [{ id: "pe594e", entryDate: "2026-12-01", quantity: 5 }]);
+      await sell(point, "e0", "2026-12-10", 2);
+      await sell(point, "e1", "2026-12-12", 1);
+      const firstBefore = await opOf("corte_e0");
+
+      await expect(callCut(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_e0", intentId: "e_grow", motive: "Cliente antiguo",
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 4 }], writeOffs: [],
+      })).rejects.toThrow(/movimientos posteriores/i);
+
+      expect(await opOf("corte_e0")).toEqual(firstBefore);
+      expect(await leftOf("pe594e")).toBe(2);
+      expect(await opExists("corr_e_grow")).toBe(false);
+    });
+
+    it("an old client's recapture only uses entries available on the cut's date", async () => {
+      const point = await seedPoint("pt594f", [
+        { id: "pe594f_1", entryDate: "2026-12-01", quantity: 2 },
+        { id: "pe594f_2", entryDate: "2026-12-20", quantity: 5 },
+      ]);
+      const lots = ["pe594f_1", "pe594f_2"];
+      expect(resData(await sell(point, "f0", "2026-12-10", 2))).toMatchObject({ registered: true });
+
+      // Four pieces exist only if the lot delivered AFTER the cut's date counts.
+      await expect(callCut(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_f0", intentId: "f_grow", motive: "Cliente antiguo",
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 4 }], writeOffs: [],
+      })).rejects.toThrow(/faltan 2/i);
+      expect(await Promise.all(lots.map(leftOf))).toEqual([0, 5]);
+      expect(await opExists("corr_f_grow")).toBe(false);
+
+      // Within what the cut's date offers, the recapture lands on that lot alone.
+      const later = await seedPoint("pt594g", [
+        { id: "pe594g_1", entryDate: "2026-12-01", quantity: 3 },
+        { id: "pe594g_2", entryDate: "2026-12-20", quantity: 5 },
+      ]);
+      await sell(later, "g0", "2026-12-10", 1);
+      expect(resData(await callCut(operator.app, "correctPointCut", {
+        storeId: later.storeId, pointId: later.pointId, corteId: "corte_g0", intentId: "g_grow", motive: "Cliente antiguo",
+        lines: [{ productId: later.productId, markedPriceCents: PRICE, soldQty: 2 }], writeOffs: [],
+      }))).toMatchObject({ corrected: true });
+      expect((await opOf("corte_corr_g_grow")).saleAllocations).toEqual([
+        { lineIndex: 0, allocations: [{ entryId: "pe594g_1", quantity: 2 }] },
+      ]);
+      expect(await leftOf("pe594g_2")).toBe(5);
+    });
+
+    it("inconsistent evidence blocks every write", async () => {
+      const point = await seedPoint("pt594h", [{ id: "pe594h", entryDate: "2026-12-01", quantity: 5 }]);
+      await sell(point, "h0", "2026-12-10", 2);
+      const original = await opOf("corte_h0");
+      const correct = (intentId: string) => callCut(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_h0", intentId, motive: "Revisión",
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
+      });
+      const annul = (intentId: string) => callCut(operator.app, "annulPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_h0", intentId, motive: "Revisión",
+      });
+      const patchCut = (patch: Record<string, unknown>) => withAdmin("pointOperations/corte_h0", patch);
+
+      // A recorded piece points at an entry that is not in the point.
+      await patchCut({ saleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe594h_missing", quantity: 2 }] }] });
+      await expect(correct("h_a")).rejects.toThrow(/No se pudo comprobar la entrada/);
+      await expect(annul("h_a")).rejects.toThrow(/No se pudo comprobar la entrada/);
+      await patchCut({ saleAllocations: original.saleAllocations });
+
+      // The entry holds less consumption than the cut recorded.
+      await withAdmin("pointEntries/pe594h", { consumedQty: 1 });
+      await expect(correct("h_b")).rejects.toThrow(/requiere revisión/);
+      await expect(annul("h_b")).rejects.toThrow(/requiere revisión/);
+      await withAdmin("pointEntries/pe594h", { consumedQty: 2 });
+
+      // The lines and the allocations tell different stories.
+      await patchCut({ lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 3 }] });
+      await expect(correct("h_c")).rejects.toThrow(/no coincide con las piezas registradas/);
+      await expect(annul("h_c")).rejects.toThrow(/no coincide con las piezas registradas/);
+      await patchCut({ lines: original.lines });
+
+      // A payment exists although the cut still says pendiente.
+      await withAdmin("pointOperations/cobro_h_stray", {
+        id: "cobro_h_stray", storeId: point.storeId, pointId: point.pointId, kind: "cobro", corteId: "corte_h0",
+        amountCents: 16000, method: "cash", date: "2026-12-11", confirmedBy: "tx-user", confirmedAt: NOW,
+      });
+      await expect(correct("h_d")).rejects.toThrow(/ya tiene cobro registrado/);
+      await expect(annul("h_d")).rejects.toThrow(/ya tiene cobro registrado/);
+      await env.withSecurityRulesDisabled((ctx) => deleteDoc(doc(ctx.firestore(), "pointOperations/cobro_h_stray")));
+
+      // Nothing was written: the cut and its entry are exactly as recorded.
+      expect(await opOf("corte_h0")).toEqual(original);
+      expect(await leftOf("pe594h")).toBe(3);
+      for (const id of ["corr_h_a", "anul_h_a", "corr_h_b", "anul_h_b", "corr_h_c", "anul_h_c", "corr_h_d", "anul_h_d"]) {
+        expect(await opExists(id)).toBe(false);
+      }
+    });
+
+    it("a payment racing the annulment: exactly one lands and the pieces reconcile", async () => {
+      const point = await seedPoint("pt594i", [{ id: "pe594i", entryDate: "2026-12-01", quantity: 5 }]);
+      await sell(point, "i0", "2026-12-10", 2);
+      const [paid, annulled] = await Promise.allSettled([
+        callCut(operator.app, "registerPointCutPayment", {
+          storeId: point.storeId, pointId: point.pointId, corteId: "corte_i0", intentId: "i_pay", method: "cash", date: "2026-12-11",
+        }),
+        callCut(operator.app, "annulPointCut", {
+          storeId: point.storeId, pointId: point.pointId, corteId: "corte_i0", intentId: "i_annul", motive: "Carrera",
+        }),
+      ]);
+      expect([paid, annulled].filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+      const corte = await opOf("corte_i0");
+      const cobroExists = await opExists("cobro_i_pay");
+      if (paid.status === "fulfilled") {
+        expect(corte).toMatchObject({ status: "cobrado", paymentOperationId: "cobro_i_pay" });
+        expect(cobroExists).toBe(true);
+        expect(await leftOf("pe594i")).toBe(3);
+      } else {
+        expect(corte).toMatchObject({ status: "anulado", annulmentOperationId: "anul_i_annul" });
+        expect(cobroExists).toBe(false);
+        expect(await leftOf("pe594i")).toBe(5);
+      }
+    });
+
+    it("a payment racing the correction: one lands, the other refuses, and the pieces reconcile", async () => {
+      const point = await seedPoint("pt594j", [{ id: "pe594j", entryDate: "2026-12-01", quantity: 5 }]);
+      await sell(point, "j0", "2026-12-10", 2);
+      const [paid, corrected] = await Promise.allSettled([
+        callCut(operator.app, "registerPointCutPayment", {
+          storeId: point.storeId, pointId: point.pointId, corteId: "corte_j0", intentId: "j_pay", method: "cash", date: "2026-12-11",
+        }),
+        callCut(operator.app, "correctPointCut", {
+          storeId: point.storeId, pointId: point.pointId, corteId: "corte_j0", intentId: "j_reduce", motive: "Carrera",
+          lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
+        }),
+      ]);
+      expect([paid, corrected].filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+      const corte = await opOf("corte_j0");
+      const [replacementExists, cobroExists] = await Promise.all([opExists("corte_corr_j_reduce"), opExists("cobro_j_pay")]);
+      if (paid.status === "fulfilled") {
+        expect(corte).toMatchObject({ status: "cobrado", paymentOperationId: "cobro_j_pay" });
+        expect([replacementExists, cobroExists]).toEqual([false, true]);
+        expect(await leftOf("pe594j")).toBe(3);
+      } else {
+        expect(corte).toMatchObject({ status: "anulado", replacedByCorteId: "corte_corr_j_reduce" });
+        expect([replacementExists, cobroExists]).toEqual([true, false]);
+        expect(await leftOf("pe594j")).toBe(4);
+      }
+    });
+
+    it("a withdrawal racing the reduction: both land and the entry reconciles", async () => {
+      const point = await seedPoint("pt594k", [{ id: "pe594k", entryDate: "2026-12-01", quantity: 10 }]);
+      await sell(point, "k0", "2026-12-10", 3);
+      const [withdrawn, corrected] = await Promise.allSettled([
+        callCut(operator.app, "withdrawFromPoint", {
+          storeId: point.storeId, pointId: point.pointId, intentId: "k_withdraw", lines: [{ productId: point.productId, qty: 4 }],
+        }),
+        callCut(operator.app, "correctPointCut", {
+          storeId: point.storeId, pointId: point.pointId, corteId: "corte_k0", intentId: "k_reduce", motive: "Carrera",
+          lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 2 }], writeOffs: [],
+        }),
+      ]);
+      expect(withdrawn.status).toBe("fulfilled");
+      expect(corrected.status).toBe("fulfilled");
+      // Whichever landed first: the reduced cut (2) + the withdrawal (4).
+      expect((await entryOf("pe594k")).consumedQty).toBe(6);
+      expect((await opOf("reti_k_withdraw")).entryAllocations).toEqual([{ entryId: "pe594k", quantity: 4 }]);
+      expect((await opOf("corte_corr_k_reduce")).saleAllocations).toEqual([
+        { lineIndex: 0, allocations: [{ entryId: "pe594k", quantity: 2 }] },
+      ]);
+    });
+
+    it("a withdrawal racing the annulment that frees its pieces: reconciled either way", async () => {
+      const point = await seedPoint("pt594l", [{ id: "pe594l", entryDate: "2026-12-01", quantity: 5 }]);
+      await sell(point, "l0", "2026-12-10", 3);
+      const [withdrawn, annulled] = await Promise.allSettled([
+        callCut(operator.app, "withdrawFromPoint", {
+          storeId: point.storeId, pointId: point.pointId, intentId: "l_withdraw", lines: [{ productId: point.productId, qty: 4 }],
+        }),
+        callCut(operator.app, "annulPointCut", {
+          storeId: point.storeId, pointId: point.pointId, corteId: "corte_l0", intentId: "l_annul", motive: "Carrera",
+        }),
+      ]);
+      expect(annulled.status).toBe("fulfilled");
+      if (withdrawn.status === "fulfilled") {
+        // The annulment landed first: four of the five freed pieces left the point.
+        expect(await leftOf("pe594l")).toBe(1);
+      } else {
+        // The withdrawal saw only the two pieces left of the cut and refused.
+        expect(await leftOf("pe594l")).toBe(5);
+        expect(await opExists("reti_l_withdraw")).toBe(false);
+      }
+      expect(await opOf("corte_l0")).toMatchObject({ status: "anulado", annulmentOperationId: "anul_l_annul" });
+    });
+
+    it("a retry applies once, never moves the revision twice, and belongs to its store, point and cut", async () => {
+      // Fixtures `a` (reduced) and `b` (annulled) from the cases above.
+      const reduce = {
+        storeId: "pt594a", pointId: "pt594a__mostrador", corteId: "corte_a0", intentId: "a_reduce", motive: "Era una pieza, no dos",
+        lines: [{ productId: "p_pt594a", markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
+      };
+      expect(resData(await callCut(operator.app, "correctPointCut", reduce))).toEqual({
+        corrected: false, alreadyApplied: true, corteId: "corte_corr_a_reduce",
+      });
+      expect(await leftOf("pe594a")).toBe(2);
+      expect(await revisionOf("pt594a", "2026-12")).toBe(4);
+
+      const annul = { storeId: "pt594b", pointId: "pt594b__mostrador", corteId: "corte_b0", intentId: "b_annul", motive: "Se capturó dos veces" };
+      expect(resData(await callCut(operator.app, "annulPointCut", annul))).toEqual({ registered: false, alreadyRegistered: true });
+      expect(await leftOf("pe594b")).toBe(3);
+      expect(await revisionOf("pt594b", "2026-12")).toBe(4);
+
+      // The same intention asked from another store, or over another cut, is a
+      // different movement: refused, never answered as an already-applied retry.
+      for (const [app, payload] of [
+        [outsider.app, { ...reduce, storeId: "pt-other", pointId: "pt-other__mostrador" }],
+        [operator.app, { ...reduce, corteId: "corte_a1" }],
+      ] as const) {
+        await expect(callCut(app, "correctPointCut", payload)).rejects.toMatchObject({ code: "functions/already-exists" });
+      }
+      for (const [app, payload] of [
+        [outsider.app, { ...annul, storeId: "pt-other", pointId: "pt-other__mostrador" }],
+        [operator.app, { ...annul, corteId: "corte_b1" }],
+      ] as const) {
+        await expect(callCut(app, "annulPointCut", payload)).rejects.toMatchObject({ code: "functions/already-exists" });
+      }
+      expect(await revisionOf("pt594a", "2026-12")).toBe(4);
+      expect(await revisionOf("pt594b", "2026-12")).toBe(4);
+    });
   });
 });

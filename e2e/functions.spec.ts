@@ -389,6 +389,14 @@ test("@functions #583 corte cobrado → failed-precondition, nada cambia", async
   expect(await consumedQtyOf(cut.corteId, auth.token)).toBe(3);
 });
 
+// Pieces still available on the entry a corte drew from (what the operator sees).
+async function availableOf(corteId: string, token: string): Promise<number> {
+  const corte = await readDoc(`pointOperations/${corteId}`, token);
+  const entryId = (corte.saleAllocations as Array<{ allocations: Array<{ entryId: string }> }>)[0].allocations[0].entryId;
+  const entry = await readDoc(`pointEntries/${entryId}`, token);
+  return (entry.quantity as number) - (entry.consumedQty as number);
+}
+
 for (const action of ["reduce", "annul"] as const) {
   test(`@functions #594 ${action} preserves the two later cuts`, async () => {
     const auth = admin!;
@@ -409,22 +417,26 @@ for (const action of ["reduce", "annul"] as const) {
     }
     const laterPaths = cutIds.slice(1).map((id) => `pointOperations/${id}`);
     const before = await Promise.all(laterPaths.map((path) => readDoc(path, auth.token)));
-    expect(await consumedQtyOf(cutIds[0], auth.token)).toBe(4);
+    // Delivered five, sold 2 + 1 + 1: one piece left.
+    expect(await availableOf(cutIds[0], auth.token)).toBe(1);
     const payload = { storeId, pointId, corteId: cutIds[0], intentId: `s594_${action}_edit`, motive: "Error de captura" };
     const call = action === "reduce" ? "correctPointCut" : "annulPointCut";
     const request = action === "reduce"
       ? { ...payload, lines: [{ productId, markedPriceCents: 68000, soldQty: 1 }], writeOffs: [] }
       : payload;
+    // Reducing the first cut to one leaves two available (5 → 4 → 3 → 2);
+    // annulling it leaves three.
+    const expected = action === "reduce" ? 2 : 3;
     const response = await callCut(call, request, auth.token);
     const body = await response.json();
     expect(response.ok, JSON.stringify(body)).toBe(true);
     expect(body.result).toMatchObject(action === "reduce" ? { corrected: true } : { registered: true });
-    expect(await consumedQtyOf(cutIds[0], auth.token)).toBe(action === "reduce" ? 3 : 2);
+    expect(await availableOf(cutIds[0], auth.token)).toBe(expected);
     expect(await Promise.all(laterPaths.map((path) => readDoc(path, auth.token)))).toEqual(before);
 
     const retry = await callCut(call, request, auth.token);
     expect(retry.ok).toBe(true);
-    expect(await consumedQtyOf(cutIds[0], auth.token)).toBe(action === "reduce" ? 3 : 2);
+    expect(await availableOf(cutIds[0], auth.token)).toBe(expected);
   });
 }
 
