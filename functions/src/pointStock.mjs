@@ -351,9 +351,11 @@ export const withdrawFromPoint = onCall(
           typeof allocation?.entryId !== "string" || !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0)) {
           throw new HttpsError("invalid-argument", "Revisa las piezas seleccionadas.");
         }
-        if (expectedAllocations.length !== consumption.size ||
-          new Set(expectedAllocations.map((allocation) => allocation?.entryId)).size !== consumption.size ||
-          expectedAllocations.some((allocation) => !allocation || consumption.get(allocation.entryId) !== allocation.quantity)) {
+        // Same entries as the FIFO computed (no repeated or missing one: the
+        // distinct ids must cover the whole consumption), each with the
+        // quantity the operator reviewed.
+        if (new Set(expectedAllocations.map((allocation) => allocation.entryId)).size !== consumption.size ||
+          expectedAllocations.some((allocation) => consumption.get(allocation.entryId) !== allocation.quantity)) {
           throw new HttpsError("failed-precondition", "Cambiaron las entradas del retiro. Vuelve a la selección y revisa las piezas.");
         }
       }

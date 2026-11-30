@@ -407,6 +407,25 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
     expect(await onHand()).toBe(13);
   });
 
+  it("vista previa con las mismas entradas pero otras cantidades se rechaza: la cantidad revisada manda", async () => {
+    // Retirar 4 hoy toma 1 de la primera entrega y 3 de la segunda; la operadora revisó 2 y 2.
+    await expect(withdraw({
+      intentId: "rw-qty", lines: [{ productId: "rw-p1", qty: 4 }], expectedAllocations: [{ entryId: "pe-rw-a", quantity: 2 }, { entryId: "pe-rw-b", quantity: 2 }],
+    })).rejects.toThrow(/Cambiaron las entradas del retiro/);
+    expect(await retiroDoc("reti_rw-qty")).toBeUndefined();
+    expect(await consumed()).toEqual([3, 0]);
+    expect(await onHand()).toBe(13);
+  });
+
+  it("una vista previa que repite una entrada y omite otra se rechaza", async () => {
+    await expect(withdraw({
+      intentId: "rw-dup", lines: [{ productId: "rw-p1", qty: 4 }], expectedAllocations: [{ entryId: "pe-rw-a", quantity: 1 }, { entryId: "pe-rw-a", quantity: 1 }],
+    })).rejects.toThrow(/Cambiaron las entradas del retiro/);
+    expect(await retiroDoc("reti_rw-dup")).toBeUndefined();
+    expect(await consumed()).toEqual([3, 0]);
+    expect(await onHand()).toBe(13);
+  });
+
   it("el reintento con la misma intención responde ya aplicado sin volver a tocar el almacén", async () => {
     const res = await withdraw({
       intentId: "rw-ok", lines: [{ productId: "rw-p1", qty: 3 }], expectedAllocations: [{ entryId: "pe-rw-a", quantity: 3 }],
