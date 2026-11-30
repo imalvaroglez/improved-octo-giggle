@@ -2510,26 +2510,28 @@ describe("#599 comisión efectiva del corte: se confirma en cada captura", () =>
     state.pointOperations = [];
   }
 
+  // La captura de #597/#598: la selección del inventario (1 pieza) abre el diálogo «Registrar corte».
   function abrirCaptura() {
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Seleccionar Reloj Citizen" }));
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
-    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "1" } });
+    return within(screen.getByRole("dialog", { name: "Registrar corte" }));
   }
+  const resumen = (dialog: ReturnType<typeof within>, texto: RegExp | string) => dialog.getByText(texto).closest("div")?.textContent;
 
   it("sin capturar nada se usa la sugerencia del punto; una tasa distinta cambia el resumen y viaja exacta", async () => {
     withStock();
-    abrirCaptura();
+    const dialogo = abrirCaptura();
     // Una pieza de $100 al 20% sugerido.
-    expect(screen.getByText("Comisión (20%)").closest("div")?.textContent).toContain("$20.00");
-    expect(screen.getByLabelText("Comisión (%)")).toHaveAttribute("placeholder", "20");
+    expect(resumen(dialogo, "Comisión (20%)")).toContain("$20.00");
+    expect(dialogo.getByLabelText("Comisión (%)")).toHaveAttribute("placeholder", "20");
 
-    fireEvent.change(screen.getByLabelText("Comisión (%)"), { target: { value: "58,5" } });
-    expect(screen.getByText("Comisión (58.5%)").closest("div")?.textContent).toContain("$58.50");
-    expect(screen.getByText(/Neto a cobrar/).closest("div")?.textContent).toContain("$41.50");
+    fireEvent.change(dialogo.getByLabelText("Comisión (%)"), { target: { value: "58,5" } });
+    expect(resumen(dialogo, "Comisión (58.5%)")).toContain("$58.50");
+    expect(resumen(dialogo, /Neto para /)).toContain("$41.50");
 
-    // El botón del panel es el último «Registrar corte» visible.
-    fireEvent.click(screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0]);
+    fireEvent.click(dialogo.getByRole("button", { name: "Confirmar corte" }));
     await screen.findByText(/Corte registrado/i);
     expect(mocks.registerPointCut).toHaveBeenCalledWith(expect.objectContaining({
       commissionRate: 0.585,
@@ -2540,32 +2542,32 @@ describe("#599 comisión efectiva del corte: se confirma en cada captura", () =>
 
   it("cero es una comisión efectiva válida: el neto es la venta completa", async () => {
     withStock();
-    abrirCaptura();
-    fireEvent.change(screen.getByLabelText("Comisión (%)"), { target: { value: "0" } });
-    expect(screen.getByText("Comisión (0%)").closest("div")?.textContent).toContain("$0.00");
-    expect(screen.getByText(/Neto a cobrar/).closest("div")?.textContent).toContain("$100.00");
-    expect(screen.queryByRole("alert")).toBeNull();
+    const dialogo = abrirCaptura();
+    fireEvent.change(dialogo.getByLabelText("Comisión (%)"), { target: { value: "0" } });
+    expect(resumen(dialogo, "Comisión (0%)")).toContain("$0.00");
+    expect(resumen(dialogo, /Neto para /)).toContain("$100.00");
+    expect(dialogo.queryByRole("alert")).toBeNull();
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0]);
+    fireEvent.click(dialogo.getByRole("button", { name: "Confirmar corte" }));
     await screen.findByText(/Corte registrado/i);
     expect(mocks.registerPointCut).toHaveBeenCalledWith(expect.objectContaining({ commissionRate: 0, commissionRateDecimal: "0.00" }));
   });
 
   it("una comisión efectiva que no está entre 0 y 100 se explica junto al campo y no se registra", () => {
     withStock();
-    abrirCaptura();
+    const dialogo = abrirCaptura();
     for (const invalido of ["120", "abc", "-5", "58."]) {
-      fireEvent.change(screen.getByLabelText("Comisión (%)"), { target: { value: invalido } });
-      expect(screen.getByRole("alert")).toHaveTextContent("Escribe un porcentaje entre 0 y 100.");
-      expect(screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0]).toBeDisabled();
+      fireEvent.change(dialogo.getByLabelText("Comisión (%)"), { target: { value: invalido } });
+      expect(dialogo.getByRole("alert")).toHaveTextContent("Escribe un porcentaje entre 0 y 100.");
+      expect(dialogo.getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
     }
-    expect(screen.queryByText(/Venta bruta/)).toBeNull();
+    expect(dialogo.queryByText(/Venta bruta/)).toBeNull();
     expect(mocks.registerPointCut).not.toHaveBeenCalled();
     // Al corregir el porcentaje, el resumen y el botón vuelven.
-    fireEvent.change(screen.getByLabelText("Comisión (%)"), { target: { value: "10" } });
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByText("Comisión (10%)").closest("div")?.textContent).toContain("$10.00");
-    expect(screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0]).toBeEnabled();
+    fireEvent.change(dialogo.getByLabelText("Comisión (%)"), { target: { value: "10" } });
+    expect(dialogo.queryByRole("alert")).toBeNull();
+    expect(resumen(dialogo, "Comisión (10%)")).toContain("$10.00");
+    expect(dialogo.getByRole("button", { name: "Confirmar corte" })).toBeEnabled();
   });
 });
 
