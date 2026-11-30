@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { areaIdForTab, navigate, visibleNav, type PlatformRole, type Tab } from "./navItems";
 
 // Re-export so existing imports (`import { BottomNav, type Tab }`) keep working.
@@ -19,6 +19,20 @@ export function BottomNav({
   const { flat, areas } = visibleNav(storeType, userRole);
   const [openArea, setOpenArea] = useState<string | null>(null);
   const navRef = useRef<HTMLElement>(null);
+
+  // #597: publish the nav's REAL height (safe area included) on its container,
+  // so sticky bars in the page sit right above it instead of guessing — a
+  // fixed guess let the nav cover a bar's main action at 390 px.
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const measure = () => nav.parentElement?.style.setProperty("--bottom-nav-height", `${nav.getBoundingClientRect().height}px`);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, []);
 
   // Close the upward panel on outside-click or Esc.
   useEffect(() => {
