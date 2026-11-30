@@ -213,7 +213,9 @@ export function PointInventory({
       if (broughtIntoView.current.has(id) || element.getClientRects().length === 0) continue;
       broughtIntoView.current.add(id);
       const box = element.getBoundingClientRect();
-      if (box.top < 0 || box.bottom > limit) element.scrollIntoView({ block: "center", behavior: "smooth" });
+      // Centred in the space that is FREE above the bar — not in the whole
+      // viewport: on a small phone the bar and the nav take a third of it.
+      if (box.top < 0 || box.bottom > limit) window.scrollBy({ top: box.top - (limit - box.height) / 2, behavior: "smooth" });
     }
   }, [ranOutRows, expanded]);
 

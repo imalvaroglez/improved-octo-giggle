@@ -494,17 +494,15 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     const proto = HTMLElement.prototype as unknown as {
       getClientRects: () => { length: number };
       getBoundingClientRect: (this: HTMLElement) => DOMRect;
-      scrollIntoView?: (options?: ScrollIntoViewOptions) => void;
     };
-    const originals = { rects: proto.getClientRects, box: proto.getBoundingClientRect, scroll: proto.scrollIntoView };
+    const originals = { rects: proto.getClientRects, box: proto.getBoundingClientRect };
     let field = { top: 820, bottom: 900 }; // debajo de la barra
     proto.getClientRects = () => [{}]; // algo con longitud = "está en pantalla"
     proto.getBoundingClientRect = function (this: HTMLElement) {
       const { top, bottom } = this.classList.contains("sticky") ? { top: 500, bottom: 700 } : field;
       return { top, bottom, x: 0, y: top, left: 0, right: 0, width: 0, height: bottom - top, toJSON: () => ({}) } as DOMRect;
     };
-    const scroll = vi.fn();
-    proto.scrollIntoView = scroll;
+    const scroll = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
     try {
       const props = { operations: [], onRegisterCut: vi.fn(), onWithdraw: vi.fn(), onViewCut: vi.fn() };
       const antes = [entryOf("e1", { quantity: 1, markedPriceCents: 21500 }), entryOf("e2", { quantity: 3, markedPriceCents: 22000 })];
@@ -524,7 +522,9 @@ describe("PointInventory · inventario consolidado (#597)", () => {
       // El precio se agota y la fila se abre sola: el campo cae debajo de la barra → se trae al centro, UNA vez.
       view.rerender(<PointInventory entries={despues} {...props} />);
       await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
-      expect(scroll.mock.calls[0][0]).toMatchObject({ block: "center" });
+      // Centrado en el espacio libre encima de la barra (límite 500 − 8 de margen; (492 − 80 de alto) / 2 = 206;
+      // 820 − 206 = 614), no en toda la pantalla.
+      expect(scroll.mock.calls[0][0]).toEqual({ top: 614, behavior: "smooth" });
       // No se repite en cada repintado: la operadora sigue dueña de su desplazamiento.
       fireEvent.change(priceQty("Cartera de piel", "$220"), { target: { value: "2" } });
       expect(scroll).toHaveBeenCalledTimes(1);
@@ -538,8 +538,7 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     } finally {
       proto.getClientRects = originals.rects;
       proto.getBoundingClientRect = originals.box;
-      if (originals.scroll) proto.scrollIntoView = originals.scroll;
-      else delete proto.scrollIntoView;
+      scroll.mockRestore();
     }
   });
 });
