@@ -575,6 +575,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     return !Number.isSafeInteger(amount) || amount < 0 ||
       reductionOnly && amount > (correctTarget?.writeOffs?.[index]?.qty ?? 0);
   });
+  // A reduction cannot add write-offs: the block leaves when the original had none.
+  const hidesCorrectBajas = reductionOnly && correctBajas.length === 0;
   const originalPieces = (correctTarget?.lines ?? []).reduce((sum, line) => sum + (line.soldQty ?? 0), 0);
   const originalBajas = (correctTarget?.writeOffs ?? []).reduce((sum, writeOff) => sum + (writeOff.qty ?? 0), 0);
   const correctedPieces = correctPlan
@@ -1917,8 +1919,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     </div>
                   </div>
                 ))}
-              <div className="space-y-2 pt-2">
-                <p className="text-sm font-semibold text-on-surface">Bajas (daño o pérdida)</p>
+              <div className={hidesCorrectBajas ? "" : "space-y-2 pt-2"}>
+                {!hidesCorrectBajas && <p className="text-sm font-semibold text-on-surface">Bajas (daño o pérdida)</p>}
                 {correctBajas.map((baja, index) => (
                   <div key={index} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_5rem_1fr_auto] sm:items-end">
                     <SelectField
@@ -1965,7 +1967,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   {correctedBajas > 0 ? ` + ${correctedBajas} de baja` : ""} · neto {formatMoneyExact(pesos(correctPlan.totals.netCents))}
                 </p>
                 <p className="text-xs text-on-surface-soft">
-                  Quedan {correctPlan.totals.remainingUnits} piezas en el punto.
+                  Quedan {correctPlan.totals.remainingUnits} {correctPlan.totals.remainingUnits === 1 ? "pieza" : "piezas"} en el punto.
                 </p>
                 {correctPlan.errors.length > 0 ? (
                   <p className="text-xs text-danger">{correctPlan.errors.join(" ")}</p>

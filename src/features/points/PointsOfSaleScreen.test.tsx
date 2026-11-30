@@ -1421,6 +1421,8 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
     expect(screen.getAllByLabelText("Vendidas")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "+ Agregar baja" })).toBeNull();
+    // The original had no write-offs and none can be added: no empty Bajas block.
+    expect(screen.queryByText("Bajas (daño o pérdida)")).toBeNull();
     const input = screen.getByLabelText("Vendidas");
     fireEvent.change(input, { target: { value: "4" } });
     fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Error de cantidad" } });
@@ -1478,6 +1480,22 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(screen.getByText(/faltan 1/)).toBeTruthy();
     const confirm = screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0];
     expect(confirm).toBeDisabled();
+  });
+
+  it("el resumen habla de una sola pieza que queda en el punto", () => {
+    withCorteOf3();
+    // Café's lot holds five pieces and the Negra lot is fully sold: what can
+    // remain at the point is Café's alone.
+    state.pointEntries[0] = { ...state.pointEntries[0], quantity: 5 } as PointEntry;
+    state.pointEntries[1] = { ...state.pointEntries[1], consumedQty: 4 } as PointEntry;
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "4" } });
+    expect(screen.getByText(/Quedan 1 pieza en el punto/)).toBeTruthy();
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "3" } });
+    expect(screen.getByText(/Quedan 2 piezas en el punto/)).toBeTruthy();
   });
 
   it("un corte por cobrar de un mes cerrado conserva su ruta de cobro aunque no se pueda corregir", async () => {
