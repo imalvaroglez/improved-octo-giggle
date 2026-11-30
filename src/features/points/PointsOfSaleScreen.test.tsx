@@ -13,6 +13,7 @@ import { PointCommissionRefusal } from "../../app/firebase/firestoreData";
 import { PointsOfSaleScreen } from "./PointsOfSaleScreen";
 import { ToastProvider } from "../../design-system";
 import { fixtureState } from "../../lib/testFixtures";
+import { planCorte } from "../../lib/pointOfSale";
 import type { Order, PointEntry, Product, Store } from "../../types";
 
 const mocks = vi.hoisted(() => ({
@@ -1671,6 +1672,159 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     await screen.findByText(/movimientos posteriores en este punto/i);
     // El diálogo sigue abierto con la captura: el fallo no anonada nada.
     expect((screen.getAllByLabelText("Vendidas")[0] as HTMLInputElement).value).toBe("2");
+  });
+});
+
+// #599 — decisión del PO del 30 de noviembre: al corregir un corte antiguo, si
+// la operadora deja la tasa sin editar se conserva la tasa histórica guardada;
+// vista previa y escritura leen ESE valor. Una edición explícita usa el decimal
+// exacto escrito, aunque diga el mismo porcentaje. «Sin editar» significa que
+// no escribió en el campo de ESTA corrección (no que el texto sea igual).
+describe("#599 (PO 30-nov): la corrección usa una sola tasa en la vista previa y al guardar", () => {
+  const PUNTO = { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW };
+  const PRECIO = 500; // $5.00 por pieza
+  const GUARDADA = "Se conserva la comisión guardada del corte.";
+  const ESCRITA = "Se usa la comisión que escribiste, en lugar de la guardada.";
+
+  function conCorteGuardado(comision: { commissionRate?: number; commissionRateDecimal?: string }) {
+    state.points = [PUNTO];
+    state.pointEntries = [
+      { id: "pe1", storeId: "store_olivia", pointId: PUNTO.id, productId: "p1", productName: "Reloj Citizen", entryDate: "2026-11-01",
+        quantity: 5, consumedQty: 2, markedPriceCents: PRECIO, unitCostCents: 250, createdAt: NOW, updatedAt: NOW } as PointEntry,
+    ];
+    state.pointOperations = [{
+      id: "corte_tasa", storeId: "store_olivia", pointId: PUNTO.id, kind: "corte" as const, status: "pendiente_de_cobro" as const,
+      effectiveDate: "2026-11-20", confirmedBy: "u1", confirmedAt: "2026-11-20T12:00:00.000Z",
+      lines: [{ productId: "p1", markedPriceCents: PRECIO, soldQty: 2 }], writeOffs: [],
+      saleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe1", quantity: 2 }] }], writeOffAllocations: [],
+      totals: { grossSaleCents: 1000, commissionCents: 200, netCents: 800, soldCostCents: 500, pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 300, remainingUnits: 3 },
+      ...comision,
+    }];
+  }
+
+  // The mock answers the way the callable reads the rate: the stored one when
+  // the request omits it, else the supplied decimal (requireCutCommission), and
+  // the plan in lockstep with the server — so each test asserts what gets SAVED.
+  function elCallableGuardaComoElServidor() {
+    const corte = state.pointOperations[0];
+    mocks.correctPointCut.mockImplementation(async (params: {
+      commissionRate?: number; commissionRateDecimal?: string;
+      lines: Array<{ productId: string; markedPriceCents: number; soldQty: number }>;
+      writeOffs: never[];
+    }) => {
+      const rate = params.commissionRate === undefined
+        ? corte.commissionRateDecimal ?? corte.commissionRate
+        : params.commissionRateDecimal ?? params.commissionRate;
+      const plan = planCorte(state.pointEntries, params.lines, params.writeOffs, rate ?? 0, corte.effectiveDate);
+      return { corrected: true, corteId: "corte_corr_n1", totals: plan.totals };
+    });
+  }
+
+  function abrirCorreccion() {
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    return screen.getByRole("dialog", { name: "Corregir corte" });
+  }
+  const corregido = (dialog: HTMLElement) => within(dialog).getByText(/^Corregido:/).textContent ?? "";
+  const confirmar = (dialog: HTMLElement, motivo: string) => {
+    fireEvent.change(within(dialog).getByLabelText("Motivo de la corrección"), { target: { value: motivo } });
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+  };
+
+  it("sin tocar la tasa: vista previa y guardado leen la tasa histórica — 19.899999…% guardado da comisión $0.99 y neto $4.01", async () => {
+    conCorteGuardado({ commissionRate: 19.9 / 100 });
+    elCallableGuardaComoElServidor();
+    const dialog = abrirCorreccion();
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).toHaveValue("19.9");
+    // Antes de confirmar se lee cuál aplica: la guardada.
+    expect(within(dialog).getByText(GUARDADA)).toBeInTheDocument();
+    expect(within(dialog).queryByText(ESCRITA)).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("Vendidas"), { target: { value: "1" } });
+    // La vista previa: un solo redondeo sobre el bruto, con la tasa guardada tal
+    // como la lee el callable (el número 0.19899999999999998, no el 19.9% que se ve).
+    expect(corregido(dialog)).toBe("Corregido: 1 pieza · comisión $0.99 · neto $4.01");
+    // Cambiar las piezas no cuenta como editar la tasa.
+    expect(within(dialog).getByText(GUARDADA)).toBeInTheDocument();
+    confirmar(dialog, "Era una pieza");
+    await screen.findByText("Corte corregido. Neto por cobrar: $4.01.");
+    // La petición NO vuelve a enviar la tasa: el callable conserva el número histórico…
+    const peticion = mocks.correctPointCut.mock.calls[0][0];
+    expect(peticion).not.toHaveProperty("commissionRate");
+    expect(peticion).not.toHaveProperty("commissionRateDecimal");
+    // …y lo que guarda es exactamente lo que la vista previa mostró.
+    const guardado = await mocks.correctPointCut.mock.results[0].value;
+    expect(guardado.totals).toMatchObject({ grossSaleCents: 500, commissionCents: 99, netCents: 401 });
+  });
+
+  it("al volver a escribir 19.9 se usa el 19.9% exacto: vista previa y guardado con comisión $1.00 y neto $4.00", async () => {
+    conCorteGuardado({ commissionRate: 19.9 / 100 });
+    elCallableGuardaComoElServidor();
+    const dialog = abrirCorreccion();
+    // The same percent typed again (an input event that leaves the stored text).
+    fireEvent.input(within(dialog).getByLabelText("Comisión del corte (%)"), { target: { value: "19.9" } });
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).toHaveValue("19.9");
+    // El mismo porcentaje escrito cuenta como edición: se lee cuál aplica.
+    expect(within(dialog).getByText(ESCRITA)).toBeInTheDocument();
+    expect(within(dialog).queryByText(GUARDADA)).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("Vendidas"), { target: { value: "1" } });
+    expect(corregido(dialog)).toBe("Corregido: 1 pieza · comisión $1.00 · neto $4.00");
+    confirmar(dialog, "Comisión al 19.9 exacto");
+    await screen.findByText("Corte corregido. Neto por cobrar: $4.00.");
+    expect(mocks.correctPointCut.mock.calls[0][0]).toMatchObject({ commissionRate: 0.199, commissionRateDecimal: "0.199" });
+    const guardado = await mocks.correctPointCut.mock.results[0].value;
+    expect(guardado.totals).toMatchObject({ commissionCents: 100, netCents: 400 });
+  });
+
+  it("un corte con texto decimal guardado: sin tocar se conserva el texto y no se vuelve a enviar la tasa", async () => {
+    conCorteGuardado({ commissionRate: 0.145, commissionRateDecimal: "0.145" });
+    elCallableGuardaComoElServidor();
+    const dialog = abrirCorreccion();
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).toHaveValue("14.5");
+    expect(within(dialog).getByText(GUARDADA)).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("Vendidas"), { target: { value: "1" } });
+    // 500 × 0.145 = 72.5 → 73.
+    expect(corregido(dialog)).toBe("Corregido: 1 pieza · comisión $0.73 · neto $4.27");
+    confirmar(dialog, "Era una pieza");
+    await screen.findByText("Corte corregido. Neto por cobrar: $4.27.");
+    const peticion = mocks.correctPointCut.mock.calls[0][0];
+    expect(peticion).not.toHaveProperty("commissionRate");
+    expect(peticion).not.toHaveProperty("commissionRateDecimal");
+    const guardado = await mocks.correctPointCut.mock.results[0].value;
+    expect(guardado.totals).toMatchObject({ commissionCents: 73, netCents: 427 });
+  });
+
+  it("una edición a otra tasa viaja exacta y manda en la vista previa: 10% → comisión $0.50, neto $4.50", async () => {
+    conCorteGuardado({ commissionRate: 0.2, commissionRateDecimal: "0.20" });
+    elCallableGuardaComoElServidor();
+    const dialog = abrirCorreccion();
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).toHaveValue("20");
+    fireEvent.change(within(dialog).getByLabelText("Comisión del corte (%)"), { target: { value: "10" } });
+    expect(within(dialog).getByText(ESCRITA)).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("Vendidas"), { target: { value: "1" } });
+    expect(corregido(dialog)).toBe("Corregido: 1 pieza · comisión $0.50 · neto $4.50");
+    confirmar(dialog, "Comisión acordada al 10");
+    await screen.findByText("Corte corregido. Neto por cobrar: $4.50.");
+    expect(mocks.correctPointCut.mock.calls[0][0]).toMatchObject({ commissionRate: 0.1, commissionRateDecimal: "0.10" });
+    const guardado = await mocks.correctPointCut.mock.results[0].value;
+    expect(guardado.totals).toMatchObject({ commissionCents: 50, netCents: 450 });
+  });
+
+  it("una tasa guardada a cero sin texto se conserva sin tocar el campo (no cuenta como «sin tasa»)", async () => {
+    conCorteGuardado({ commissionRate: 0 });
+    elCallableGuardaComoElServidor();
+    const dialog = abrirCorreccion();
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).toHaveValue("0");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByText(GUARDADA)).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("Vendidas"), { target: { value: "1" } });
+    expect(corregido(dialog)).toBe("Corregido: 1 pieza · comisión $0.00 · neto $5.00");
+    confirmar(dialog, "Era una pieza");
+    await screen.findByText("Corte corregido. Neto por cobrar: $5.00.");
+    expect(mocks.correctPointCut.mock.calls[0][0]).not.toHaveProperty("commissionRate");
+    const guardado = await mocks.correctPointCut.mock.results[0].value;
+    expect(guardado.totals).toMatchObject({ commissionCents: 0, netCents: 500 });
   });
 });
 

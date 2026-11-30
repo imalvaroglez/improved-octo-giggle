@@ -11,7 +11,7 @@
 // where Math.round(25 × 0.58) read 14.499999999999998 → 14.
 import { describe, expect, it } from "vitest";
 import { planCorte, type CorteLineInput, type CorteWriteOffInput } from "./pointOfSale";
-import { commissionCentsOf } from "./pointCutCommission";
+import { commissionCentsOf, correctionRate, storedCommissionRate } from "./pointCutCommission";
 import { commissionCentsOf as commissionCentsOfPort, planCortePort } from "../../functions/src/pointCutMath.mjs";
 
 type PortEntry = Parameters<typeof planCortePort>[0][number];
@@ -105,6 +105,13 @@ describe("comisión decimal exacta (#599): mismo centavo en cliente y servidor",
     { name: "bruto 0 no comisiona", gross: 0, rate: 0.58, expected: 0 },
     { name: "bruto grande queda dentro de precisión segura (99999999 × 0.58 = 57999999.42 → 57999999)", gross: 99999999, rate: 0.58, expected: 57999999 },
     { name: "la fracción baja redondea hacia abajo: 29997 al 20% = 5999.4 → 5999", gross: 29997, rate: 0.2, expected: 5999 },
+    // #599 (PO 30-nov): la tasa histórica guardada como NÚMERO se lee por su
+    // decimal más corto (String(19.9/100) = "0.19899999999999998"); el porcentaje
+    // que se muestra (19.9%) es OTRO valor exacto. Ambos lados leen igual.
+    { name: "PO 30-nov: el número 19.9/100 sobre 500¢ → 99 (el neto es 401)", gross: 500, rate: 19.9 / 100, expected: 99 },
+    { name: "PO 30-nov: el texto «0.199» (19.9% escrito) sobre 500¢ → 100 (el neto es 400)", gross: 500, rate: "0.199", expected: 100 },
+    // #599 (hallazgo Moderado): dos textos que el flotante iguala dan centavos distintos.
+    { name: "hallazgo Moderado: el texto «0.579999999999999999999» sobre 25¢ → 14 (el número 0.58 da 15)", gross: 25, rate: "0.579999999999999999999", expected: 14 },
   ];
 
   for (const { name, gross, rate, expected } of cases) {
@@ -131,5 +138,30 @@ describe("comisión decimal exacta (#599): mismo centavo en cliente y servidor",
   it("una comisión fuera de precisión segura se rechaza en vez de perder centavos en silencio (ambos lados)", () => {
     expect(() => commissionCentsOf(Number.MAX_SAFE_INTEGER, 2)).toThrow(RangeError);
     expect(() => commissionCentsOfPort(Number.MAX_SAFE_INTEGER, 2)).toThrow(RangeError);
+  });
+
+  it("#599 (PO 30-nov): la tasa guardada que el cliente lee del corte entra al math del servidor con el mismo centavo", () => {
+    // A historic corte: only the number, no decimal text (shown as 19.9%).
+    const corte = { commissionRate: 19.9 / 100 };
+    const untouched = correctionRate(false, "19.9", corte);
+    expect(untouched.applies).toBe("stored");
+    if (untouched.applies !== "stored") return;
+    // What the client previews and what the callable computes read the SAME value.
+    expect(commissionCentsOf(500, untouched.rate)).toBe(99);
+    expect(commissionCentsOfPort(500, untouched.rate)).toBe(99);
+    expect(planCorte([entry("e1", { quantity: 3, markedPriceCents: 500 })], [{ productId: "p1", markedPriceCents: 500, soldQty: 1 }], [], untouched.rate).totals).toMatchObject({ commissionCents: 99, netCents: 401 });
+    expect(planCortePort([entry("e1", { quantity: 3, markedPriceCents: 500 })], [{ productId: "p1", markedPriceCents: 500, soldQty: 1 }], [], untouched.rate).totals).toMatchObject({ commissionCents: 99, netCents: 401 });
+
+    // An explicit edit to 19.9% is the exact decimal 0.199: another value.
+    const edited = correctionRate(true, "19.9", corte);
+    expect(edited.applies).toBe("edited");
+    if (edited.applies !== "edited") return;
+    expect(commissionCentsOf(500, edited.rate)).toBe(100);
+    expect(commissionCentsOfPort(500, edited.rate)).toBe(100);
+    expect(planCortePort([entry("e1", { quantity: 3, markedPriceCents: 500 })], [{ productId: "p1", markedPriceCents: 500, soldQty: 1 }], [], edited.rate).totals).toMatchObject({ commissionCents: 100, netCents: 400 });
+
+    // A corte WITH decimal text keeps that text (the number and the text read the same).
+    expect(storedCommissionRate({ commissionRate: 0.585, commissionRateDecimal: "0.58500000000000000000000001" })).toBe("0.58500000000000000000000001");
+    expect(commissionCentsOfPort(100, storedCommissionRate({ commissionRate: 0.585, commissionRateDecimal: "0.58500000000000000000000001" })!)).toBe(59);
   });
 });

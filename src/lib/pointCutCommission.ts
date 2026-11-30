@@ -33,6 +33,64 @@ export function commissionPercentText(rate: number, decimal?: string): string {
   return fraction ? `${whole}.${fraction}` : String(whole);
 }
 
+/** #599 — a commission as the point and the cortes store it: the historic
+ * number and, when it has one, the exact decimal text it was captured with. */
+export type StoredCommission = { commissionRate?: number; commissionRateDecimal?: string };
+
+// The decimal text the callable accepts next to a corte's number
+// (requireCutCommission in functions/src/pointCut.mjs).
+const CALLABLE_DECIMAL = /^(?:0(?:\.\d{1,26})?|1(?:\.0{1,26})?)$/;
+
+/**
+ * #599 (PO, 30 Nov) — the rate a STORED commission reads as, exactly as the
+ * callable reads a corte's rate when the request omits it (requireCutCommission):
+ * its exact decimal text when it has one, else its number — read by its
+ * shortest round-trip decimal, the same reading commissionCentsOf applies.
+ * So a stored 19.9/100 (shown as 19.9%) stays 0.19899999999999998, which is
+ * NOT the 0.199 the operator would type. Null when the commission is absent or
+ * the callable would refuse it; nothing is then invented in its place.
+ */
+export function storedCommissionRate(stored: StoredCommission | null | undefined): CommissionRate | null {
+  if (!stored) return null;
+  const { commissionRate: rate, commissionRateDecimal: decimal } = stored;
+  if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0 || rate > 1) return null;
+  if (decimal !== undefined && (typeof decimal !== "string" || !CALLABLE_DECIMAL.test(decimal) || Number(decimal) !== rate)) {
+    return null;
+  }
+  return decimal ?? rate;
+}
+
+export type CorrectionRate =
+  /** #599 (PO, 30 Nov): the operator left the percent alone — the corte's
+   * stored rate is kept and the request omits it, so the callable keeps it. */
+  | { applies: "stored"; rate: CommissionRate }
+  /** The operator typed a percent: that exact decimal applies and travels. */
+  | { applies: "edited"; rate: string; commissionRate: number; commissionRateDecimal: string }
+  /** Nothing usable: an unreadable percent, or a stored rate the callable
+   * would refuse. No plan can be confirmed until the operator types one. */
+  | { applies: "none"; rate: null };
+
+/**
+ * #599 (PO, 30 Nov) — the ONE rate a correction applies, for the preview and
+ * for the write alike. "Untouched" means the operator never typed in the
+ * percent field of THIS correction — not that the text equals the stored
+ * display: a stored 19.899999…% shows as 19.9%, and re-parsing the shown
+ * percent made the preview compute $1.00 where the callable saved $0.99.
+ * Untouched → the stored representation exactly as the callable reads it
+ * (storedCommissionRate). Typed → the typed exact decimal, even when it
+ * spells the same percent. One rounding over the gross (commissionCentsOf).
+ */
+export function correctionRate(touched: boolean, percentText: string, corte: StoredCommission | null): CorrectionRate {
+  if (!touched) {
+    const stored = storedCommissionRate(corte);
+    return stored === null ? { applies: "none", rate: null } : { applies: "stored", rate: stored };
+  }
+  const fraction = commissionFromPercent(percentText);
+  return fraction
+    ? { applies: "edited", rate: fraction.decimal, commissionRate: fraction.rate, commissionRateDecimal: fraction.decimal }
+    : { applies: "none", rate: null };
+}
+
 /** Normalized decimal text of a rate, or null when it is not a readable
  * exact fraction (#599). Only a number may carry exponent notation. */
 function rateDecimalText(rate: CommissionRate): string | null {

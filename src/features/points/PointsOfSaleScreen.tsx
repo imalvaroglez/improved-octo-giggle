@@ -78,7 +78,7 @@ function corteStatusLabel(corte: PointOperation): string {
 const pesos = (cents: number): number => Math.round(cents) / 100;
 import { uid } from "../../lib/ids";
 import { orderReference } from "../../lib/orders";
-import { commissionFromPercent, commissionPercentText } from "../../lib/pointCutCommission";
+import { commissionFromPercent, commissionPercentText, correctionRate } from "../../lib/pointCutCommission";
 import { corteHistoryPeriods, cortePieceSummary, periodLabel, visibleCortes } from "../../lib/pointCutHistory";
 import {
   buildFirstSurtidoFromOrder,
@@ -316,6 +316,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [correctBajas, setCorrectBajas] = useState<Array<{ rowKey: string; qty: string; reason: string }>>([]);
   const [correctQuery, setCorrectQuery] = useState("");
   const [correctRateText, setCorrectRateText] = useState("");
+  // #599 (PO, 30 Nov): the operator typed in the percent field of THIS
+  // correction. Until then the corte's stored rate is kept — read by the
+  // preview and by the callable alike, never the percent re-parsed from the
+  // field (a stored 19.899999…% shows as 19.9%, which is another exact value).
+  const [correctRateTouched, setCorrectRateTouched] = useState(false);
   const [correctMotive, setCorrectMotive] = useState("");
   const [correctError, setCorrectError] = useState<string | null>(null);
   const [correctIntentId, setCorrectIntentId] = useState("");
@@ -534,9 +539,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     ) : [],
     [correctTarget, correctedEntries, reductionOnly, originalSaleQty]
   );
-  const correctRate = commissionFromPercent(correctRateText);
+  const correctRateChoice = correctionRate(correctRateTouched, correctRateText, correctTarget);
   const correctPlan = useMemo(() => {
-    if (!correctTarget || !correctRate) return null;
+    if (!correctTarget || correctRateChoice.rate === null) return null;
     const lines = correctRows
       .map((row) => ({ row, sold: Number(correctQtyByRow[row.key] ?? "") }))
       .filter((item) => Number.isFinite(item.sold) && item.sold > 0)
@@ -563,8 +568,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     // #594: the server re-derives a recapture from the entries available on the
     // cut's date; the preview counts that same shelf. A reduction keeps the
     // recorded lots whatever their date.
-    return planCorte(correctedEntries, lines, writeOffs, correctRate.decimal, reductionOnly ? undefined : correctTarget.effectiveDate);
-  }, [correctTarget, correctRows, correctQtyByRow, correctBajas, correctedEntries, correctRate?.decimal, reductionOnly]);
+    return planCorte(correctedEntries, lines, writeOffs, correctRateChoice.rate, reductionOnly ? undefined : correctTarget.effectiveDate);
+  }, [correctTarget, correctRows, correctQtyByRow, correctBajas, correctedEntries, correctRateChoice.rate, reductionOnly]);
   const correctHasInput = useMemo(
     () => Object.values(correctQtyByRow).some((value) => Number(value) > 0) || correctBajas.some((baja) => Number(baja.qty) > 0),
     [correctQtyByRow, correctBajas]
@@ -1018,6 +1023,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       }))
     );
     setCorrectRateText(corte.commissionRate === undefined ? "" : commissionPercentText(corte.commissionRate, corte.commissionRateDecimal));
+    // #599: opening fills the field with the stored display — that is not an edit.
+    setCorrectRateTouched(false);
     setCorrectQuery("");
     setCorrectMotive("");
     setCorrectIntentId(uid());
@@ -1026,7 +1033,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   async function confirmCorrectCut() {
-    if (!openPoint || !correctTarget || !correctRate || !correctEligibility?.canUndo || invalidCorrection || !correctPlan || correctPlan.errors.length > 0 || !correctMotive.trim()) return;
+    if (!openPoint || !correctTarget || !correctPlan || !correctEligibility?.canUndo || invalidCorrection || correctPlan.errors.length > 0 || !correctMotive.trim()) return;
     setBusy(true);
     try {
       const lines = correctRows
@@ -1058,8 +1065,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         corteId: correctTarget.id,
         intentId: correctIntentId,
         motive: correctMotive.trim(),
-        ...(correctRateText === commissionPercentText(correctTarget.commissionRate ?? -1, correctTarget.commissionRateDecimal)
-          ? {} : { commissionRate: correctRate.rate, commissionRateDecimal: correctRate.decimal }),
+        // #599 (PO, 30 Nov): untouched → no rate travels, the callable keeps the
+        // stored one the preview just read. Typed → the typed exact decimal.
+        ...(correctRateChoice.applies === "edited"
+          ? { commissionRate: correctRateChoice.commissionRate, commissionRateDecimal: correctRateChoice.commissionRateDecimal }
+          : {}),
         lines,
         writeOffs,
       });
@@ -1782,10 +1792,22 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <TextField
               label="Comisión del corte (%)"
               inputMode="decimal"
+              aria-describedby={correctRateChoice.applies === "none" ? undefined : "correct-rate-note"}
               value={correctRateText}
-              onChange={(event) => setCorrectRateText(event.target.value)}
+              onChange={(event) => { setCorrectRateText(event.target.value); setCorrectRateTouched(true); }}
+              // React drops a change whose value is the same: an input that leaves
+              // the stored text (pasting the same percent) is still operator input.
+              onInput={() => setCorrectRateTouched(true)}
             />
-            {!correctRate && <p role="alert" className="text-sm text-danger">Escribe un porcentaje entre 0 y 100.</p>}
+            {/* #599 (PO, 30 Nov): which rate applies is read BEFORE confirming. */}
+            {correctRateChoice.applies !== "none" && (
+              <p id="correct-rate-note" className="text-sm text-on-surface-soft">
+                {correctRateChoice.applies === "stored"
+                  ? "Se conserva la comisión guardada del corte."
+                  : "Se usa la comisión que escribiste, en lugar de la guardada."}
+              </p>
+            )}
+            {correctRateChoice.rate === null && <p role="alert" className="text-sm text-danger">Escribe un porcentaje entre 0 y 100.</p>}
             <TextField
               label="Buscar"
               placeholder="Nombre o clave…"
@@ -1864,7 +1886,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 </p>
                 <p className="font-semibold text-on-surface">
                   Corregido: {correctedPieces} {correctedPieces === 1 ? "pieza" : "piezas"}
-                  {correctedBajas > 0 ? ` + ${correctedBajas} de baja` : ""} · neto {formatMoneyExact(pesos(correctPlan.totals.netCents))}
+                  {correctedBajas > 0 ? ` + ${correctedBajas} de baja` : ""} · comisión {formatMoneyExact(pesos(correctPlan.totals.commissionCents))} · neto {formatMoneyExact(pesos(correctPlan.totals.netCents))}
                 </p>
                 <p className="text-xs text-on-surface-soft">
                   Quedan {correctPlan.totals.remainingUnits} {correctPlan.totals.remainingUnits === 1 ? "pieza" : "piezas"} en el punto.
