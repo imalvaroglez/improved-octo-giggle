@@ -364,6 +364,11 @@ export function PointInventory({
     setLosses({});
   }
 
+  /** Said when another session took the pieces of a selected row. */
+  function droppedNoticeLine(className = "") {
+    return <p role="status" className={`text-sm text-on-surface-soft ${className}`}>{droppedNotice}</p>;
+  }
+
   function changeLoss(key: string, update: Partial<{ qty: string; reason: string }>) {
     setLosses((current) => ({ ...current, [key]: { ...(current[key] ?? { qty: "", reason: "" }), ...update } }));
   }
@@ -508,7 +513,8 @@ export function PointInventory({
 
   return (
     <section aria-label="Inventario del punto" className="space-y-3">
-      {droppedNotice && <p role="status" className="text-sm text-on-surface-soft">{droppedNotice}</p>}
+      {/* With no selection there is no bar: the word is said where the reading starts. */}
+      {droppedNotice && selectedCount === 0 && droppedNoticeLine()}
       {badLoss && (
         <p role="alert" className="text-sm text-danger">
           {lossClash
@@ -697,6 +703,8 @@ export function PointInventory({
               <p className="text-sm">{hiddenCount} fuera de la vista</p>
               <Button variant="ghost" size="sm" onClick={() => { setQuery(""); setView("todo"); }}>Ver selección</Button>
             </div>}
+            {/* The selection speaks in its bar: the count changed here, so the reason reads here. */}
+            {droppedNotice && droppedNoticeLine("mt-2")}
             {pendingAttempt && <div className="mt-2">{pendingAttempt}</div>}
             {selection.problems.length > 0 ? (
               <p role="alert" className="mt-1 text-xs text-danger">{selection.problems.join(" ")}</p>

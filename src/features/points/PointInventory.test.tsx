@@ -6,7 +6,7 @@
 // concurrent-availability guard. The parent (integration stage) owns the
 // callables; here they are spies.
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import { render, screen, fireEvent, within, waitFor } from "@testing-library/react";
 import { PendingAttemptNotice, PointInventory } from "./PointInventory";
 import type { PointEntry, PointOperation } from "../../types";
 
@@ -470,4 +470,23 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("button", { name: "Registrar corte" })).toBeEnabled();
   });
+  it("el aviso de la fila que salió se lee dentro de la barra mientras haya selección; sin selección, arriba", async () => {
+    const aretes = entryOf("e2", { productId: "p_arete", productName: "Aretes de aro", markedPriceCents: 12000, quantity: 3 });
+    const props = { operations: [], onRegisterCut: vi.fn(), onWithdraw: vi.fn(), onViewCut: vi.fn() };
+    const view = render(<PointInventory entries={[entryOf("e1", { quantity: 2 }), aretes]} {...props} />);
+    fireEvent.click(selectRow("Cartera de piel"));
+    fireEvent.click(selectRow("Aretes de aro"));
+
+    // Una fila se va y la otra sigue: el aviso va en la MISMA barra que la acción que la operadora puede registrar.
+    view.rerender(<PointInventory entries={[entryOf("e1", { quantity: 2, consumedQty: 2 }), aretes]} {...props} />);
+    expect((await screen.findByRole("status")).closest(".sticky")).toBe(screen.getByRole("button", { name: "Registrar corte" }).closest(".sticky"));
+
+    // Se van todas: sin barra, el aviso queda arriba del inventario, donde empieza la lectura.
+    view.rerender(<PointInventory entries={[entryOf("e1", { quantity: 2, consumedQty: 2 })]} {...props} />);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Registrar corte" })).toBeNull());
+    const ultimo = screen.getByRole("status");
+    expect(ultimo).toHaveTextContent("Aretes de aro ya no tiene piezas en el punto y salió de la selección.");
+    expect(ultimo.closest(".sticky")).toBeNull();
+  });
+
 });

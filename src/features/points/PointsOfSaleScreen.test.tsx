@@ -2718,6 +2718,8 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       // El aviso se anuncia como novedad (status) y nombra a la fila que salió.
       expect(screen.getByRole("status")).toHaveTextContent("Perfume · Ámbar ya no tiene piezas en el punto y salió de la selección.");
       expect(screen.queryByLabelText(`Seleccionar ${FILA}`)).toBeNull();
+      // Se lee en la barra, donde la cuenta cambió: con una lista larga en teléfono, arriba de la pestaña no se ve.
+      expect(screen.getByRole("status").closest(".sticky")).toBe(screen.getByRole("button", { name: "Registrar corte" }).closest(".sticky"));
       // La barra cuenta lo que sigue en la selección: sólo Broche (venta y baja).
       expect(screen.getByText("1 producto · 3 piezas")).toBeInTheDocument();
       // La captura de Broche queda intacta: cantidad, reparto por precio y baja.
