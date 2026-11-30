@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.26.0",
+    "date": "2026.11.30",
+    "title": "Corrige o anula cortes anteriores de tu punto",
+    "notes": [
+      "Puntos de venta. Ya puedes corregir o anular un corte anterior aunque después haya habido otras ventas o retiros en el mismo punto. Sigue siendo necesario que el corte no tenga cobro y que el mes esté abierto.",
+      "Cuando ya hubo movimientos después del corte, la corrección solo puede reducir piezas, no aumentarlas: las piezas y los lotes de las demás ventas y retiros no cambian.",
+      "Si las piezas registradas no cuadran con lo que hay en el punto, no se mueve nada y la app te explica qué pasa.",
+      "Al autorizar el cierre del mes queda sellada la revisión de puntos que viste en la vista previa. Si un corte o un cobro del periodo cambia después, la app te pide revisar los importes antes de confirmar."
+    ]
+  },
+  {
     "version": "1.25.0",
     "date": "2026.11.29",
     "title": "La ficha de tu punto en su propia pantalla",
