@@ -63,8 +63,23 @@ function PriceCell({ row }: { row: InventoryRow }) {
   const last = row.distinctPrices[row.distinctPrices.length - 1];
   return (
     <span>
-      <Money exact amount={centsToPesos(row.distinctPrices[0])} /> – <Money exact amount={centsToPesos(last)} />
+      <Money exact amount={centsToPesos(row.distinctPrices[0])} /> – <Money exact amount={centsToPesos(row.distinctPrices[last])} />
     </span>
+  );
+}
+
+/** #598: the last corte or retiro got no answer. Its attempt stays reachable
+ * here — whatever the stock did meanwhile («Registrar corte» may be blocked,
+ * or its rows may have left the selection) — so the operator asks the server
+ * about the SAME intention instead of starting a second one. */
+export function PendingAttemptNotice({ what, onReview }: { what: "corte" | "retiro"; onReview: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm text-on-surface">
+      <p role="status" className="min-w-0 flex-1">No llegó la respuesta del último {what}.</p>
+      <Button size="sm" variant="secondary" onClick={onReview}>
+        Revisar ese {what}
+      </Button>
+    </div>
   );
 }
 
@@ -75,6 +90,7 @@ export function PointInventory({
   onWithdraw,
   onViewCut,
   onSelectionCleared,
+  onSelectionLost,
   clearSignal = 0,
   busy = false,
 }: {
@@ -92,6 +108,11 @@ export function PointInventory({
    * row): the parent ends the attempt it had open for it. Not called when the
    * parent itself clears it through `clearSignal`. */
   onSelectionCleared?: () => void;
+  /** Every selected row lost its pieces by itself (another session sold or
+   * withdrew them all): the selection is gone, but the operator did NOT
+   * discard it (#598). The parent keeps an attempt whose outcome is unknown
+   * reachable, and treats the next capture as another operation. */
+  onSelectionLost?: () => void;
   /** #597 explicit success-clear: the parent bumps this AFTER the operation
    * is confirmed successful — never on attempt — and the selection resets. */
   clearSignal?: number;
@@ -140,9 +161,11 @@ export function PointInventory({
     setQty(forget);
     setByPrice(forget);
     setLosses(forget);
-    if (Object.keys(qty).length === lost.length) onSelectionCleared?.();
+    // Not the operator's doing: this is not a discard, even when nothing is
+    // left selected (#598 — an attempt without answer must stay reachable).
+    if (Object.keys(qty).length === lost.length) onSelectionLost?.();
     setDroppedNotice(`${lastLabels.current.get(lost[lost.length - 1]) ?? "Una variedad"} ya no tiene piezas en el punto y salió de la selección.`);
-  }, [rows, qty, onSelectionCleared]);
+  }, [rows, qty, onSelectionLost]);
 
   // A captured price that ran out of pieces opens its row by itself: the
   // quantity and the way out («Quitar», or another price) must be in reach,

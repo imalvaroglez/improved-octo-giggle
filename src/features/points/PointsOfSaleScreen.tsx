@@ -8,7 +8,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
-import { PointInventory } from "./PointInventory";
+import { PendingAttemptNotice, PointInventory } from "./PointInventory";
 import type { PointSelection } from "./pointInventoryModel";
 import { StockPointDialog } from "./StockPointDialog";
 import { annulSummary, corteRefusal } from "./corteEdits";
@@ -108,7 +108,14 @@ const LIST_SEARCH_ID = "points-list-search";
 /** #598: one attempt of a corte or a retiro. `snapshot` keeps the entries the
  * operator reviewed while the outcome of the last attempt is unknown; it is
  * null until then and after a refusal the server stated. */
-type OperationAttempt = { intentId: string; snapshot: PointEntry[] | null };
+type OperationAttempt = {
+  intentId: string;
+  snapshot: PointEntry[] | null;
+  /** #598: the selection this attempt was born from ran out of pieces by
+   * itself. The attempt stays reviewable, but the next capture is another
+   * operation (fresh intent, stock as it is now). */
+  detached?: true;
+};
 
 /** Refusals the server states BEFORE writing anything: the outcome is known
  * (nothing landed). Anything else — a lost response, a timeout, an internal
@@ -799,6 +806,23 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     }
   }
 
+  /** #598: after «Volver a selección», reopen the SAME attempt with what the
+   * operator reviewed then — whatever the stock did meanwhile. Confirming
+   * sends that intention again, so the server answers about it (already
+   * registered, or a stated refusal) instead of writing a second time. */
+  function reviewCutAttempt() {
+    if (!cutAttempt?.snapshot) return;
+    setConfirmEntries(cutAttempt.snapshot);
+    setCutError(null);
+    setCutOpen(true);
+  }
+  function reviewWithdrawAttempt() {
+    if (!withdrawAttempt?.snapshot) return;
+    setConfirmEntries(withdrawAttempt.snapshot);
+    setWithdrawError(null);
+    setWithdrawing(true);
+  }
+
   async function confirmCut() {
     if (!openPoint || !cutPlan || cutPlan.errors.length > 0) return;
     setBusy(true);
@@ -1185,6 +1209,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   and back. `hidden` keeps it out of the page and the accessibility
                   tree meanwhile. */}
               <div hidden={pointTab !== "mercancia"} className="space-y-3">
+                {/* #598: an attempt without an answer stays reachable from the
+                    inventory once its dialog closes, even when its selection
+                    can no longer be sent. */}
+                {cutAttempt?.snapshot && !cutOpen && <PendingAttemptNotice what="corte" onReview={reviewCutAttempt} />}
+                {withdrawAttempt?.snapshot && !withdrawing && <PendingAttemptNotice what="retiro" onReview={reviewWithdrawAttempt} />}
                 {pointEntries.length === 0 ? (
                   <EmptyState
                     title="Este punto todavía no tiene mercancía"
@@ -1220,12 +1249,20 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         setCutAttempt(null);
                         setWithdrawAttempt(null);
                       }}
+                      onSelectionLost={() => {
+                        // The selection left by itself: an attempt without an
+                        // answer stays reviewable; what is captured next
+                        // starts over.
+                        setCutAttempt((attempt) => (attempt?.snapshot ? { ...attempt, detached: true } : null));
+                        setWithdrawAttempt((attempt) => (attempt?.snapshot ? { ...attempt, detached: true } : null));
+                      }}
                       onRegisterCut={(selected) => {
                         setSelection(selected);
                         // An unknown outcome retries what the operator reviewed
                         // then; otherwise the inventory as it is now.
-                        setConfirmEntries(cutAttempt?.snapshot ?? pointEntries);
-                        if (cutAttempt === null) {
+                        const fresh = cutAttempt === null || cutAttempt.detached === true;
+                        setConfirmEntries(!fresh && cutAttempt?.snapshot ? cutAttempt.snapshot : pointEntries);
+                        if (fresh) {
                           setCutDate(todayIso());
                           setCommissionPct(String((openPoint.commissionRate ?? 0.2) * 100));
                           setCutObservations("");
@@ -1236,8 +1273,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       }}
                       onWithdraw={(selected) => {
                         setSelection(selected);
-                        setConfirmEntries(withdrawAttempt?.snapshot ?? pointEntries);
-                        if (withdrawAttempt === null) setWithdrawAttempt({ intentId: uid(), snapshot: null });
+                        const fresh = withdrawAttempt === null || withdrawAttempt.detached === true;
+                        setConfirmEntries(!fresh && withdrawAttempt?.snapshot ? withdrawAttempt.snapshot : pointEntries);
+                        if (fresh) setWithdrawAttempt({ intentId: uid(), snapshot: null });
                         setWithdrawError(null);
                         setWithdrawing(true);
                       }}

@@ -354,6 +354,27 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     expect(first.onRegisterCut.mock.calls[0][0]).toMatchObject({ grossCents: 44000, problems: [] });
   });
 
+  it("cuando la última fila seleccionada pierde sus piezas, el padre sabe que la selección se fue sola (no descartada)", async () => {
+    const onSelectionLost = vi.fn();
+    const onSelectionCleared = vi.fn();
+    const props = { operations: [], onRegisterCut: vi.fn(), onWithdraw: vi.fn(), onViewCut: vi.fn(), onSelectionLost, onSelectionCleared };
+    const aretes = entryOf("e2", { productId: "p_arete", productName: "Aretes de aro", markedPriceCents: 12000, quantity: 3 });
+    const view = render(<PointInventory entries={[entryOf("e1", { quantity: 2 }), aretes]} {...props} />);
+    fireEvent.click(selectRow("Cartera de piel"));
+
+    // Se va la única fila marcada: es una pérdida, no un «Limpiar» de la operadora.
+    view.rerender(<PointInventory entries={[entryOf("e1", { quantity: 2, consumedQty: 2 }), aretes]} {...props} />);
+    expect(await screen.findByRole("status")).toHaveTextContent("Cartera de piel ya no tiene piezas en el punto y salió de la selección.");
+    expect(onSelectionLost).toHaveBeenCalledTimes(1);
+    expect(onSelectionCleared).not.toHaveBeenCalled();
+
+    // Un descarte de la operadora sigue siendo un descarte: retira su intento, no lo deja pendiente.
+    fireEvent.click(selectRow("Aretes de aro"));
+    fireEvent.click(selectRow("Aretes de aro"));
+    expect(onSelectionCleared).toHaveBeenCalledTimes(1);
+    expect(onSelectionLost).toHaveBeenCalledTimes(1);
+  });
+
   it("clearSignal: el padre confirma el éxito y la selección se limpia", () => {
     const entries = [entryOf("e1", { quantity: 5 })];
     const { utils, onWithdraw } = mountInventory({ entries });
