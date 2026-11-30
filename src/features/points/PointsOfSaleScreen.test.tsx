@@ -2370,11 +2370,18 @@ describe("#599 comisión del punto: la sugerencia se edita y sólo aplica hacia 
     // El listener de puntos refresca la ficha con lo guardado.
     state.points = [{ ...PUNTO, commissionRate: 0.155, commissionRateDecimal: "0.155" }];
 
+    // La captura de #597/#598: la selección del inventario abre el diálogo ya con la sugerencia nueva.
+    // (El cambio de pestaña representa la nueva pintada que provoca el listener.)
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Inventario" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Seleccionar Reloj Citizen" }));
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
-    expect(screen.getByLabelText("Comisión (%)")).toHaveAttribute("placeholder", "15.5");
-    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "1" } });
-    expect(screen.getByText("Comisión (15.5%)").closest("div")?.textContent).toContain("$15.50");
-    expect(screen.getByText(/Neto a cobrar/).closest("div")?.textContent).toContain("$84.50");
+    const corte = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(corte).getByLabelText("Comisión (%)")).toHaveAttribute("placeholder", "15.5");
+    expect(within(corte).getByLabelText("Comisión (%)")).toHaveValue("15.5");
+    expect(within(corte).getByText("Comisión (15.5%)").closest("div")?.textContent).toContain("$15.50");
+    expect(within(corte).getByText(/Neto para /).closest("div")?.textContent).toContain("$84.50");
+    fireEvent.click(within(corte).getByRole("button", { name: "Volver a selección" }));
 
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
