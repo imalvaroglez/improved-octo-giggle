@@ -356,4 +356,30 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#599 comisión exacta, ta
     expect((await getDoc(doc(ownerDb, "points", PT))).data()).toMatchObject({ commissionRate: 0, commissionRateDecimal: "0.00" });
     expect(await readCorte("corte_c599-big")).toMatchObject({ commissionRate: 0.2, totals: { commissionCents: 6000, netCents: 24000 } });
   });
+
+  // #599 (Moderado): the exact-decimal comparison must not close two paths the
+  // raw comparison left open — a historic point that never had a suggestion
+  // receives its first one, and an unreadable stored one stays repairable.
+  it("#599: un punto sin sugerencia recibe la primera y una sugerencia ilegible se puede corregir — ninguno cuenta como cambio ajeno de sí mismo", async () => {
+    const sinSugerencia = `${STORE}__vitrina`;
+    const ilegible = `${STORE}__bodega`;
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "points", sinSugerencia), { id: sinSugerencia, storeId: STORE, name: "Vitrina", active: true, priceTierId: "t_retail", createdAt: NOW, updatedAt: NOW });
+      await setDoc(doc(fs, "points", ilegible), { id: ilegible, storeId: STORE, name: "Bodega", active: true, priceTierId: "t_retail", commissionRate: 0.2, commissionRateDecimal: "veinte", createdAt: NOW, updatedAt: NOW });
+    });
+    holder.db = operator.db;
+    // The dialog opened on a point without suggestion: nothing changed meanwhile.
+    await expect(updatePointCommission(
+      { id: sinSugerencia, storeId: STORE, commissionRate: undefined, commissionRateDecimal: undefined },
+      { rate: 0.15, decimal: "0.15" }
+    )).resolves.toMatchObject({ id: sinSugerencia, commissionRate: 0.15, commissionRateDecimal: "0.15" });
+    expect((await getDoc(doc(ownerDb, "points", sinSugerencia))).data()).toMatchObject({ commissionRate: 0.15, commissionRateDecimal: "0.15" });
+    // An unreadable stored text is "the same" as itself: the operator can fix it.
+    await expect(updatePointCommission(
+      { id: ilegible, storeId: STORE, commissionRate: 0.2, commissionRateDecimal: "veinte" },
+      { rate: 0.2, decimal: "0.20" }
+    )).resolves.toMatchObject({ id: ilegible, commissionRate: 0.2, commissionRateDecimal: "0.20" });
+    expect((await getDoc(doc(ownerDb, "points", ilegible))).data()).toMatchObject({ commissionRate: 0.2, commissionRateDecimal: "0.20" });
+  });
 });
