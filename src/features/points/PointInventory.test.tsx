@@ -489,4 +489,57 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     expect(ultimo.closest(".sticky")).toBeNull();
   });
 
+  it("al aparecer un precio agotado, su campo se trae a la vista UNA vez si quedó tapado por la barra", async () => {
+    // jsdom no tiene layout: se simula dónde cae el campo respecto de la barra pegajosa.
+    const proto = HTMLElement.prototype as unknown as {
+      getClientRects: () => { length: number };
+      getBoundingClientRect: (this: HTMLElement) => DOMRect;
+      scrollIntoView?: (options?: ScrollIntoViewOptions) => void;
+    };
+    const originals = { rects: proto.getClientRects, box: proto.getBoundingClientRect, scroll: proto.scrollIntoView };
+    let field = { top: 820, bottom: 900 }; // debajo de la barra
+    proto.getClientRects = () => [{}]; // algo con longitud = "está en pantalla"
+    proto.getBoundingClientRect = function (this: HTMLElement) {
+      const { top, bottom } = this.classList.contains("sticky") ? { top: 500, bottom: 700 } : field;
+      return { top, bottom, x: 0, y: top, left: 0, right: 0, width: 0, height: bottom - top, toJSON: () => ({}) } as DOMRect;
+    };
+    const scroll = vi.fn();
+    proto.scrollIntoView = scroll;
+    try {
+      const props = { operations: [], onRegisterCut: vi.fn(), onWithdraw: vi.fn(), onViewCut: vi.fn() };
+      const antes = [entryOf("e1", { quantity: 1, markedPriceCents: 21500 }), entryOf("e2", { quantity: 3, markedPriceCents: 22000 })];
+      const despues = [entryOf("e1", { quantity: 1, consumedQty: 1, markedPriceCents: 21500 }), antes[1]];
+      const captura = () => {
+        const view = render(<PointInventory entries={antes} {...props} />);
+        const label = "Cartera de piel";
+        fireEvent.click(selectRow(label));
+        fireEvent.change(rowQty(label), { target: { value: "2" } });
+        fireEvent.change(priceQty(label, "$215"), { target: { value: "1" } });
+        fireEvent.change(priceQty(label, "$220"), { target: { value: "1" } });
+        return view;
+      };
+      const view = captura();
+      expect(scroll).not.toHaveBeenCalled();
+
+      // El precio se agota y la fila se abre sola: el campo cae debajo de la barra → se trae al centro, UNA vez.
+      view.rerender(<PointInventory entries={despues} {...props} />);
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+      expect(scroll.mock.calls[0][0]).toMatchObject({ block: "center" });
+      // No se repite en cada repintado: la operadora sigue dueña de su desplazamiento.
+      fireEvent.change(priceQty("Cartera de piel", "$220"), { target: { value: "2" } });
+      expect(scroll).toHaveBeenCalledTimes(1);
+      view.unmount();
+
+      // Si el campo ya quedó a la vista, no se mueve nada.
+      field = { top: 120, bottom: 170 };
+      captura().rerender(<PointInventory entries={despues} {...props} />);
+      await screen.findByRole("alert");
+      expect(scroll).toHaveBeenCalledTimes(1);
+    } finally {
+      proto.getClientRects = originals.rects;
+      proto.getBoundingClientRect = originals.box;
+      if (originals.scroll) proto.scrollIntoView = originals.scroll;
+      else delete proto.scrollIntoView;
+    }
+  });
 });

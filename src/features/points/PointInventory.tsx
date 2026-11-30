@@ -143,6 +143,9 @@ export function PointInventory({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   // Said when another session took the pieces of a selected row.
   const [droppedNotice, setDroppedNotice] = useState<string | null>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+  // Ran-out prices already brought into view: each one, once.
+  const broughtIntoView = useRef(new Set<string>());
 
   useEffect(() => {
     setQty({});
@@ -150,6 +153,7 @@ export function PointInventory({
     setExpanded({});
     setLosses({});
     setDroppedNotice(null);
+    broughtIntoView.current.clear();
   }, [clearSignal]);
 
   const rows = useMemo(() => buildInventoryRows(entries, operations), [entries, operations]);
@@ -195,6 +199,23 @@ export function PointInventory({
     if (ranOutRows.length === 0) return;
     setExpanded((prev) => (ranOutRows.every((key) => prev[key]) ? prev : { ...prev, ...Object.fromEntries(ranOutRows.map((key) => [key, true])) }));
   }, [ranOutRows]);
+  // …and its field is brought into view when it appears BEHIND the sticky bar
+  // or the nav (a phone with a long list): the alert says what happened; the
+  // quantity and «Quitar» must be in reach without a hunt. Once per price —
+  // afterwards the scroll belongs to the operator.
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section || ranOutRows.length === 0) return;
+    const limit = (section.querySelector<HTMLElement>(".sticky")?.getBoundingClientRect().top ?? window.innerHeight) - 8;
+    for (const element of section.querySelectorAll<HTMLElement>("[data-ran-out-price]")) {
+      const id = `${element.dataset.ranOutRow}|${element.dataset.ranOutPrice}`;
+      // Both layouts render the row; only one is on screen.
+      if (broughtIntoView.current.has(id) || element.getClientRects().length === 0) continue;
+      broughtIntoView.current.add(id);
+      const box = element.getBoundingClientRect();
+      if (box.top < 0 || box.bottom > limit) element.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [ranOutRows, expanded]);
 
   // The search reads like the list's (#574): no case or accent distinction.
   const visibleRows = useMemo(() => {
@@ -395,7 +416,7 @@ export function PointInventory({
                   // A price the operator captured that the row no longer
                   // holds: it stays with what she wrote, and leaves in one tap.
                   return (
-                    <div key={priceCents} className="flex items-center gap-2">
+                    <div key={priceCents} className="flex items-center gap-2" data-ran-out-row={row.key} data-ran-out-price={priceCents}>
                       <div className="min-w-0 flex-1">
                         <TextField
                           label={`Piezas a ${money}`}
@@ -512,7 +533,7 @@ export function PointInventory({
   }
 
   return (
-    <section aria-label="Inventario del punto" className="space-y-3">
+    <section ref={sectionRef} aria-label="Inventario del punto" className="space-y-3">
       {/* With no selection there is no bar: the word is said where the reading starts. */}
       {droppedNotice && selectedCount === 0 && droppedNoticeLine()}
       {badLoss && (
