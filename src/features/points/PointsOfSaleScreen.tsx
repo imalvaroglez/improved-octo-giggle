@@ -1265,9 +1265,17 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       onSelectionLost={() => {
                         // The selection left by itself: an attempt without an
                         // answer stays reviewable; what is captured next
-                        // starts over.
-                        setCutAttempt((attempt) => (attempt?.snapshot ? { ...attempt, detached: true } : null));
-                        setWithdrawAttempt((attempt) => (attempt?.snapshot ? { ...attempt, detached: true } : null));
+                        // starts over. An attempt whose dialog is still open
+                        // keeps its intention: its confirm must reach the
+                        // server, which states the refusal — an empty
+                        // intention would only earn an argument error (#598).
+                        const dialogOpen = cutOpen || withdrawing;
+                        const lose = (attempt: OperationAttempt | null): OperationAttempt | null => {
+                          if (attempt?.snapshot) return { ...attempt, detached: true };
+                          return dialogOpen ? attempt : null;
+                        };
+                        setCutAttempt(lose);
+                        setWithdrawAttempt(lose);
                       }}
                       onRegisterCut={(selected) => {
                         setSelection(selected);

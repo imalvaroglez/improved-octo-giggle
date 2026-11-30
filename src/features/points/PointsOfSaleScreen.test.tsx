@@ -2801,6 +2801,54 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       expect(mocks.registerPointCut).not.toHaveBeenCalled();
     });
 
+    it("si otra sesión se lleva TODA la selección con el diálogo abierto, la confirmación lleva su intención y el servidor explica el rechazo", async () => {
+      mocks.registerPointCut.mockRejectedValueOnce(
+        rechazoDelServidor("No hay suficientes piezas a ese precio para vender 2: faltan 2.")
+      );
+      mount();
+      fireEvent.click(screen.getByText("Centro"));
+      marcarAmbas();
+      fireEvent.change(campo(`Piezas de ${FILA}`), { target: { value: "3" } });
+      fireEvent.change(campo(`Piezas de ${FILA} a $100`), { target: { value: "2" } });
+      fireEvent.change(campo(`Piezas de ${FILA} a $110`), { target: { value: "1" } });
+      fireEvent.change(campo(`Piezas de ${BROCHE} a $50`), { target: { value: "1" } });
+      fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+      const dialogo = screen.getByRole("dialog", { name: "Registrar corte" });
+      expect(within(dialogo).getByText("2 × $100.00")).toBeInTheDocument();
+
+      // Mientras revisa el diálogo, otra sesión agota las piezas de AMBOS productos: la selección entera se va sola.
+      state.pointEntries = [...perfume(3), ...broche().map((piece) => ({ ...piece, consumedQty: piece.quantity }))];
+      repintar();
+
+      // La confirmación nunca viaja sin intención: el servidor recibe la del intento y dice el rechazo en su lengua.
+      fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
+      expect(await within(dialogo).findByRole("alert")).toHaveTextContent("No hay suficientes piezas a ese precio para vender 2: faltan 2.");
+      expect(within(dialogo).queryByText(/identificador de intento/i)).toBeNull();
+      expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
+      expect(mocks.registerPointCut.mock.calls[0][0].intentId).toMatch(/^[0-9a-z-]{10,}$/);
+
+      // Al volver no queda selección: no hay nada que confirmar hasta capturar de nuevo.
+      fireEvent.click(within(dialogo).getByRole("button", { name: "Volver a selección" }));
+      expect(screen.queryByRole("button", { name: "Registrar corte" })).toBeNull();
+    });
+
+    it("retiro: si la selección se va entera con el diálogo abierto, la confirmación lleva su intención", async () => {
+      mocks.withdrawFromPoint.mockRejectedValueOnce(rechazoDelServidor("No hay suficientes piezas en el punto para retirar 2."));
+      mount();
+      fireEvent.click(screen.getByText("Centro"));
+      marcarAmbas();
+      fireEvent.change(campo(`Piezas de ${FILA}`), { target: { value: "2" } });
+      fireEvent.change(campo(`Piezas de ${FILA} a $100`), { target: { value: "2" } });
+      fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+      const dialogo = screen.getByRole("dialog", { name: "Retirar al almacén" });
+      state.pointEntries = [...perfume(3), ...broche().map((piece) => ({ ...piece, consumedQty: piece.quantity }))];
+      repintar();
+      fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar retiro" }));
+      expect(await within(dialogo).findByRole("alert")).toHaveTextContent("No hay suficientes piezas en el punto para retirar 2.");
+      expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(1);
+      expect(mocks.withdrawFromPoint.mock.calls[0][0].intentId).toMatch(/^[0-9a-z-]{10,}$/);
+    });
+
     it("si la fila vuelve con piezas nuevas, regresa sin marcar y sin el reparto viejo", async () => {
       mount();
       fireEvent.click(screen.getByText("Centro"));
