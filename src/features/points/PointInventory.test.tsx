@@ -7,7 +7,7 @@
 // callables; here they are spies.
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, within } from "@testing-library/react";
-import { PointInventory } from "./PointInventory";
+import { PendingAttemptNotice, PointInventory } from "./PointInventory";
 import type { PointEntry, PointOperation } from "../../types";
 
 const BASE = {
@@ -388,6 +388,29 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     fireEvent.click(selectRow("Aretes de aro"));
     expect(onSelectionCleared).toHaveBeenCalledTimes(1);
     expect(onSelectionLost).toHaveBeenCalledTimes(1);
+  });
+
+  it("el aviso del intento sin respuesta va dentro de la barra, junto a las acciones que bloquea; sin selección, ocupa su lugar", () => {
+    const onReview = vi.fn();
+    const entries = [entryOf("e1", { quantity: 5 }), entryOf("e2", { productId: "p_arete", productName: "Aretes de aro", markedPriceCents: 12000, quantity: 3 })];
+    const props = { operations: [], onRegisterCut: vi.fn(), onWithdraw: vi.fn(), onViewCut: vi.fn() };
+    const view = render(<PointInventory entries={entries} {...props} pendingAttempt={<PendingAttemptNotice what="corte" onReview={onReview} />} />);
+    const stickyOf = (name: string) => screen.getByRole("button", { name }).closest(".sticky");
+
+    // Sin selección no hay barra de acciones: el aviso ocupa su lugar y se queda a la vista.
+    expect(screen.getByRole("status")).toHaveTextContent("No llegó la respuesta del último corte.");
+    expect(stickyOf("Revisar ese corte")).not.toBeNull();
+    // Con selección, va en la MISMA barra que las acciones (a las que puede dejar bloqueadas).
+    fireEvent.click(selectRow("Cartera de piel"));
+    expect(stickyOf("Revisar ese corte")).toBe(stickyOf("Registrar corte"));
+    fireEvent.click(screen.getByRole("button", { name: "Revisar ese corte" }));
+    expect(onReview).toHaveBeenCalledTimes(1);
+
+    // Sin intento pendiente no se reserva ese espacio.
+    view.rerender(<PointInventory entries={entries} {...props} />);
+    expect(screen.queryByText("No llegó la respuesta del último corte.")).toBeNull();
+    fireEvent.click(selectRow("Cartera de piel")); // desmarca: sin selección ni intento, sin barra
+    expect(document.querySelector(".sticky")).toBeNull();
   });
 
   it("clearSignal: el padre confirma el éxito y la selección se limpia", () => {

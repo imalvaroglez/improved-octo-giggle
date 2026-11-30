@@ -10,6 +10,7 @@
 // it receives the resolved selection, awaits its callable and bumps
 // `clearSignal` ONLY on confirmed success. No queries of its own.
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { Button, CheckboxField, Money, SelectField, TextField } from "../../design-system";
 import { formatDate } from "../../lib/dates";
 import { formatMoneyPlain } from "../../lib/money";
@@ -54,6 +55,12 @@ function count(n: number, singular: string, plural: string): string {
   return `${n} ${n === 1 ? singular : plural}`;
 }
 
+/** The context bar and the spacer that keeps its passage over the mobile nav
+ * clear: ONE definition for the selection bar and for the bar that carries a
+ * pending attempt when nothing is selected (#598). */
+const STICKY_BAR = "sticky z-20 bottom-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+0.5rem)] md:bottom-2 rounded-xl bg-surface p-3 ring-1 ring-edge shadow-lift";
+const BAR_SPACER = "h-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+1.5rem)] md:hidden";
+
 /** Precio de la fila: uno, o rango cuando coexisten (#597). */
 function PriceCell({ row }: { row: InventoryRow }) {
   if (row.distinctPrices.length === 0) return <span className="text-on-surface-soft">—</span>;
@@ -91,6 +98,7 @@ export function PointInventory({
   onViewCut,
   onSelectionCleared,
   onSelectionLost,
+  pendingAttempt,
   clearSignal = 0,
   busy = false,
 }: {
@@ -113,6 +121,11 @@ export function PointInventory({
    * discard it (#598). The parent keeps an attempt whose outcome is unknown
    * reachable, and treats the next capture as another operation. */
   onSelectionLost?: () => void;
+  /** #598: the parent's way back to an attempt that got no answer. It rides
+   * INSIDE the selection bar — next to the actions it may leave blocked, where
+   * the operator is looking — or takes the bar's place when nothing is
+   * selected. Absent when no attempt is pending. */
+  pendingAttempt?: ReactNode;
   /** #597 explicit success-clear: the parent bumps this AFTER the operation
    * is confirmed successful — never on attempt — and the selection resets. */
   clearSignal?: number;
@@ -651,7 +664,7 @@ export function PointInventory({
         <>
           {/* Barra de Pedidos: sigue el nav móvil medido y nunca tapa la
               última fila (el espaciador reserva su paso). */}
-          <div className="sticky z-20 bottom-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+0.5rem)] md:bottom-2 rounded-xl bg-surface p-3 ring-1 ring-edge shadow-lift">
+          <div className={STICKY_BAR}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-on-surface">
@@ -684,6 +697,7 @@ export function PointInventory({
               <p className="text-sm">{hiddenCount} fuera de la vista</p>
               <Button variant="ghost" size="sm" onClick={() => { setQuery(""); setView("todo"); }}>Ver selección</Button>
             </div>}
+            {pendingAttempt && <div className="mt-2">{pendingAttempt}</div>}
             {selection.problems.length > 0 ? (
               <p role="alert" className="mt-1 text-xs text-danger">{selection.problems.join(" ")}</p>
             ) : selection.unpricedUnits > 0 ? (
@@ -692,7 +706,14 @@ export function PointInventory({
               </p>
             ) : null}
           </div>
-          <div aria-hidden="true" className="h-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+1.5rem)] md:hidden" />
+          <div aria-hidden="true" className={BAR_SPACER} />
+        </>
+      ) : pendingAttempt ? (
+        <>
+          {/* Nothing selected: the pending attempt takes the bar's place and
+              stays in view (#598) instead of leaving it to the operator. */}
+          <div className={STICKY_BAR}>{pendingAttempt}</div>
+          <div aria-hidden="true" className={BAR_SPACER} />
         </>
       ) : null}
     </section>

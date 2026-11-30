@@ -2894,6 +2894,8 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       expect(screen.getByRole("button", { name: "Registrar corte" })).toBeDisabled();
       // …pero el intento anterior se anuncia y se puede revisar sin resolver nada contra el inventario de ahora.
       expect(avisos()).toContain("No llegó la respuesta del último corte.");
+      // Va en la MISMA barra que la acción bloqueada: donde la operadora mira, no arriba de la lista.
+      expect(screen.getByRole("button", { name: "Revisar ese corte" }).closest(".sticky")).toBe(screen.getByRole("button", { name: "Registrar corte" }).closest(".sticky"));
       mocks.registerPointCut.mockResolvedValueOnce({ registered: false, alreadyRegistered: true, totals: { netCents: 22500 } });
       fireEvent.click(screen.getByRole("button", { name: "Revisar ese corte" }));
       const reabierto = screen.getByRole("dialog", { name: "Registrar corte" });

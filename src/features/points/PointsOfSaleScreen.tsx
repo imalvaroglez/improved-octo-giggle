@@ -823,6 +823,16 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setWithdrawing(true);
   }
 
+  /** #598: the attempts without an answer, once their dialogs are closed. */
+  function pendingAttemptNotices() {
+    return (
+      <>
+        {cutAttempt?.snapshot && !cutOpen && <PendingAttemptNotice what="corte" onReview={reviewCutAttempt} />}
+        {withdrawAttempt?.snapshot && !withdrawing && <PendingAttemptNotice what="retiro" onReview={reviewWithdrawAttempt} />}
+      </>
+    );
+  }
+
   async function confirmCut() {
     if (!openPoint || !cutPlan || cutPlan.errors.length > 0) return;
     setBusy(true);
@@ -1209,11 +1219,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   and back. `hidden` keeps it out of the page and the accessibility
                   tree meanwhile. */}
               <div hidden={pointTab !== "mercancia"} className="space-y-3">
-                {/* #598: an attempt without an answer stays reachable from the
-                    inventory once its dialog closes, even when its selection
-                    can no longer be sent. */}
-                {cutAttempt?.snapshot && !cutOpen && <PendingAttemptNotice what="corte" onReview={reviewCutAttempt} />}
-                {withdrawAttempt?.snapshot && !withdrawing && <PendingAttemptNotice what="retiro" onReview={reviewWithdrawAttempt} />}
+                {/* #598: without merchandise there is no inventory bar; an
+                    attempt without an answer still shows here. */}
+                {pointEntries.length === 0 && pendingAttemptNotices()}
                 {pointEntries.length === 0 ? (
                   <EmptyState
                     title="Este punto todavía no tiene mercancía"
@@ -1244,6 +1252,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       entries={pointEntries}
                       operations={pointOperations}
                       clearSignal={selectionClearSignal}
+                      pendingAttempt={pendingAttemptNotices()}
                       busy={busy || cutOpen || withdrawing}
                       onSelectionCleared={() => {
                         setCutAttempt(null);
