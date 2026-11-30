@@ -118,7 +118,7 @@ export function PointCutHistory({
                     // The caption is its own full-width row above the cut: a
                     // spanning cell inside the cut's row widens the table.
                     <tr role="row" className="flex xl:table-row">
-                      <td role="cell" colSpan={7} className="rounded-t-xl bg-terracotta-soft px-3 pt-2 font-medium text-on-surface ring-2 ring-b-0 ring-terracotta">
+                      <td role="cell" colSpan={7} className="rounded-t-xl border-2 border-b-0 border-terracotta bg-terracotta-soft px-3 pt-2 font-medium text-on-surface">
                         Vendió {soldHere} de {markLabel}
                       </td>
                     </tr>
@@ -177,7 +177,7 @@ export function PointCutHistory({
                   </tr>
                   {marked && (
                     <tr role="row" className="flex h-2 xl:table-row xl:h-0">
-                      <td role="cell" colSpan={7} className="h-2 rounded-b-xl bg-terracotta-soft ring-2 ring-t-0 ring-terracotta xl:h-1.5" />
+                      <td role="cell" colSpan={7} className="h-2 rounded-b-xl border-2 border-t-0 border-terracotta bg-terracotta-soft xl:h-1.5" />
                     </tr>
                   )}
                   {reason && (
