@@ -63,7 +63,7 @@ function PriceCell({ row }: { row: InventoryRow }) {
   const last = row.distinctPrices[row.distinctPrices.length - 1];
   return (
     <span>
-      <Money exact amount={centsToPesos(row.distinctPrices[0])} /> – <Money exact amount={centsToPesos(row.distinctPrices[last])} />
+      <Money exact amount={centsToPesos(row.distinctPrices[0])} /> – <Money exact amount={centsToPesos(last)} />
     </span>
   );
 }

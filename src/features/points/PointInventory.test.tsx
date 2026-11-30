@@ -95,6 +95,21 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     expect(screen.getAllByText("3–24 nov").length).toBeGreaterThan(0);
   });
 
+  it("el precio de una fila con precios coexistentes muestra el rango completo, del más bajo al más alto", () => {
+    mountInventory({
+      entries: [
+        entryOf("e1", { quantity: 1, markedPriceCents: 21500 }),
+        entryOf("e2", { quantity: 3, markedPriceCents: 22000 }),
+      ],
+    });
+    // Escritorio: la columna «Precio de venta» de la fila. Móvil: el renglón bajo esa etiqueta.
+    const desktop = within(screen.getAllByRole("row")[1]).getAllByRole("cell")[4];
+    const mobile = screen.getAllByText("Precio de venta").filter((node) => node.tagName === "P")[0].nextElementSibling!;
+    for (const cell of [desktop, mobile]) {
+      expect(cell.textContent?.replace(/\s+/g, " ").trim()).toBe("$215.00 – $220.00");
+    }
+  });
+
   it("la búsqueda esconde filas pero conserva la selección oculta (y su cantidad)", () => {
     const entries = [
       entryOf("e1", { variantId: "v-cafe", variantColor: "Café", quantity: 2 }),
