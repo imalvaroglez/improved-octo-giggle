@@ -13,6 +13,7 @@ import type { PointSelection } from "./pointInventoryModel";
 import { soldInCorte } from "./pointInventoryModel";
 import { StockPointDialog } from "./StockPointDialog";
 import { annulSummary, corteRefusal } from "./corteEdits";
+import { COMMISSION_ERROR, percentText, readCommission } from "./cutCommission";
 import {
   Badge,
   Button,
@@ -374,16 +375,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   );
 
 
-  const effectiveCommission = useMemo(() => {
-    // An EMPTY field is "use the point's suggestion" — Number("") === 0, so
-    // parse only real input (#524: the rate is confirmed per corte).
-    const text = commissionPct.trim();
-    if (text !== "") {
-      const pct = Number(text.replace(",", "."));
-      if (Number.isFinite(pct) && pct >= 0 && pct <= 100) return pct / 100;
-    }
-    return openPoint?.commissionRate ?? 0.2;
-  }, [commissionPct, openPoint?.commissionRate]);
+  const suggestedCommission = openPoint?.commissionRate ?? 0.2;
+  // #598: the field decides. EMPTY is "use the point's suggestion"; a text that
+  // is not a rate is an error that blocks the cut — it never falls back to a
+  // rate the operator did not type (#524: the rate is confirmed per corte).
+  const commission = readCommission(commissionPct);
+  const commissionInvalid = commission.kind === "invalid";
+  const effectiveCommission = commission.kind === "rate" ? commission.rate : suggestedCommission;
 
   const cutLines = useMemo(() => (selection?.lines ?? []).map(({ quantity, ...line }) => ({
     ...line, soldQty: quantity,
@@ -840,7 +838,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   async function confirmCut() {
-    if (!openPoint || !cutPlan || cutPlan.errors.length > 0) return;
+    if (!openPoint || !cutPlan || cutPlan.errors.length > 0 || commissionInvalid) return;
     setBusy(true);
     try {
       const result = await registerPointCut({
@@ -1845,6 +1843,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <Button
               disabled={
                 busy ||
+                commissionInvalid ||
                 (!cutLines.length && !selection?.writeOffs?.length) ||
                 !isRealDate(cutDate) ||
                 !cutPlan ||
@@ -1902,6 +1901,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <TextField
               label="Comisión (%)"
               inputMode="decimal"
+              error={commissionInvalid ? COMMISSION_ERROR : undefined}
+              hint={commission.kind === "suggested" ? `En blanco se aplica la del punto: ${percentText(suggestedCommission)}%.` : undefined}
               value={commissionPct}
               onChange={(event) => setCommissionPct(event.target.value)}
             />
@@ -1924,7 +1925,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   <Money exact amount={pesos(cutPlan.totals.grossSaleCents)} />
                 </StatRow>
                 {/* #598 «tasa en el resumen»: the applied rate, never the point's suggestion unannounced. */}
-                <StatRow label={`Comisión (${Number((effectiveCommission * 100).toFixed(2))}%)`}>
+                <StatRow label={commissionInvalid ? "Comisión (revisa el porcentaje)" : `Comisión (${percentText(effectiveCommission)}%)`}>
                   <Money exact amount={pesos(cutPlan.totals.commissionCents)} />
                 </StatRow>
                 <StatRow label={`Neto para ${activeStore.name}`}>

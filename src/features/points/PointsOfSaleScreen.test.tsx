@@ -3154,3 +3154,81 @@ describe("#597: «Vendidas» marca en Cortes cada corte que vendió esa variedad
     }
   });
 });
+
+describe("#598: la comisión que no es un porcentaje es un error y bloquea el corte", () => {
+  const point = { id: "store_olivia__sur", storeId: "store_olivia", name: "Sur", active: true, commissionRate: 0.25, createdAt: NOW, updatedAt: NOW };
+  const FILA = "Perfume · Ámbar";
+  const ERROR = "Escribe un porcentaje entre 0 y 100, por ejemplo 20 o 12.5.";
+  beforeEach(() => {
+    state.points = [point];
+    state.pointEntries = [{
+      id: "pe-a", storeId: point.storeId, pointId: point.id, productId: "p1", productName: "Perfume", variantId: "v_amber", variantColor: "Ámbar",
+      entryDate: "2026-11-01", quantity: 5, consumedQty: 0, markedPriceCents: 10000, unitCostCents: 4000, createdAt: NOW, updatedAt: NOW,
+    } as PointEntry];
+    state.pointOperations = [];
+    state.pointExhibitors = [];
+    vi.clearAllMocks();
+  });
+  function abrirCorte() {
+    mount();
+    fireEvent.click(screen.getByText("Sur"));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    return screen.getByRole("dialog", { name: "Registrar corte" });
+  }
+
+  it("«veinte» se marca como error junto al campo, deshabilita «Confirmar corte» y no envía nada; «12,5» confirma con 12.5 %", async () => {
+    const dialogo = abrirCorte();
+    const campo = within(dialogo).getByLabelText("Comisión (%)");
+    const confirmar = () => within(dialogo).getByRole("button", { name: "Confirmar corte" });
+    // A fresh capture proposes the point's rate.
+    expect(campo).toHaveValue("25");
+    expect(confirmar()).toBeEnabled();
+
+    fireEvent.change(campo, { target: { value: "veinte" } });
+    expect(campo).toHaveAttribute("aria-invalid", "true");
+    expect(within(dialogo).getByText(ERROR)).toBeInTheDocument();
+    expect(campo).toHaveAccessibleDescription(ERROR);
+    expect(confirmar()).toBeDisabled();
+    fireEvent.click(confirmar());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.registerPointCut).not.toHaveBeenCalled();
+
+    // Out of range is the same error.
+    fireEvent.change(campo, { target: { value: "120" } });
+    expect(confirmar()).toBeDisabled();
+
+    fireEvent.change(campo, { target: { value: "12,5" } });
+    expect(campo).not.toHaveAttribute("aria-invalid");
+    expect(within(dialogo).queryByText(ERROR)).toBeNull();
+    expect(within(dialogo).getByText("Comisión (12.5%)")).toBeInTheDocument();
+    expect(confirmar()).toBeEnabled();
+    fireEvent.click(confirmar());
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
+    expect(mocks.registerPointCut.mock.calls[0][0]).toMatchObject({ commissionRate: 0.125 });
+  });
+
+  it("vacía: se aplica la comisión del punto, y el campo y el resumen dicen cuál es", async () => {
+    const dialogo = abrirCorte();
+    const campo = within(dialogo).getByLabelText("Comisión (%)");
+    const confirmar = () => within(dialogo).getByRole("button", { name: "Confirmar corte" });
+    expect(within(dialogo).queryByText(/En blanco se aplica/)).toBeNull();
+    fireEvent.change(campo, { target: { value: "" } });
+    expect(campo).not.toHaveAttribute("aria-invalid");
+    expect(within(dialogo).getByText("En blanco se aplica la del punto: 25%.")).toBeInTheDocument();
+    expect(within(dialogo).getByText("Comisión (25%)")).toBeInTheDocument();
+    expect(confirmar()).toBeEnabled();
+    fireEvent.click(confirmar());
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
+    expect(mocks.registerPointCut.mock.calls[0][0]).toMatchObject({ commissionRate: 0.25 });
+  });
+
+  it("mientras el porcentaje no es válido, el resumen no se atribuye ninguna tasa", () => {
+    const dialogo = abrirCorte();
+    fireEvent.change(within(dialogo).getByLabelText("Comisión (%)"), { target: { value: "veinte" } });
+    expect(within(dialogo).getByText("Comisión (revisa el porcentaje)")).toBeInTheDocument();
+    expect(within(dialogo).queryByText(/^Comisión \(\d/)).toBeNull();
+  });
+});
