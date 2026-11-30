@@ -91,6 +91,15 @@ export function PendingAttemptNotice({ what, onReview }: { what: "corte" | "reti
   );
 }
 
+/** The proposed value is a starting point, not a prefix: focusing selects it, and
+ * the click or tap that focused the field must not fold that selection back into
+ * a caret (then typing 2 would leave 21). Once the operator owns the caret or the
+ * selection, a click behaves as always. */
+function selectProposedOnFocus(event: React.MouseEvent<HTMLInputElement>) {
+  const field = event.currentTarget;
+  if (field.value !== "" && field.selectionStart === 0 && field.selectionEnd === field.value.length) event.preventDefault();
+}
+
 /** How a notice names a variety: its colour when it has one, else its product. */
 function shortName(row: InventoryRow): string {
   return row.variantColor?.trim() || row.productName;
@@ -473,6 +482,7 @@ export function PointInventory({
                           placeholder="0"
                           value={captured[String(priceCents)] ?? ""}
                           onFocus={(e) => e.currentTarget.select()}
+                          onMouseUp={selectProposedOnFocus}
                           onChange={(e) => setPriceQty(row.key, priceCents, e.target.value)}
                         />
                       </div>
@@ -498,6 +508,7 @@ export function PointInventory({
                     placeholder="0"
                     value={byPrice[row.key]?.[String(priceCents)] ?? ""}
                     onFocus={(e) => e.currentTarget.select()}
+                    onMouseUp={selectProposedOnFocus}
                     onChange={(e) => setPriceQty(row.key, priceCents, e.target.value)}
                   />
                 );
@@ -543,6 +554,7 @@ export function PointInventory({
           // The proposed 1 is a starting point, not a prefix: focusing selects it,
           // so typing 2 leaves 2 (never 12).
           onFocus={(e) => e.currentTarget.select()}
+          onMouseUp={selectProposedOnFocus}
           onChange={(e) => setRowQty(row.key, e.target.value)}
         />
       </div>

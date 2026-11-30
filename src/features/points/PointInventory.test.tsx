@@ -600,6 +600,12 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     const select = vi.spyOn(field, "select");
     fireEvent.focus(field);
     expect(select).toHaveBeenCalledTimes(1);
+    // El clic o toque que enfocó no vuelve a plegar la selección (preventDefault);
+    // con el caret ya en poder de quien captura, un clic se comporta como siempre.
+    field.setSelectionRange(0, 1);
+    expect(fireEvent.mouseUp(field)).toBe(false);
+    field.setSelectionRange(1, 1);
+    expect(fireEvent.mouseUp(field)).toBe(true);
     // Con el contenido seleccionado el navegador reemplaza al teclear: el campo recibe «2».
     fireEvent.change(field, { target: { value: "2" } });
     expect(field).toHaveValue("2");
