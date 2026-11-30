@@ -11,10 +11,10 @@ function fifoKey(entry) {
   return [entry.entryDate, entry.createdAt ?? "", entry.id ?? ""].join("|");
 }
 
-export function planCortePort(entries, lines, writeOffs, commissionRate) {
+export function planCortePort(entries, lines, writeOffs, commissionRate, effectiveDate) {
   const errors = [];
   const state = new Map(entries.map((entry) => [entry.id, { entry, left: Math.max(0, entry.quantity - entry.consumedQty) }]));
-  const fifoSorted = [...entries].sort((a, b) => fifoKey(a).localeCompare(fifoKey(b)));
+  const fifoSorted = entries.filter((entry) => !effectiveDate || entry.entryDate <= effectiveDate).sort((a, b) => fifoKey(a).localeCompare(fifoKey(b)));
   const dimension = (productId, variantId, entry) =>
     entry.productId === productId && (entry.variantId ?? "") === (variantId ?? "");
 
@@ -57,6 +57,11 @@ export function planCortePort(entries, lines, writeOffs, commissionRate) {
     writeOffAllocations.push({ lineIndex: index, allocations });
   });
 
+  const remainingUnits = [...state.values()].reduce((sum, cell) => sum + cell.left, 0);
+  return summarizeCutAllocations(entries, lines, saleAllocations, writeOffAllocations, commissionRate, remainingUnits, errors);
+}
+
+export function summarizeCutAllocations(entries, lines, saleAllocations, writeOffAllocations, commissionRate, remainingUnits, errors = []) {
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   function costOf(allocations) {
     let cents = 0;
@@ -103,7 +108,7 @@ export function planCortePort(entries, lines, writeOffs, commissionRate) {
       writeOffCostCents: writeOffCost.unknown ? null : writeOffCost.cents,
       writeOffPendingUnits: writeOffCost.pendingUnits,
       resultCents: costComplete ? netCents - soldCost.cents - writeOffCost.cents : null,
-      remainingUnits: [...state.values()].reduce((sum, cell) => sum + cell.left, 0),
+      remainingUnits,
     },
     errors,
   };

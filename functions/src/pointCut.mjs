@@ -9,7 +9,7 @@
 // intentId: a retry after success writes nothing.
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
-import { planCortePort } from "./pointCutMath.mjs";
+import { planCortePort, summarizeCutAllocations } from "./pointCutMath.mjs";
 
 // Mirrors firestore.rules isAllowlistedSuperAdmin (see applyCredit.mjs).
 const PLATFORM_ADMIN_EMAILS = new Set([
@@ -91,14 +91,21 @@ function validateLines(lines, writeOffs) {
 // INSIDE each transaction so a close that lands mid-flight is honored.
 async function sealedPeriods(tx, db, storeId) {
   const snap = await tx.get(db.collection("closes").where("storeId", "==", storeId));
-  return new Set(snap.docs.map((doc) => doc.get("period")).filter(Boolean));
+  return new Set(snap.docs.map((doc) => (doc.get("period") ?? doc.get("month"))).filter(Boolean));
 }
 
 function assertOpenPeriod(sealed, isoDate, message) {
   const period = String(isoDate ?? "").slice(0, 7);
-  if (period && sealed.has(period)) {
+  if (!isRealDate(isoDate)) throw new HttpsError("failed-precondition", "La fecha efectiva de este movimiento requiere revisión.");
+  if (sealed.has(period)) {
     throw new HttpsError("failed-precondition", `Ese mes ya está cerrado y autorizado; no se puede ${message}.`);
   }
+}
+
+function bumpPointCloseRevision(tx, db, storeId, date) {
+  const period = date.slice(0, 7);
+  const ref = db.collection("adminStores").doc(storeId).collection("pointCloseRevisions").doc(period);
+  tx.set(ref, { revision: FieldValue.increment(1) }, { merge: true });
 }
 
 export const registerPointCut = onCall(
@@ -128,6 +135,7 @@ export const registerPointCut = onCall(
       const opRef = db.collection("pointOperations").doc(opId);
       const saved = await tx.get(opRef);
       if (saved.exists) {
+        checkIntent(saved, storeId, pointId);
         return { registered: false, alreadyRegistered: true, corteId: opId, totals: saved.get("totals") };
       }
       // #524 QA r2/M1: idempotency runs BEFORE the sealed-month guard — a
@@ -140,7 +148,7 @@ export const registerPointCut = onCall(
       // Fresh evidence — the plan is re-derived server-side, never trusted.
       const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
       const entries = entriesSnap.docs.map((docSnap) => docSnap.data());
-      const plan = planCortePort(entries, lines, writeOffs, commissionRate);
+      const plan = planCortePort(entries, lines, writeOffs, commissionRate, effectiveDate);
       if (plan.errors.length > 0) {
         throw new HttpsError("failed-precondition", plan.errors.join(" "));
       }
@@ -182,6 +190,7 @@ export const registerPointCut = onCall(
         confirmedBy: by,
         confirmedAt: at,
       });
+      bumpPointCloseRevision(tx, db, storeId, effectiveDate);
       return { registered: true, corteId: opId, totals };
     });
   }
@@ -211,6 +220,7 @@ export const registerPointCutPayment = onCall(
       const paymentRef = db.collection("pointOperations").doc(paymentOpId);
       const savedPayment = await tx.get(paymentRef);
       if (savedPayment.exists) {
+        checkIntent(savedPayment, storeId, pointId, corteId);
         return { registered: false, alreadyRegistered: true, amountCents: savedPayment.get("amountCents") };
       }
       // #524 QA r2/M1: idempotency first; the sealed guard follows.
@@ -220,7 +230,7 @@ export const registerPointCutPayment = onCall(
 
       const corteRef = db.collection("pointOperations").doc(corteId);
       const corteSnap = await tx.get(corteRef);
-      if (!corteSnap.exists || corteSnap.get("kind") !== "corte" || (corteSnap.get("pointId") ?? "") !== pointId) {
+      if (!corteSnap.exists || corteSnap.get("kind") !== "corte" || corteSnap.get("storeId") !== storeId || corteSnap.get("pointId") !== pointId) {
         throw new HttpsError("not-found", "No se encontró el corte de este punto.");
       }
       const status = corteSnap.get("status");
@@ -251,18 +261,130 @@ export const registerPointCutPayment = onCall(
         confirmedAt: at,
       });
       tx.update(corteRef, { status: "cobrado", paymentOperationId: paymentOpId, updatedAt: at });
+      bumpPointCloseRevision(tx, db, storeId, date);
       return { registered: true, amountCents, date, method };
     });
   }
 );
 
 /**
- * Annul a corte: motive required, only the LATEST corte of the point, still
- * unpaid, with no later operations on the point (its entries must not have
- * moved again). Restores the SAME entries the corte consumed so the operator
- * can capture it again. The month-open check joins with the cierre cut.
- * data: { storeId, pointId, corteId, intentId, motive }
+ * Invariant (#594): once a cut's pieces return, every entry it touched must
+ * still back the point's OTHER live movements — the consumption left on the
+ * entry (`consumedQty − restored`) has to cover their recorded allocations.
+ * Live movements are the cuts that are not annulled (sales + write-offs) and
+ * the withdrawals; a withdrawal has no cancel or revert path, so every
+ * recorded one is live. A LOWER bound, never an exact match: consumption with
+ * no allocation record (older movements) must never refuse a release.
  */
+function heldByOtherMovements(entryId, otherMovements) {
+  let held = 0;
+  for (const op of otherMovements) {
+    const allocations = op.kind === "retiro"
+      ? op.entryAllocations
+      : op.kind === "corte" && op.status !== "anulado"
+        ? [...(op.saleAllocations ?? []), ...(op.writeOffAllocations ?? [])].flatMap((group) => group.allocations ?? [])
+        : [];
+    for (const allocation of allocations ?? []) {
+      if (allocation?.entryId === entryId) held += allocation.quantity;
+    }
+  }
+  return held;
+}
+
+const PIECES_HELD_BY_OTHERS = "Otras ventas o retiros del punto todavía necesitan las piezas de este corte. Revisa las existencias del punto antes de anularlo o corregirlo.";
+
+/** `otherMovements`: every other operation of this store on the cut's point. */
+function readCutAllocations(corte, entries, storeId, pointId, otherMovements) {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const restored = new Map();
+  const invalid = () => new HttpsError("failed-precondition", "El historial de entradas de este corte no coincide con las piezas registradas.");
+
+  function source(lines, groups, quantityOf, requiresPrice) {
+    if (!Array.isArray(lines) || !Array.isArray(groups)) throw invalid();
+    const byLine = new Map();
+    for (const group of groups) {
+      const line = lines[group.lineIndex];
+      if (!line || byLine.has(group.lineIndex) || !Array.isArray(group.allocations)) throw invalid();
+      let units = 0;
+      for (const allocation of group.allocations) {
+        const { entryId, quantity } = allocation;
+        const entry = byId.get(entryId);
+        if (!entry || entry.storeId !== storeId || entry.pointId !== pointId ||
+          entry.productId !== line.productId || (entry.variantId ?? "") !== (line.variantId ?? "") ||
+          (requiresPrice && entry.markedPriceCents !== line.markedPriceCents) ||
+          !Number.isSafeInteger(quantity) || quantity < 1) {
+          throw new HttpsError("failed-precondition", `No se pudo comprobar la entrada ${entryId} de este corte.`);
+        }
+        units += quantity;
+        restored.set(entryId, (restored.get(entryId) ?? 0) + quantity);
+      }
+      byLine.set(group.lineIndex, units);
+    }
+    for (const [index, line] of lines.entries()) {
+      if ((byLine.get(index) ?? 0) !== quantityOf(line)) throw invalid();
+    }
+    return groups;
+  }
+
+  const sale = source(corte.lines ?? [], corte.saleAllocations ?? [], (line) => line.soldQty, true);
+  const losses = source(corte.writeOffs ?? [], corte.writeOffAllocations ?? [], (line) => line.qty, false);
+  if (restored.size === 0) throw invalid();
+  for (const [entryId, quantity] of restored) {
+    const entry = byId.get(entryId);
+    if (!Number.isSafeInteger(entry.consumedQty) || !Number.isSafeInteger(entry.quantity) ||
+      entry.consumedQty < quantity || entry.consumedQty > entry.quantity) {
+      throw new HttpsError("failed-precondition", `La cantidad registrada en la entrada ${entryId} requiere revisión.`);
+    }
+    if (entry.consumedQty - quantity < heldByOtherMovements(entryId, otherMovements)) {
+      throw new HttpsError("failed-precondition", PIECES_HELD_BY_OTHERS);
+    }
+  }
+  return { restored, sale, losses };
+}
+
+/** Keep the first recorded allocations, releasing only the unneeded tail. */
+function retainAllocations(originalLines, groups, replacementLines, keyFor, quantityFor) {
+  const byKey = new Map();
+  for (const group of groups) {
+    const key = keyFor(originalLines[group.lineIndex]);
+    const allocations = byKey.get(key) ?? [];
+    allocations.push(...group.allocations.map((allocation) => ({ ...allocation })));
+    byKey.set(key, allocations);
+  }
+  const retained = [];
+  for (const [lineIndex, line] of replacementLines.entries()) {
+    let remaining = quantityFor(line);
+    const allocations = [];
+    for (const original of byKey.get(keyFor(line)) ?? []) {
+      if (remaining === 0) break;
+      const quantity = Math.min(original.quantity, remaining);
+      if (quantity === 0) continue;
+      allocations.push({ entryId: original.entryId, quantity });
+      original.quantity -= quantity;
+      remaining -= quantity;
+    }
+    if (remaining > 0) return null;
+    if (allocations.length > 0) retained.push({ lineIndex, allocations });
+  }
+  return retained;
+}
+
+function cutSaleKey(line) {
+  return JSON.stringify([line.productId, line.variantId ?? "", line.markedPriceCents]);
+}
+
+function cutLossKey(line) {
+  return JSON.stringify([line.productId, line.variantId ?? "", line.reason.trim()]);
+}
+
+function checkIntent(snap, storeId, pointId, corteId) {
+  if (snap.get("storeId") !== storeId || snap.get("pointId") !== pointId ||
+      (corteId !== undefined && snap.get("corteId") !== corteId)) {
+    throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+  }
+}
+
+/** Annul an unpaid cut in an open month using its exact recorded allocations. */
 export const annulPointCut = onCall(
   { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
   async (req) => {
@@ -285,13 +407,14 @@ export const annulPointCut = onCall(
       const annulRef = db.collection("pointOperations").doc(annulmentOpId);
       const savedAnnul = await tx.get(annulRef);
       if (savedAnnul.exists) {
+        checkIntent(savedAnnul, storeId, pointId, corteId);
         return { registered: false, alreadyRegistered: true };
       }
       await readPoint(tx, db, storeId, pointId);
 
       const corteRef = db.collection("pointOperations").doc(corteId);
       const corteSnap = await tx.get(corteRef);
-      if (!corteSnap.exists || corteSnap.get("kind") !== "corte" || (corteSnap.get("pointId") ?? "") !== pointId) {
+      if (!corteSnap.exists || corteSnap.get("kind") !== "corte" || corteSnap.get("storeId") !== storeId || corteSnap.get("pointId") !== pointId) {
         throw new HttpsError("not-found", "No se encontró el corte de este punto.");
       }
       if (corteSnap.get("status") === "cobrado") {
@@ -301,34 +424,25 @@ export const annulPointCut = onCall(
         throw new HttpsError("failed-precondition", "Este corte ya está anulado.");
       }
       assertOpenPeriod(sealed, corteSnap.get("effectiveDate"), "anular un corte de un mes cerrado");
-      const corteAt = corteSnap.get("confirmedAt") ?? "";
-
-      // Only the LATEST corte, and no later operations touching the point —
-      // otherwise restoring entries would rewrite history under newer moves.
-      const opsSnap = await tx.get(db.collection("pointOperations").where("pointId", "==", pointId));
-      for (const opDoc of opsSnap.docs) {
-        if (opDoc.id === corteId) continue;
-        const data = opDoc.data();
-        if ((data.confirmedAt ?? "") > corteAt && data.kind !== "cobro") {
-          throw new HttpsError(
-            "failed-precondition",
-            "Hay movimientos posteriores en este punto; la anulación sólo aplica al último corte sin cobrar."
-          );
-        }
-        if (data.kind === "cobro" && data.corteId === corteId) {
-          throw new HttpsError("failed-precondition", "El corte ya tiene cobro registrado.");
-        }
+      const payment = await tx.get(db.collection("pointOperations").where("corteId", "==", corteId));
+      if (payment.docs.some((doc) => doc.get("kind") === "cobro")) {
+        throw new HttpsError("failed-precondition", "El corte ya tiene cobro registrado.");
       }
+      const cut = corteSnap.data();
+      const entryIds = [...new Set([...(cut.saleAllocations ?? []), ...(cut.writeOffAllocations ?? [])]
+        .flatMap((group) => (group.allocations ?? []).map((allocation) => allocation.entryId)))];
+      const entryDocs = entryIds.length ? await tx.getAll(...entryIds.map((id) => db.collection("pointEntries").doc(id))) : [];
+      const entries = entryDocs.filter((doc) => doc.exists).map((doc) => ({ ...doc.data(), id: doc.id }));
+      // The point's other movements: restoring this cut must leave the pieces
+      // they hold covered by the entries (see heldByOtherMovements).
+      const ops = await tx.get(db.collection("pointOperations").where("pointId", "==", pointId));
+      const otherMovements = ops.docs
+        .filter((doc) => doc.id !== corteId && doc.get("storeId") === storeId)
+        .map((doc) => ({ ...doc.data(), id: doc.id }));
+      const { restored: consumption } = readCutAllocations(cut, entries, storeId, pointId, otherMovements);
 
       const at = isoNow();
       const by = req.auth.uid;
-      // Restore the SAME entries (evidence rides on the allocation lists).
-      const consumption = new Map();
-      for (const group of [...(corteSnap.get("saleAllocations") ?? []), ...(corteSnap.get("writeOffAllocations") ?? [])]) {
-        for (const allocation of group.allocations ?? []) {
-          consumption.set(allocation.entryId, (consumption.get(allocation.entryId) ?? 0) + allocation.quantity);
-        }
-      }
       for (const [entryId, quantity] of consumption) {
         tx.update(db.collection("pointEntries").doc(entryId), {
           consumedQty: FieldValue.increment(-quantity),
@@ -349,10 +463,32 @@ export const annulPointCut = onCall(
         confirmedAt: at,
       });
       tx.update(corteRef, { status: "anulado", annulmentOperationId: annulRef.id, updatedAt: at });
+      bumpPointCloseRevision(tx, db, storeId, cut.effectiveDate);
       return { registered: true };
     });
   }
 );
+
+/**
+ * Where a cut stands in the point's sequence: its own confirmation time or,
+ * for a replacement, the ORIGINAL's at the root of its `replacesCorteId`
+ * chain. Resolved here from the operations the transaction already reads
+ * instead of copying a field onto each replacement: nothing stored can drift
+ * from the evidence, and replacements recorded before this rule keep their
+ * place too. The chain's own ids come back so its steps never count as later
+ * movements of one another.
+ */
+function cutChain(corteId, cut, operationsById) {
+  const own = new Set([corteId]);
+  let root = cut;
+  while (typeof root.replacesCorteId === "string" && !own.has(root.replacesCorteId)) {
+    const parent = operationsById.get(root.replacesCorteId);
+    if (!parent) break;
+    own.add(root.replacesCorteId);
+    root = parent;
+  }
+  return { positionAt: root.confirmedAt ?? "", own };
+}
 
 /**
  * Correct a corte (#583): replace its capture in ONE atomic transaction —
@@ -360,8 +496,8 @@ export const annulPointCut = onCall(
  * back to exactly what the operator sees (restore + new plan applied as a
  * single net delta), and the motive + responsable ride on the correction
  * evidence. The effective date and commission stay the ORIGINAL's (no new
- * monetary rules); eligibility mirrors annulPointCut: latest corte, still
- * unpaid, no later movements, month open. Idempotent per intentId.
+ * monetary rules); supports reducing an earlier cut while retaining its lots. The cut must be
+ * unpaid and its month open. Idempotent per intentId.
  * data: { storeId, pointId, corteId, intentId, motive,
  *         lines: [{productId, variantId?, markedPriceCents, soldQty}],
  *         writeOffs: [{productId, variantId?, qty, reason}] }
@@ -392,13 +528,14 @@ export const correctPointCut = onCall(
       const corrRef = db.collection("pointOperations").doc(corrOpId);
       const savedCorr = await tx.get(corrRef);
       if (savedCorr.exists) {
+        checkIntent(savedCorr, storeId, pointId, corteId);
         return { corrected: false, alreadyApplied: true, corteId: savedCorr.get("newCorteId") };
       }
       await readPoint(tx, db, storeId, pointId);
 
       const corteRef = db.collection("pointOperations").doc(corteId);
       const corteSnap = await tx.get(corteRef);
-      if (!corteSnap.exists || corteSnap.get("kind") !== "corte" || (corteSnap.get("pointId") ?? "") !== pointId) {
+      if (!corteSnap.exists || corteSnap.get("kind") !== "corte" || corteSnap.get("storeId") !== storeId || corteSnap.get("pointId") !== pointId) {
         throw new HttpsError("not-found", "No se encontró el corte de este punto.");
       }
       if (corteSnap.get("status") === "cobrado") {
@@ -416,45 +553,46 @@ export const correctPointCut = onCall(
         throw new HttpsError("failed-precondition", "El corte original no conserva una comisión válida; no se puede corregir.");
       }
 
-      // Only the LATEST corte with no later movements — same guard as the
-      // annulment: restoring entries under newer moves would rewrite history.
-      const corteAt = corteSnap.get("confirmedAt") ?? "";
-      const opsSnap = await tx.get(db.collection("pointOperations").where("pointId", "==", pointId));
-      for (const opDoc of opsSnap.docs) {
-        if (opDoc.id === corteId) continue;
-        const data = opDoc.data();
-        if ((data.confirmedAt ?? "") > corteAt && data.kind !== "cobro") {
-          throw new HttpsError(
-            "failed-precondition",
-            "Hay movimientos posteriores en este punto; la corrección sólo aplica al último corte sin cobrar."
-          );
-        }
-        if (data.kind === "cobro" && data.corteId === corteId) {
-          throw new HttpsError("failed-precondition", "El corte ya tiene cobro registrado.");
-        }
+      const cut = corteSnap.data();
+      const ops = await tx.get(db.collection("pointOperations").where("pointId", "==", pointId));
+      const others = ops.docs.filter((doc) => doc.id !== corteId && doc.get("storeId") === storeId);
+      if (others.some((doc) => doc.get("kind") === "cobro" && doc.get("corteId") === corteId)) {
+        throw new HttpsError("failed-precondition", "El corte ya tiene cobro registrado.");
       }
+      const otherMovements = others.map((doc) => ({ ...doc.data(), id: doc.id }));
 
-      // What the original consumed, per entry — the restore half of the delta.
-      const restored = new Map();
-      for (const group of [...(corteSnap.get("saleAllocations") ?? []), ...(corteSnap.get("writeOffAllocations") ?? [])]) {
-        for (const allocation of group.allocations ?? []) {
-          restored.set(allocation.entryId, (restored.get(allocation.entryId) ?? 0) + allocation.quantity);
-        }
-      }
-      // Fresh entries with the restore applied: the new plan is re-derived
-      // server-side on the same availability the operator previewed.
       const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
-      const entryIds = new Set(entriesSnap.docs.map((docSnap) => docSnap.id));
-      for (const entryId of restored.keys()) {
-        if (!entryIds.has(entryId)) {
-          throw new HttpsError("failed-precondition", "Las piezas del corte ya no están en el punto; no se puede corregir.");
+      const entries = entriesSnap.docs
+        .filter((doc) => doc.get("storeId") === storeId)
+        .map((doc) => ({ ...doc.data(), id: doc.id }));
+      const { restored, sale, losses } = readCutAllocations(cut, entries, storeId, pointId, otherMovements);
+      const saleAllocations = retainAllocations(cut.lines, sale, lines, cutSaleKey, (line) => line.soldQty);
+      const writeOffAllocations = retainAllocations(cut.writeOffs, losses, writeOffs, cutLossKey, (line) => line.qty);
+      const adjusted = entries.map((entry) => ({
+        ...entry,
+        consumedQty: entry.consumedQty - (restored.get(entry.id) ?? 0),
+      }));
+
+      let plan;
+      if (saleAllocations && writeOffAllocations) {
+        const totalAvailable = adjusted.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
+        const consumed = lines.reduce((sum, line) => sum + line.soldQty, 0) + writeOffs.reduce((sum, line) => sum + line.qty, 0);
+        plan = summarizeCutAllocations(entries, lines, saleAllocations, writeOffAllocations, commissionRate, totalAvailable - consumed);
+      } else {
+        // The chain's own steps (annulled originals and their corrections)
+        // are not later movements of the cut being corrected.
+        const { positionAt, own } = cutChain(corteId, cut, new Map(otherMovements.map((op) => [op.id, op])));
+        const laterMovement = others.some((doc) =>
+          doc.get("kind") !== "cobro" &&
+          !own.has(doc.id) &&
+          !(doc.get("kind") === "correccion" && own.has(doc.get("corteId"))) &&
+          (doc.get("confirmedAt") ?? "") > positionAt
+        );
+        if (laterMovement) {
+          throw new HttpsError("failed-precondition", "Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte.");
         }
+        plan = planCortePort(adjusted, lines, writeOffs, commissionRate, cut.effectiveDate);
       }
-      const adjusted = entriesSnap.docs.map((docSnap) => {
-        const data = docSnap.data();
-        return { ...data, consumedQty: Math.max(0, (data.consumedQty ?? 0) - (restored.get(docSnap.id) ?? 0)) };
-      });
-      const plan = planCortePort(adjusted, lines, writeOffs, commissionRate);
       if (plan.errors.length > 0) {
         throw new HttpsError("failed-precondition", plan.errors.join(" "));
       }
@@ -512,6 +650,7 @@ export const correctPointCut = onCall(
         confirmedAt: at,
       });
       tx.update(corteRef, { status: "anulado", replacedByCorteId: newCorteId, annulmentOperationId: corrOpId, updatedAt: at });
+      bumpPointCloseRevision(tx, db, storeId, cut.effectiveDate);
       return { corrected: true, corteId: newCorteId, totals };
     });
   }

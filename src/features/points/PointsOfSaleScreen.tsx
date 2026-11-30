@@ -9,6 +9,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
+import { annulSummary, corteRefusal } from "./corteEdits";
 import {
   Badge,
   Button,
@@ -256,6 +257,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // #524 annulment: the latest unpaid corte, with the open-month check.
   const [annulling, setAnnulling] = useState<string | null>(null);
   const [annulMotive, setAnnulMotive] = useState("");
+  // #594: a refusal reads INSIDE its dialog (the floating notice stays under the veil).
+  const [annulError, setAnnulError] = useState<string | null>(null);
   const [sealedPeriods, setSealedPeriods] = useState<Set<string>>(new Set());
   // #583 correction: the dialog recovers the corte's own capture (per-row
   // sold quantities + bajas), shows the effect before confirming and keeps
@@ -265,6 +268,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [correctBajas, setCorrectBajas] = useState<Array<{ rowKey: string; qty: string; reason: string }>>([]);
   const [correctQuery, setCorrectQuery] = useState("");
   const [correctMotive, setCorrectMotive] = useState("");
+  const [correctError, setCorrectError] = useState<string | null>(null);
   const [correctIntentId, setCorrectIntentId] = useState("");
   const [payDate, setPayDate] = useState(todayIso());
   const [payMethod, setPayMethod] = useState<"cash" | "transfer">("cash");
@@ -379,8 +383,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         };
       })
       .filter((writeOff): writeOff is NonNullable<typeof writeOff> => writeOff !== null);
-    return planCorte(pointEntries, lines, writeOffs, effectiveCommission);
-  }, [cutOpen, cutRows, soldByRow, bajas, pointEntries, effectiveCommission]);
+    return planCorte(pointEntries, lines, writeOffs, effectiveCommission, cutDate);
+  }, [cutOpen, cutRows, soldByRow, bajas, pointEntries, effectiveCommission, cutDate]);
 
   const cutHasInput = useMemo(
     () => Object.values(soldByRow).some((value) => Number(value) > 0) || bajas.some((baja) => Number(baja.qty) > 0),
@@ -491,6 +495,16 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     return map;
   }, [pointOperations]);
   const correctTarget = pointOperations.find((op) => op.id === correcting) ?? null;
+  const correctEligibility = correctTarget && corteUndoImpediments(correctTarget, pointOperations, sealedPeriods);
+  const reductionOnly = correctEligibility?.reductionOnly ?? false;
+  const originalSaleQty = useMemo(() => {
+    const amounts = new Map<string, number>();
+    for (const line of correctTarget?.lines ?? []) {
+      const key = `${line.productId}|${line.variantId ?? ""}|${line.markedPriceCents}`;
+      amounts.set(key, (amounts.get(key) ?? 0) + line.soldQty);
+    }
+    return amounts;
+  }, [correctTarget]);
   // The correction re-captures over the RESTORED availability: what the
   // original corte consumed comes back for its replacement.
   const correctedEntries = useMemo(() => {
@@ -507,8 +521,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     }));
   }, [correctTarget, pointEntries]);
   const correctRows = useMemo(
-    () => (correctTarget ? sellableRows(correctedEntries) : []),
-    [correctTarget, correctedEntries]
+    () => correctTarget ? sellableRows(correctedEntries.filter((entry) =>
+      entry.entryDate <= (correctTarget.effectiveDate ?? "") ||
+      reductionOnly && [...(correctTarget.saleAllocations ?? []), ...(correctTarget.writeOffAllocations ?? [])]
+        .some((group) => group.allocations.some((allocation) => allocation.entryId === entry.id))
+    )).filter((row) => !reductionOnly ||
+      originalSaleQty.has(row.key) ||
+      correctTarget.writeOffs?.some((line) => row.key === `${line.productId}|${line.variantId ?? ""}|${line.markedPriceCents}`)
+    ) : [],
+    [correctTarget, correctedEntries, reductionOnly, originalSaleQty]
   );
   const correctCommission = correctTarget?.commissionRate ?? openPoint?.commissionRate ?? 0.2;
   const correctPlan = useMemo(() => {
@@ -536,12 +557,26 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         };
       })
       .filter((writeOff): writeOff is NonNullable<typeof writeOff> => writeOff !== null);
-    return planCorte(correctedEntries, lines, writeOffs, correctCommission);
-  }, [correctTarget, correctRows, correctQtyByRow, correctBajas, correctedEntries, correctCommission]);
+    // #594: the server re-derives a recapture from the entries available on the
+    // cut's date; the preview counts that same shelf. A reduction keeps the
+    // recorded lots whatever their date.
+    return planCorte(correctedEntries, lines, writeOffs, correctCommission, reductionOnly ? undefined : correctTarget.effectiveDate);
+  }, [correctTarget, correctRows, correctQtyByRow, correctBajas, correctedEntries, correctCommission, reductionOnly]);
   const correctHasInput = useMemo(
     () => Object.values(correctQtyByRow).some((value) => Number(value) > 0) || correctBajas.some((baja) => Number(baja.qty) > 0),
     [correctQtyByRow, correctBajas]
   );
+  const invalidCorrection = correctRows.some((row) => {
+    const amount = Number(correctQtyByRow[row.key] || 0);
+    return !Number.isSafeInteger(amount) || amount < 0 ||
+      reductionOnly && amount > (originalSaleQty.get(row.key) ?? 0);
+  }) || correctBajas.some((baja, index) => {
+    const amount = Number(baja.qty || 0);
+    return !Number.isSafeInteger(amount) || amount < 0 ||
+      reductionOnly && amount > (correctTarget?.writeOffs?.[index]?.qty ?? 0);
+  });
+  // A reduction cannot add write-offs: the block leaves when the original had none.
+  const hidesCorrectBajas = reductionOnly && correctBajas.length === 0;
   const originalPieces = (correctTarget?.lines ?? []).reduce((sum, line) => sum + (line.soldQty ?? 0), 0);
   const originalBajas = (correctTarget?.writeOffs ?? []).reduce((sum, writeOff) => sum + (writeOff.qty ?? 0), 0);
   const correctedPieces = correctPlan
@@ -593,9 +628,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setExhibOpening(false);
     setPayMethod("cash");
   }, [openPointId]);
+  // #594: a refusal stays until the operator edits the capture again.
+  useEffect(() => { setAnnulError(null); }, [annulMotive]);
+  useEffect(() => { setCorrectError(null); }, [correctQtyByRow, correctBajas, correctMotive]);
 
   const annulTarget = pointOperations.find((op) => op.id === annulling) ?? null;
   const annulMonthSealed = annulTarget?.effectiveDate ? sealedPeriods.has(annulTarget.effectiveDate.slice(0, 7)) : false;
+  const annulPieces = annulTarget ? annulSummary(annulTarget) : null;
   const payingCorteOp = pointOperations.find((op) => op.id === payingCorte) ?? null;
 
   if (activeStore?.type !== "inventory_tiered") {
@@ -877,7 +916,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   async function confirmAnnul() {
-    if (!openPoint || !annulTarget || !annulMotive.trim()) return;
+    if (!openPoint || !annulTarget || !annulMotive.trim() || !corteUndoImpediments(annulTarget, pointOperations, sealedPeriods).canUndo) return;
     setBusy(true);
     try {
       const result = await annulPointCut({
@@ -892,7 +931,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setAnnulMotive("");
       setAnnulIntentId("");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudo anular el corte.");
+      // The dialog stays open with the motive: its reason must be readable here.
+      setAnnulError(corteRefusal(error, "No se pudo anular el corte."));
     } finally {
       setBusy(false);
     }
@@ -907,7 +947,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       `${productId}|${variantId ?? ""}|${price}`;
     const qty: Record<string, string> = {};
     for (const line of corte.lines ?? []) {
-      qty[keyOf(line.productId, line.variantId, line.markedPriceCents)] = String(line.soldQty);
+      const key = keyOf(line.productId, line.variantId, line.markedPriceCents);
+      qty[key] = String(Number(qty[key] ?? 0) + line.soldQty);
     }
     setCorrectQtyByRow(qty);
     setCorrectBajas(
@@ -920,11 +961,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setCorrectQuery("");
     setCorrectMotive("");
     setCorrectIntentId(uid());
+    setCorrectError(null);
     setCorrecting(corte.id);
   }
 
   async function confirmCorrectCut() {
-    if (!openPoint || !correctTarget || !correctPlan || correctPlan.errors.length > 0 || !correctMotive.trim()) return;
+    if (!openPoint || !correctTarget || !correctEligibility?.canUndo || invalidCorrection || !correctPlan || correctPlan.errors.length > 0 || !correctMotive.trim()) return;
     setBusy(true);
     try {
       const lines = correctRows
@@ -975,8 +1017,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCorrectIntentId("");
     } catch (error) {
       // The callable re-validates authoritatively; its Spanish message names
-      // the real impediment — the capture stays for a retry, never lost.
-      toast.error(error instanceof Error ? error.message : "No se pudo corregir el corte.");
+      // the real impediment — the capture stays for a retry, never lost, and
+      // the reason reads inside the dialog that is still open.
+      setCorrectError(corteRefusal(error, "No se pudo corregir el corte."));
     } finally {
       setBusy(false);
     }
@@ -1453,10 +1496,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
                 <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
                 {pointCortes.map((corte) => {
-                  // #583: eligibility mirrors the server's transactional
-                  // guard — the ficha never offers what it would reject.
-                  // Cobro is SEPARATE: every pendiente_de_cobro corte keeps
-                  // its payment path (the server only needs the payment's
+                  // Cobro is SEPARATE (#583 code review): every pendiente_de_cobro
+                  // corte keeps its payment path (the server only needs the payment's
                   // own month open — later movements never block charging).
                   const undo = corteUndoImpediments(corte, pointOperations, sealedPeriods);
                   return (
@@ -1482,7 +1523,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                           <Button variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
                             Corregir corte
                           </Button>
-                          <Button variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulIntentId(uid()); }}>
+                          <Button variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}>
                             Anular corte
                           </Button>
                         </span>
@@ -1794,10 +1835,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             </div>
           ) : (
             <div className="space-y-2">
+              {annulError && <p role="alert" className="text-sm text-danger">{annulError}</p>}
+              {/* #594: pieces and amounts of what goes back, before asking why. */}
               <p className="text-sm text-on-surface-soft">
-                Corte del {formatDate(annulTarget.effectiveDate ?? "")} · neto{" "}
-                <Money exact amount={pesos(annulTarget.totals?.netCents ?? 0)} />. Las piezas vendidas y dadas de baja
-                vuelven exactamente como estaban y podrás capturar el corte de nuevo.
+                Corte del {formatDate(annulTarget.effectiveDate ?? "")}
+                {annulPieces ? <> · {annulPieces.detail}</> : null} · neto{" "}
+                <Money exact amount={pesos(annulTarget.totals?.netCents ?? 0)} />.{" "}
+                {annulPieces
+                  ? annulPieces.returns
+                  : "Las piezas vendidas y dadas de baja vuelven exactamente como estaban y podrás capturar el corte de nuevo."}
               </p>
               <TextField
                 label="Motivo"
@@ -1820,7 +1866,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <Button variant="ghost" onClick={() => setCorrecting(null)}>Cancelar</Button>
             <Button
               variant="secondary"
-              disabled={busy || !correctHasInput || !correctMotive.trim() || !correctPlan || correctPlan.errors.length > 0}
+              disabled={busy || !correctEligibility?.canUndo || invalidCorrection || !correctHasInput || !correctMotive.trim() || !correctPlan || correctPlan.errors.length > 0}
               onClick={() => void confirmCorrectCut()}
             >
               Corregir corte
@@ -1837,6 +1883,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               <Money exact amount={pesos(correctTarget.totals?.netCents ?? 0)} />. La corrección reemplaza la captura
               en un solo paso: la fecha efectiva y la comisión se conservan, el original queda anulado y vinculado.
             </p>
+            {reductionOnly && <p className="text-sm">Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.</p>}
+            {correctError && <p role="alert" className="text-sm text-danger">{correctError}</p>}
+            {invalidCorrection && <p role="alert" className="text-sm text-danger">Revisa las cantidades. Usa piezas enteras y respeta las cantidades del corte original cuando haya movimientos posteriores.</p>}
             <TextField
               label="Buscar"
               placeholder="Nombre o clave…"
@@ -1846,6 +1895,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <div className="max-h-80 space-y-1 overflow-y-auto">
               {correctRows
                 .filter((row) => {
+                  if (reductionOnly && !originalSaleQty.has(row.key)) return false;
                   const needle = correctQuery.trim().toLowerCase();
                   if (!needle) return true;
                   return row.label.toLowerCase().includes(needle) || row.entry.productName.toLowerCase().includes(needle);
@@ -1855,7 +1905,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
                       <p className="text-xs text-on-surface-soft">
-                        {row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} />
+                        {reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} />
                       </p>
                     </div>
                     <div className="w-28">
@@ -1869,12 +1919,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     </div>
                   </div>
                 ))}
-              <div className="space-y-2 pt-2">
-                <p className="text-sm font-semibold text-on-surface">Bajas (daño o pérdida)</p>
+              <div className={hidesCorrectBajas ? "" : "space-y-2 pt-2"}>
+                {!hidesCorrectBajas && <p className="text-sm font-semibold text-on-surface">Bajas (daño o pérdida)</p>}
                 {correctBajas.map((baja, index) => (
                   <div key={index} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_5rem_1fr_auto] sm:items-end">
                     <SelectField
                       label="Pieza"
+                      disabled={reductionOnly}
                       value={baja.rowKey}
                       onChange={(value) =>
                         setCorrectBajas((prev) => prev.map((item, i) => (i === index ? { ...item, rowKey: value } : item)))
@@ -1890,18 +1941,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     />
                     <TextField
                       label="Motivo"
+                      disabled={reductionOnly}
                       placeholder="p. ej. dañada en mostrador"
                       value={baja.reason}
                       onChange={(e) => setCorrectBajas((prev) => prev.map((item, i) => (i === index ? { ...item, reason: e.target.value } : item)))}
                     />
-                    <Button variant="ghost" onClick={() => setCorrectBajas((prev) => prev.filter((_, i) => i !== index))}>
+                    <Button variant="ghost" disabled={reductionOnly} onClick={() => setCorrectBajas((prev) => prev.filter((_, i) => i !== index))}>
                       Quitar
                     </Button>
                   </div>
                 ))}
-                <Button variant="ghost" size="sm" onClick={() => setCorrectBajas((prev) => [...prev, { rowKey: correctRows[0]?.key ?? "", qty: "", reason: "" }])}>
+                {!reductionOnly && <Button variant="ghost" size="sm" onClick={() => setCorrectBajas((prev) => [...prev, { rowKey: correctRows[0]?.key ?? "", qty: "", reason: "" }])}>
                   + Agregar baja
-                </Button>
+                </Button>}
               </div>
             </div>
             {correctPlan ? (
@@ -1915,7 +1967,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   {correctedBajas > 0 ? ` + ${correctedBajas} de baja` : ""} · neto {formatMoneyExact(pesos(correctPlan.totals.netCents))}
                 </p>
                 <p className="text-xs text-on-surface-soft">
-                  Quedan {correctPlan.totals.remainingUnits} piezas en el punto.
+                  Quedan {correctPlan.totals.remainingUnits} {correctPlan.totals.remainingUnits === 1 ? "pieza" : "piezas"} en el punto.
                 </p>
                 {correctPlan.errors.length > 0 ? (
                   <p className="text-xs text-danger">{correctPlan.errors.join(" ")}</p>

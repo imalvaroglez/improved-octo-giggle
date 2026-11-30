@@ -601,7 +601,9 @@ export function MonthlyCloseScreen() {
                 Periodo verificado. Solo la dueña de la tienda puede confirmar este cierre.
               </p>
             )}
-            {closeError && <p className="text-xs text-danger mt-2">{closeError}</p>}
+            {/* #594: a refusal reads where the operator is looking — inside the
+                confirmation while it stays open, on the card once it closed. */}
+            {closeError && !confirmClose && <p role="alert" className="text-xs text-danger mt-2">{closeError}</p>}
           </Card>
         ) : null}
 
@@ -624,13 +626,20 @@ export function MonthlyCloseScreen() {
                     now: new Date().toISOString(),
                     version: nextCloseVersion(existingClose?.version),
                   });
-                  authorizeMonthlyClose(snapshot)
+                  authorizeMonthlyClose(snapshot, state.pointOperations)
                     .then(() => {
                       setConfirmClose(false);
                       return loadLatestClose(activeStore.id, periodKey);
                     })
                     .then((latest) => setExistingClose(latest))
-                    .catch(() => setCloseError("No se pudo autorizar el cierre. Revisa tu conexión; si persiste, verifica que eres la dueña de la tienda."))
+                    .catch((error: unknown) => {
+                      if (error instanceof Error && error.name === "PointCloseConflict") {
+                        setConfirmClose(false);
+                        setCloseError(error.message);
+                      } else {
+                        setCloseError("No se pudo autorizar el cierre. Revisa tu conexión; si persiste, verifica que eres la dueña de la tienda.");
+                      }
+                    })
                     .finally(() => setAuthorizing(false));
                 }}
               >
@@ -649,6 +658,7 @@ export function MonthlyCloseScreen() {
             inmutable del periodo a tu nombre. No autoriza ni realiza un reparto; las correcciones posteriores generan
             versiones nuevas, nunca editan ésta.
           </p>
+          {closeError && <p role="alert" className="text-sm text-danger mt-3">{closeError}</p>}
         </Dialog>
 
         <p className="text-xs text-ink-soft px-1">

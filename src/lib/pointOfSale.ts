@@ -283,40 +283,68 @@ export function pointSummaries(
 export type CorteUndoCheck = {
   canUndo: boolean;
   reasons: string[];
+  reductionOnly: boolean;
+};
+
+/** A point operation as the undo check reads it. */
+type UndoOperation = {
+  id: string;
+  kind: string;
+  status?: string;
+  confirmedAt?: string;
+  corteId?: string;
+  replacesCorteId?: string;
 };
 
 /**
- * Can this corte be undone — annulled OR corrected (#583)? The client mirror
- * of the transactional guard in annulPointCut/correctPointCut: unpaid, not
- * already annulled, no later operations on the point (restoring its entries
- * would rewrite history under newer moves) and its month still open. The
- * ficha uses this so it NEVER offers a confirmation the server will reject.
+ * Where a cut stands in the point's sequence: its own confirmation time or,
+ * for a replacement, the ORIGINAL's at the root of its `replacesCorteId`
+ * chain — the same chain the server resolves in correctPointCut. The chain's
+ * own ids come back so its steps never count as later movements of one
+ * another.
  */
+function cutChain(
+  corteId: string,
+  corte: { replacesCorteId?: string },
+  operationsById: ReadonlyMap<string, UndoOperation>
+): { positionAt: string; own: Set<string> } {
+  const own = new Set<string>([corteId]);
+  let root: { confirmedAt?: string; replacesCorteId?: string } = corte;
+  while (root.replacesCorteId && !own.has(root.replacesCorteId)) {
+    const parent = operationsById.get(root.replacesCorteId);
+    if (!parent) break;
+    own.add(root.replacesCorteId);
+    root = parent;
+  }
+  return { positionAt: root.confirmedAt ?? "", own };
+}
+
+/** Historical edits may only release pieces recorded in the original cut. */
 export function corteUndoImpediments(
-  corte: { id: string; status?: string; confirmedAt?: string; effectiveDate?: string },
-  pointOperations: Array<{ id: string; kind: string; status?: string; confirmedAt?: string; effectiveDate?: string; corteId?: string }>,
+  corte: { id: string; status?: string; confirmedAt?: string; effectiveDate?: string; replacesCorteId?: string },
+  pointOperations: UndoOperation[],
   sealedPeriods: ReadonlySet<string>
 ): CorteUndoCheck {
   const reasons: string[] = [];
-  if (corte.status === "cobrado") reasons.push("El corte ya tiene su cobro registrado.");
   if (corte.status === "anulado") reasons.push("Este corte ya está anulado.");
-  const corteAt = corte.confirmedAt ?? "";
-  for (const op of pointOperations) {
-    if (op.id === corte.id) continue;
-    if ((op.confirmedAt ?? "") > corteAt && op.kind !== "cobro") {
-      reasons.push("Hay movimientos posteriores en este punto; sólo el último corte sin cobro se puede anular o corregir.");
-      break;
-    }
-    if (op.kind === "cobro" && op.corteId === corte.id) {
-      reasons.push("El corte ya tiene su cobro registrado.");
-      break;
-    }
+  if (corte.status === "cobrado" || pointOperations.some((op) => op.kind === "cobro" && op.corteId === corte.id)) {
+    reasons.push("El corte ya tiene su cobro registrado.");
   }
   const period = (corte.effectiveDate ?? "").slice(0, 7);
   if (period && sealedPeriods.has(period)) {
     reasons.push("El mes de este corte ya tiene un cierre autorizado; el ajuste se registra en la revisión de ajustes de ese cierre.");
   }
-  return { canUndo: reasons.length === 0, reasons };
+  // A replacement stands where the ORIGINAL stood: what was confirmed after
+  // that place limits the edit to reducing pieces. The chain's own steps (the
+  // annulled originals and the corrections that replaced them) do not count.
+  const { positionAt, own } = cutChain(corte.id, corte, new Map(pointOperations.map((op) => [op.id, op] as const)));
+  const reductionOnly = pointOperations.some((op) =>
+    op.kind !== "cobro" &&
+    !own.has(op.id) &&
+    !(op.kind === "correccion" && op.corteId !== undefined && own.has(op.corteId)) &&
+    (op.confirmedAt ?? "") > positionAt
+  );
+  return { canUndo: reasons.length === 0, reasons, reductionOnly };
 }
 
 export type CorteLineInput = {
@@ -378,7 +406,8 @@ export function planCorte(
   entries: Array<Pick<PointEntry, "id" | "entryDate" | "productId" | "quantity" | "consumedQty" | "markedPriceCents" | "unitCostCents"> & { variantId?: string; createdAt?: string }>,
   lines: CorteLineInput[],
   writeOffs: CorteWriteOffInput[],
-  commissionRate: number
+  commissionRate: number,
+  effectiveDate?: string
 ): CortePlan {
   const errors: string[] = [];
   // Working copies: consumption accumulates so sales and write-offs share
@@ -392,7 +421,7 @@ export function planCorte(
       },
     ])
   );
-  const fifoSorted = [...entries].sort(
+  const fifoSorted = entries.filter((entry) => !effectiveDate || entry.entryDate <= effectiveDate).sort(
     (a, b) => [a.entryDate, a.createdAt ?? "", a.id].join("|").localeCompare([b.entryDate, b.createdAt ?? "", b.id].join("|"))
   );
   const dimension = (productId: string, variantId: string | undefined, entry: { productId: string; variantId?: string }) =>
