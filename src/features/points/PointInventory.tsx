@@ -151,6 +151,7 @@ export function PointInventory({
   // Said when another session took the pieces of a selected row.
   const [droppedNotice, setDroppedNotice] = useState<string | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   // Ran-out prices already brought into view: each one, once.
   const broughtIntoView = useRef(new Set<string>());
 
@@ -188,7 +189,15 @@ export function PointInventory({
     setLosses(forget);
     // Not the operator's doing: this is not a discard, even when nothing is
     // left selected (#598 — an attempt without answer must stay reachable).
-    if (Object.keys(qty).length === lost.length) onSelectionLost?.();
+    if (Object.keys(qty).length === lost.length) {
+      onSelectionLost?.();
+      // The fields the operator may have been on just left with the selection:
+      // the focus goes to the search instead of the top of the document. Never
+      // while a dialog or the bar itself holds it.
+      const active = document.activeElement as HTMLElement | null;
+      const held = active && (active.closest('[role="dialog"]') || active.closest(".sticky"));
+      if (!held) requestAnimationFrame(() => { if (document.activeElement === document.body) searchRef.current?.focus(); });
+    }
     setDroppedNotice(`${lastLabels.current.get(lost[lost.length - 1]) ?? "Una variedad"} ya no tiene piezas en el punto y salió de la selección.`);
   }, [rows, qty, onSelectionLost]);
 
@@ -596,6 +605,7 @@ export function PointInventory({
           <TextField
             label="Buscar en el punto"
             placeholder="Producto o variante…"
+            inputRef={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />

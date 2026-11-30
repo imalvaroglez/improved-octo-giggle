@@ -605,4 +605,18 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     expect(field).toHaveValue("2");
     expect(screen.getByText("1 producto · 2 piezas")).toBeInTheDocument();
   });
+
+  it("si la selección se va entera por otra sesión y el foco quedaba en sus campos, va a la búsqueda (no al inicio del documento)", async () => {
+    const props = { operations: [], onRegisterCut: vi.fn(), onWithdraw: vi.fn(), onViewCut: vi.fn(), onSelectionLost: vi.fn() };
+    const view = render(<PointInventory entries={[entryOf("e1", { quantity: 2 })]} {...props} />);
+    fireEvent.click(selectRow("Cartera de piel"));
+    fireEvent.change(rowQty("Cartera de piel"), { target: { value: "1" } });
+    rowQty("Cartera de piel").focus();
+    expect(rowQty("Cartera de piel")).toHaveFocus();
+
+    // Otra sesión se lleva las dos piezas: la fila sale de la selección y su campo con ella.
+    view.rerender(<PointInventory entries={[entryOf("e1", { quantity: 2, consumedQty: 2 })]} {...props} />);
+    await waitFor(() => expect(props.onSelectionLost).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByLabelText("Buscar en el punto")).toHaveFocus());
+  });
 });
