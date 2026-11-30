@@ -1835,7 +1835,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   if (!needle) return true;
                   return row.label.toLowerCase().includes(needle) || row.entry.productName.toLowerCase().includes(needle);
                 })
-                .map((row) => (
+                .map((row, index) => (
                   <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
@@ -1848,6 +1848,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         label="Vendidas"
                         inputMode="numeric"
                         placeholder="0"
+                        // The dialog opens here, never on the stored rate: a stray key must
+                        // not replace the commission the operator means to keep.
+                        data-autofocus={index === 0 ? true : undefined}
                         value={correctQtyByRow[row.key] ?? ""}
                         onChange={(e) => setCorrectQtyByRow((prev) => ({ ...prev, [row.key]: e.target.value }))}
                       />

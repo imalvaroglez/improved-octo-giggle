@@ -1737,6 +1737,17 @@ describe("#599 (PO 30-nov): la corrección usa una sola tasa en la vista previa 
     fireEvent.click(within(dialog).getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
   };
 
+  it("el diálogo abre con el foco en las piezas de la primera fila, nunca en la comisión que se debe conservar", () => {
+    conCorteGuardado({ commissionRate: 19.9 / 100 });
+    const dialog = abrirCorreccion();
+    expect(within(dialog).getByLabelText("Vendidas")).toHaveFocus();
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).not.toHaveFocus();
+    // Con el foco donde abre, una tecla a ciegas no toca la tasa guardada.
+    fireEvent.change(document.activeElement as HTMLInputElement, { target: { value: "1" } });
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).toHaveValue("19.9");
+    expect(within(dialog).getByText(GUARDADA)).toBeInTheDocument();
+  });
+
   it("sin tocar la tasa: vista previa y guardado leen la tasa histórica — 19.899999…% guardado da comisión $0.99 y neto $4.01", async () => {
     conCorteGuardado({ commissionRate: 19.9 / 100 });
     elCallableGuardaComoElServidor();
