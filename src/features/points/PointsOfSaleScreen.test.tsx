@@ -3225,11 +3225,28 @@ describe("#598: la comisión que no es un porcentaje es un error y bloquea el co
     expect(mocks.registerPointCut.mock.calls[0][0]).toMatchObject({ commissionRate: 0.25 });
   });
 
-  it("mientras el porcentaje no es válido, el resumen no se atribuye ninguna tasa", () => {
+  it("mientras el porcentaje no es válido, el resumen no se atribuye ninguna tasa ni pinta importes con otra", () => {
     const dialogo = abrirCorte();
+    // Con una tasa válida, las cifras que dependen de ella sí se leen.
+    const cifra = (etiqueta: RegExp | string) => within(dialogo).getByText(etiqueta).closest("div")!;
+    expect(cifra(/^Comisión \(\d/)).toHaveTextContent(/\$\d/);
+    expect(cifra(/^Neto para /)).toHaveTextContent(/\$\d/);
+
     fireEvent.change(within(dialogo).getByLabelText("Comisión (%)"), { target: { value: "veinte" } });
     expect(within(dialogo).getByText("Comisión (revisa el porcentaje)")).toBeInTheDocument();
     expect(within(dialogo).queryByText(/^Comisión \(\d/)).toBeNull();
+    // Ni la comisión, ni el neto, ni la ganancia se pintan con una tasa que la operadora no escribió.
+    for (const etiqueta of [/^Comisión \(revisa/, /^Neto para /, /^Ganancia después de comisión/]) {
+      expect(cifra(etiqueta), String(etiqueta)).toHaveTextContent(/—$/);
+    }
+    // La venta bruta y el costo no dependen de la tasa: se siguen leyendo.
+    expect(cifra("Venta bruta")).toHaveTextContent(/\$\d/);
+    expect(cifra("Costo vendido")).toHaveTextContent(/\$\d/);
+
+    // Al corregir el porcentaje, las cifras vuelven.
+    fireEvent.change(within(dialogo).getByLabelText(/^Comisión \(%\)/), { target: { value: "12,5" } });
+    expect(cifra("Comisión (12.5%)")).toHaveTextContent(/\$\d/);
+    expect(cifra(/^Neto para /)).toHaveTextContent(/\$\d/);
   });
 });
 

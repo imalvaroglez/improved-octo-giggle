@@ -1938,16 +1938,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 </StatRow>
                 {/* #598 «tasa en el resumen»: the applied rate, never the point's suggestion unannounced. */}
                 <StatRow label={commissionInvalid ? "Comisión (revisa el porcentaje)" : `Comisión (${percentText(effectiveCommission)}%)`}>
-                  <Money exact amount={pesos(cutPlan.totals.commissionCents)} />
+                  {/* #598: no figure that depends on a rate the operator did not write is painted as known. */}
+                  {commissionInvalid ? "—" : <Money exact amount={pesos(cutPlan.totals.commissionCents)} />}
                 </StatRow>
                 <StatRow label={`Neto para ${activeStore.name}`}>
-                  <Money exact amount={pesos(cutPlan.totals.netCents)} />
+                  {commissionInvalid ? "—" : <Money exact amount={pesos(cutPlan.totals.netCents)} />}
                 </StatRow>
                 <StatRow label="Costo vendido">
                   {cutPlan.totals.soldCostCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.soldCostCents)} />}
                 </StatRow>
                 <StatRow label="Ganancia después de comisión">
-                  {cutPlan.totals.soldCostCents === null ? (
+                  {commissionInvalid ? (
+                    "—"
+                  ) : cutPlan.totals.soldCostCents === null ? (
                     "Costo pendiente"
                   ) : (
                     <Money exact amount={pesos(cutPlan.totals.netCents - cutPlan.totals.soldCostCents)} />
@@ -1955,7 +1958,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 </StatRow>
                 {!!selection?.writeOffs?.length && (
                   <StatRow label="Resultado después de bajas">
-                    {cutPlan.totals.resultCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.resultCents)} />}
+                    {commissionInvalid ? "—" : cutPlan.totals.resultCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.resultCents)} />}
                   </StatRow>
                 )}
               </div>
