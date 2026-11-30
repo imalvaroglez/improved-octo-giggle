@@ -2669,4 +2669,198 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     await screen.findByText(/ya estaba aplicado/i);
     expect(mocks.withdrawFromPoint.mock.calls[1][0]).toMatchObject({ intentId: primera.intentId, lines: primera.lines });
   });
+
+  describe("una fila seleccionada que pierde todas sus piezas (#597)", () => {
+    const BROCHE = "Broche · Rosa";
+    /** Perfume con dos precios: 3 a $100 y 2 a $110. */
+    const perfume = (consumedQty = 0) => [
+      entry("pe-a1", { quantity: 3, consumedQty, markedPriceCents: 10000 }),
+      entry("pe-a2", { quantity: 2, consumedQty, markedPriceCents: 11000, entryDate: "2026-11-05" }),
+    ];
+    /** Broche con dos precios: 2 a $50 y 2 a $55. */
+    const broche = () => [
+      entry("pe-b1", { productId: "p2", productName: "Broche", variantId: "v_rose", variantColor: "Rosa", markedPriceCents: 5000, quantity: 2, unitCostCents: 2000 }),
+      entry("pe-b2", { productId: "p2", productName: "Broche", variantId: "v_rose", variantColor: "Rosa", markedPriceCents: 5500, quantity: 2, unitCostCents: 2000, entryDate: "2026-11-05" }),
+    ];
+    /** El inventario llega por el listener de Firestore: aquí se vuelve a pintar la ficha. */
+    function repintar() {
+      fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+      fireEvent.click(screen.getByRole("tab", { name: "Inventario" }));
+    }
+    function marcarAmbas() {
+      for (const fila of [FILA, BROCHE]) fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${fila}` }));
+    }
+    const campo = (label: string) => screen.getAllByLabelText(label)[0] as HTMLInputElement;
+
+    beforeEach(() => {
+      state.pointEntries = [...perfume(), ...broche()];
+    });
+
+    it("otra sesión retira Perfume: sale de la selección con aviso y viaja exactamente lo que la barra cuenta", async () => {
+      mount();
+      fireEvent.click(screen.getByText("Centro"));
+      marcarAmbas();
+      fireEvent.change(campo(`Piezas de ${FILA}`), { target: { value: "3" } });
+      fireEvent.change(campo(`Piezas de ${FILA} a $100`), { target: { value: "2" } });
+      fireEvent.change(campo(`Piezas de ${FILA} a $110`), { target: { value: "1" } });
+      fireEvent.change(campo(`Piezas de ${BROCHE}`), { target: { value: "2" } });
+      fireEvent.change(campo(`Piezas de ${BROCHE} a $50`), { target: { value: "1" } });
+      fireEvent.change(campo(`Piezas de ${BROCHE} a $55`), { target: { value: "1" } });
+      // Una baja en cada fila (escritorio y móvil pintan cada fila).
+      for (const field of screen.getAllByLabelText("Piezas de baja")) fireEvent.change(field, { target: { value: "1" } });
+      for (const field of screen.getAllByLabelText("Motivo de la baja")) fireEvent.change(field, { target: { value: "Raya en vitrina" } });
+      expect(screen.getByText("2 productos · 7 piezas")).toBeInTheDocument(); // 3 + 2 de venta, 1 + 1 de baja
+
+      // Otra sesión retira las cinco piezas de Perfume. Sin ventas activas, la fila desaparece del inventario.
+      state.pointEntries = [...broche(), ...perfume(3)];
+      repintar();
+
+      // El aviso se anuncia como novedad (status) y nombra a la fila que salió.
+      expect(screen.getByRole("status")).toHaveTextContent("Perfume · Ámbar ya no tiene piezas en el punto y salió de la selección.");
+      expect(screen.queryByLabelText(`Seleccionar ${FILA}`)).toBeNull();
+      // La barra cuenta lo que sigue en la selección: sólo Broche (venta y baja).
+      expect(screen.getByText("1 producto · 3 piezas")).toBeInTheDocument();
+      // La captura de Broche queda intacta: cantidad, reparto por precio y baja.
+      expect(screen.getByRole("checkbox", { name: `Seleccionar ${BROCHE}` })).toBeChecked();
+      expect(campo(`Piezas de ${BROCHE}`)).toHaveValue("2");
+      expect(campo(`Piezas de ${BROCHE} a $50`)).toHaveValue("1");
+      expect(campo(`Piezas de ${BROCHE} a $55`)).toHaveValue("1");
+      expect(screen.getByText("$105.00")).toBeInTheDocument();
+      for (const field of screen.getAllByLabelText("Piezas de baja")) expect(field).toHaveValue("1");
+      for (const field of screen.getAllByLabelText("Motivo de la baja")) expect(field).toHaveValue("Raya en vitrina");
+
+      // Sin «Limpiar»: registra el corte de lo que quedó.
+      mocks.registerPointCut.mockResolvedValue({ registered: true, totals: { netCents: 7600 } });
+      fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+      const dialogo = screen.getByRole("dialog", { name: "Registrar corte" });
+      expect(within(dialogo).queryByText(/Perfume/)).toBeNull();
+      expect(within(dialogo).getByText("1 × $50.00")).toBeInTheDocument();
+      expect(within(dialogo).getByText("1 × $55.00")).toBeInTheDocument();
+      expect(within(dialogo).getByText("Baja · Broche · Rosa · 1 pieza · Raya en vitrina")).toBeInTheDocument();
+      fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
+      await screen.findByText(/Corte registrado/i);
+
+      // Lo que viaja es lo que la barra contó: un producto, dos de venta y una de baja.
+      expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
+      expect(mocks.registerPointCut.mock.calls[0][0]).toMatchObject({
+        lines: [
+          { productId: "p2", variantId: "v_rose", markedPriceCents: 5000, soldQty: 1 },
+          { productId: "p2", variantId: "v_rose", markedPriceCents: 5500, soldQty: 1 },
+        ],
+        writeOffs: [{ productId: "p2", variantId: "v_rose", markedPriceCents: 5000, qty: 1, reason: "Raya en vitrina" }],
+      });
+      expect(JSON.stringify(mocks.registerPointCut.mock.calls[0][0])).not.toContain("p1");
+    });
+
+    it("otra sesión vende Perfume en un corte: sale de la selección igual, sin camino a volver a venderla", async () => {
+      mount();
+      fireEvent.click(screen.getByText("Centro"));
+      marcarAmbas();
+      fireEvent.change(campo(`Piezas de ${FILA}`), { target: { value: "3" } });
+      fireEvent.change(campo(`Piezas de ${FILA} a $100`), { target: { value: "2" } });
+      fireEvent.change(campo(`Piezas de ${FILA} a $110`), { target: { value: "1" } });
+      fireEvent.change(campo(`Piezas de ${BROCHE}`), { target: { value: "2" } });
+      fireEvent.change(campo(`Piezas de ${BROCHE} a $50`), { target: { value: "2" } });
+      expect(screen.getByText("2 productos · 5 piezas")).toBeInTheDocument();
+
+      // El corte de la otra sesión se lleva las cinco piezas de Perfume: la fila sigue en el inventario, sólo como vendida.
+      state.pointEntries = [...broche(), ...perfume(3)];
+      state.pointOperations = [{
+        id: "corte_otro",
+        storeId: point.storeId,
+        pointId: point.id,
+        kind: "corte",
+        effectiveDate: "2026-11-20",
+        confirmedAt: "2026-11-20T12:00:00.000Z",
+        status: "pendiente_de_cobro",
+        lines: [
+          { productId: "p1", variantId: "v_amber", markedPriceCents: 10000, soldQty: 3 },
+          { productId: "p1", variantId: "v_amber", markedPriceCents: 11000, soldQty: 2 },
+        ],
+        totals: { netCents: 32000 },
+      }] as never;
+      repintar();
+
+      expect(screen.getByRole("status")).toHaveTextContent("Perfume · Ámbar ya no tiene piezas en el punto y salió de la selección.");
+      expect(screen.getByText("1 producto · 2 piezas")).toBeInTheDocument();
+      expect(campo(`Piezas de ${BROCHE} a $50`)).toHaveValue("2");
+      // En «Todo» la fila vendida se ve, pero no se puede volver a marcar.
+      fireEvent.change(screen.getByLabelText("Ver"), { target: { value: "todo" } });
+      for (const checkbox of screen.getAllByLabelText(`Seleccionar ${FILA}`)) expect(checkbox).toBeDisabled();
+      expect(screen.getAllByRole("button", { name: "5 vendidas" }).length).toBeGreaterThan(0);
+
+      // El retiro de lo que quedó lleva sólo a Broche: sin pieza de más, sin «Limpiar».
+      mocks.withdrawFromPoint.mockResolvedValue({ withdrawn: true, units: 2 });
+      fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Confirmar retiro" }));
+      await screen.findByText(/Retiro: 2 piezas/i);
+      expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(1);
+      expect(mocks.withdrawFromPoint.mock.calls[0][0].lines).toEqual([{ productId: "p2", variantId: "v_rose", qty: 2 }]);
+      expect(mocks.registerPointCut).not.toHaveBeenCalled();
+    });
+
+    it("si la fila vuelve con piezas nuevas, regresa sin marcar y sin el reparto viejo", async () => {
+      mount();
+      fireEvent.click(screen.getByText("Centro"));
+      marcarAmbas();
+      fireEvent.change(campo(`Piezas de ${FILA}`), { target: { value: "3" } });
+      fireEvent.change(campo(`Piezas de ${FILA} a $100`), { target: { value: "2" } });
+      fireEvent.change(campo(`Piezas de ${FILA} a $110`), { target: { value: "1" } });
+      state.pointEntries = [...broche(), ...perfume(3)];
+      repintar();
+      expect(screen.getByRole("status")).toHaveTextContent(/Perfume · Ámbar ya no tiene piezas en el punto y salió de la selección/);
+
+      // Otra sesión surte de nuevo Perfume: entra como cualquier fila nueva.
+      state.pointEntries = [...broche(), entry("pe-a9", { quantity: 4 })];
+      repintar();
+      expect(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` })).not.toBeChecked();
+      fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` }));
+      // El reparto que tenía antes (2 a $100 y 1 a $110) no resurge: la fila tiene UN precio y arranca en 1.
+      expect(screen.queryByLabelText(`Piezas de ${FILA} a $100`)).toBeNull();
+      expect(campo(`Piezas de ${FILA}`)).toHaveValue("1");
+      expect(screen.getByText("2 productos · 2 piezas")).toBeInTheDocument();
+      expect(campo(`Piezas de ${BROCHE}`)).toHaveValue("1");
+      // La selección sigue siendo operable sin «Limpiar».
+      expect(screen.getByRole("button", { name: "Registrar corte" })).toBeDisabled(); // Broche aún sin repartir
+      fireEvent.change(campo(`Piezas de ${BROCHE} a $50`), { target: { value: "1" } });
+      await waitFor(() => expect(screen.getByRole("button", { name: "Registrar corte" })).toBeEnabled());
+    });
+
+    it("con el diálogo abierto, la fila agotada sólo choca con el servidor; después ya no se ofrece", async () => {
+      mocks.registerPointCut.mockRejectedValueOnce(
+        rechazoDelServidor("No hay suficientes piezas a ese precio para vender 2: faltan 2. No hay suficientes piezas a ese precio para vender 1: faltan 1.")
+      );
+      mount();
+      fireEvent.click(screen.getByText("Centro"));
+      marcarAmbas();
+      fireEvent.change(campo(`Piezas de ${FILA}`), { target: { value: "3" } });
+      fireEvent.change(campo(`Piezas de ${FILA} a $100`), { target: { value: "2" } });
+      fireEvent.change(campo(`Piezas de ${FILA} a $110`), { target: { value: "1" } });
+      fireEvent.change(campo(`Piezas de ${BROCHE} a $50`), { target: { value: "1" } });
+      fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+      let dialogo = screen.getByRole("dialog", { name: "Registrar corte" });
+      expect(within(dialogo).getByText("2 × $100.00")).toBeInTheDocument();
+
+      // Mientras revisa el diálogo, otra sesión se lleva las piezas de Perfume (la ficha se vuelve a pintar al escribir).
+      state.pointEntries = [...broche(), ...perfume(3)];
+      fireEvent.change(within(dialogo).getByLabelText("Observaciones"), { target: { value: "Cierre del día" } });
+
+      // Lo único que puede viajar es lo que ella ya estaba revisando; el servidor lo rechaza sin escribir nada.
+      fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
+      expect(await within(dialogo).findByRole("alert")).toHaveTextContent("No hay suficientes piezas a ese precio para vender 2: faltan 2.");
+      expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
+
+      // Al volver, Perfume ya salió con aviso: lo que sigue es sólo Broche.
+      fireEvent.click(within(dialogo).getByRole("button", { name: "Volver a selección" }));
+      expect(screen.getByRole("status")).toHaveTextContent("Perfume · Ámbar ya no tiene piezas en el punto y salió de la selección.");
+      expect(screen.getByText("1 producto · 1 pieza")).toBeInTheDocument();
+      mocks.registerPointCut.mockResolvedValueOnce({ registered: true, totals: { netCents: 4000 } });
+      fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+      dialogo = screen.getByRole("dialog", { name: "Registrar corte" });
+      expect(within(dialogo).queryByText(/Perfume/)).toBeNull();
+      fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
+      await screen.findByText(/Corte registrado/i);
+      expect(mocks.registerPointCut.mock.calls[1][0].lines).toEqual([{ productId: "p2", variantId: "v_rose", markedPriceCents: 5000, soldQty: 1 }]);
+    });
+  });
 });
