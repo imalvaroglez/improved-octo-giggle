@@ -128,6 +128,21 @@ export function availableAtPrice(row: InventoryRow, priceCents: number): number 
   return row.lots.filter((lot) => lot.markedPriceCents === priceCents).reduce((sum, lot) => sum + lot.left, 0);
 }
 
+/** Prices the split of a row shows (#598): the ones the row holds now, then
+ * every captured price that ran out of pieces — a captured price stays on
+ * screen, with its quantity, until the operator removes it or corrects it to
+ * zero (an invalid quantity stays listed so it can be fixed). */
+export function splitPricesOf(row: InventoryRow, split: Record<string, string> | undefined): number[] {
+  const ranOut = Object.entries(split ?? {})
+    .filter(([price, text]) => {
+      const cents = Number(price);
+      return Number.isSafeInteger(cents) && cents > 0 && !row.distinctPrices.includes(cents) && wholeQty(text) !== 0;
+    })
+    .map(([price]) => Number(price))
+    .sort((a, b) => a - b);
+  return [...row.distinctPrices, ...ranOut];
+}
+
 /** One resolved selection line — exactly what a corte line needs (#524 shape). */
 export type PointSelectionLine = {
   productId: string;
@@ -187,6 +202,13 @@ function wholeQty(text: string | undefined): number | null {
  * unassigned remainder stays unpriced → gross null, corte blocked). Availability
  * is re-checked on every call, so a concurrent cut that lowered the stock
  * surfaces as an explicit problem instead of a silent oversell.
+ *
+ * #598: the split the operator captured is the reference for as long as it is
+ * in the draft. A row that lost one of its prices is NOT re-resolved at the
+ * remaining one — each captured price is checked against the pieces the row
+ * still holds AT THAT PRICE, and a price with none left is named as a problem
+ * (row, price, captured pieces). Only the operator moves a piece to another
+ * price; a refresh never does.
  */
 export function resolveSelection(rows: InventoryRow[], draft: SelectionDraft): PointSelection {
   const byKey = new Map(rows.map((row) => [row.key, row]));
@@ -218,7 +240,9 @@ export function resolveSelection(rows: InventoryRow[], draft: SelectionDraft): P
       problems.push(`${row.label}: sólo hay ${row.available} disponibles (pediste ${qty}).`);
     }
 
-    if (row.distinctPrices.length <= 1) {
+    const split = draft.byPrice[key] ?? {};
+    if (row.distinctPrices.length <= 1 && Object.keys(split).length === 0) {
+      // One price and nothing captured by price: the row resolves directly.
       const markedPriceCents = row.distinctPrices[0] ?? 0;
       if (markedPriceCents > 0) {
         lines.push({ productId: row.productId, ...(row.variantId ? { variantId: row.variantId } : {}), markedPriceCents, quantity: qty });
@@ -226,8 +250,7 @@ export function resolveSelection(rows: InventoryRow[], draft: SelectionDraft): P
       continue;
     }
 
-    // Multi-price row: the per-price split assigns each piece its price.
-    const split = draft.byPrice[key] ?? {};
+    // The per-price split assigns each piece its price.
     let assigned = 0;
     for (const priceText of Object.keys(split)) {
       const priceCents = Number(priceText);
@@ -236,11 +259,14 @@ export function resolveSelection(rows: InventoryRow[], draft: SelectionDraft): P
         problems.push(`${row.label}: escribe una cantidad entera (dice «${split[priceText].trim()}»).`);
         continue;
       }
-      if (priceQty <= 0 || !row.distinctPrices.includes(priceCents)) continue;
+      if (priceQty <= 0) continue;
       assigned += priceQty;
       const capacity = availableAtPrice(row, priceCents);
       if (priceQty > capacity) {
-        problems.push(`${row.label}: a ${formatMoneyPlain(centsToPesos(priceCents))} sólo hay ${capacity} ${capacity === 1 ? "pieza" : "piezas"}.`);
+        const money = formatMoneyPlain(centsToPesos(priceCents));
+        problems.push(capacity === 0
+          ? `${row.label}: seleccionaste ${priceQty} ${priceQty === 1 ? "pieza" : "piezas"} a ${money} y ya no queda ninguna a este precio.`
+          : `${row.label}: a ${money} sólo hay ${capacity} ${capacity === 1 ? "pieza" : "piezas"}.`);
       }
       lines.push({ productId: row.productId, ...(row.variantId ? { variantId: row.variantId } : {}), markedPriceCents: priceCents, quantity: priceQty });
     }

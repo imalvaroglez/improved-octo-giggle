@@ -21,6 +21,7 @@ import {
   compactDateRange,
   costSummaryText,
   resolveSelection,
+  splitPricesOf,
   type InventoryRow,
   type PointSelection,
 } from "./pointInventoryModel";
@@ -143,6 +144,22 @@ export function PointInventory({
     setDroppedNotice(`${lastLabels.current.get(lost[lost.length - 1]) ?? "Una variedad"} ya no tiene piezas en el punto y salió de la selección.`);
   }, [rows, qty, onSelectionCleared]);
 
+  // A captured price that ran out of pieces opens its row by itself: the
+  // quantity and the way out («Quitar», or another price) must be in reach,
+  // never behind «Detalles» (#598).
+  const ranOutRows = useMemo(() => {
+    const byKey = new Map(rows.map((row) => [row.key, row]));
+    return Object.keys(qty).filter((key) => {
+      const row = byKey.get(key);
+      // A row without pieces leaves the selection (the effect above).
+      return !!row && row.available > 0 && splitPricesOf(row, byPrice[key]).length > row.distinctPrices.length;
+    });
+  }, [rows, qty, byPrice]);
+  useEffect(() => {
+    if (ranOutRows.length === 0) return;
+    setExpanded((prev) => (ranOutRows.every((key) => prev[key]) ? prev : { ...prev, ...Object.fromEntries(ranOutRows.map((key) => [key, true])) }));
+  }, [ranOutRows]);
+
   // The search reads like the list's (#574): no case or accent distinction.
   const visibleRows = useMemo(() => {
     const needle = looseText(query);
@@ -199,6 +216,18 @@ export function PointInventory({
 
   function setPriceQty(key: string, priceCents: number, value: string) {
     setByPrice((prev) => ({ ...prev, [key]: { ...(prev[key] ?? {}), [String(priceCents)]: value } }));
+  }
+
+  /** #598: the operator drops a captured price from the row. Its pieces stay
+   * in the capture without a price — waiting for hers, never a default one. */
+  function removePriceQty(key: string, priceCents: number) {
+    setByPrice((prev) => {
+      const split = prev[key];
+      if (!split) return prev;
+      const next = { ...prev, [key]: { ...split } };
+      delete next[key][String(priceCents)];
+      return next;
+    });
   }
 
   function toggleRow(row: InventoryRow) {
@@ -307,15 +336,48 @@ export function PointInventory({
    * rows) and the retained lots, FIFO, with explicit unknown costs. */
   function rowDetails(row: InventoryRow) {
     const checked = isChecked(row.key);
-    const multi = checked && row.distinctPrices.length > 1;
+    const captured = byPrice[row.key] ?? {};
+    // The split shows while the row has coexisting prices OR the operator
+    // already split it: a price she captured that ran out stays here, with
+    // its quantity, until she removes or corrects it (#598 — the refresh
+    // never re-prices her capture).
+    const split = checked && (row.distinctPrices.length > 1 || Object.keys(captured).length > 0);
     return (
       <div className="space-y-2 rounded-xl bg-paper p-3 ring-1 ring-edge">
-        {multi ? (
+        {split ? (
           <div className="space-y-2">
             <p className="text-xs font-semibold text-on-surface">¿A qué precio van las piezas?</p>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {row.distinctPrices.map((priceCents) => {
+              {splitPricesOf(row, captured).map((priceCents) => {
                 const money = formatMoneyPlain(centsToPesos(priceCents));
+                if (!row.distinctPrices.includes(priceCents)) {
+                  // A price the operator captured that the row no longer
+                  // holds: it stays with what she wrote, and leaves in one tap.
+                  return (
+                    <div key={priceCents} className="flex items-center gap-2">
+                      <div className="min-w-0 flex-1">
+                        <TextField
+                          label={`Piezas a ${money}`}
+                          aria-label={`Piezas de ${row.label} a ${money}`}
+                          hint="Ya no quedan piezas a este precio"
+                          inputMode="numeric"
+                          placeholder="0"
+                          value={captured[String(priceCents)] ?? ""}
+                          onChange={(e) => setPriceQty(row.key, priceCents, e.target.value)}
+                        />
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`Quitar de la selección las piezas de ${row.label} a ${money}`}
+                        title="Quitar este precio de la selección"
+                        onClick={() => removePriceQty(row.key, priceCents)}
+                      >
+                        Quitar
+                      </Button>
+                    </div>
+                  );
+                }
                 return (
                   <TextField
                     key={priceCents}

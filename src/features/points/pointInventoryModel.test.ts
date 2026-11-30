@@ -9,6 +9,7 @@ import {
   costSummaryText,
   moneyRangeText,
   resolveSelection,
+  splitPricesOf,
 } from "./pointInventoryModel";
 import type { PointEntry, PointOperation } from "../../types";
 
@@ -129,6 +130,23 @@ describe("availableAtPrice · precios coexistentes", () => {
     expect(availableAtPrice(rows[0], 21500)).toBe(2);
     expect(availableAtPrice(rows[0], 22000)).toBe(3);
   });
+
+  it("splitPricesOf: los precios de la fila y, al final, los capturados que ya no tienen piezas", () => {
+    const rows = buildInventoryRows(
+      [entry("e1", { quantity: 2, consumedQty: 2, markedPriceCents: 21000 }), entry("e2", { quantity: 3, markedPriceCents: 22000 })],
+      []
+    );
+    // Nothing captured: just the row's prices.
+    expect(splitPricesOf(rows[0], undefined)).toEqual([22000]);
+    expect(splitPricesOf(rows[0], { "22000": "1" })).toEqual([22000]);
+    // A captured price with no pieces left stays listed, ascending.
+    expect(splitPricesOf(rows[0], { "21000": "1", "22000": "1" })).toEqual([22000, 21000]);
+    // Ascending among the ran-out ones; only real prices; one corrected to
+    // zero leaves by itself, but an invalid quantity stays so it can be fixed.
+    expect(splitPricesOf(rows[0], { "23000": "1", "21000": "0", "abc": "1", "0": "2" })).toEqual([22000, 23000]);
+    expect(splitPricesOf(rows[0], { "21000": "" })).toEqual([22000]);
+    expect(splitPricesOf(rows[0], { "21000": "1.5" })).toEqual([22000, 21000]);
+  });
 });
 
 describe("resolveSelection · selección contextual", () => {
@@ -212,6 +230,94 @@ describe("resolveSelection · selección contextual", () => {
       byPrice: { [key]: { "21500": "2", "22000": "1" } },
     });
     expect(overSum.problems.some((problem) => problem.includes("suman"))).toBe(true);
+  });
+
+  it("un reparto capturado nunca se re-precia solo: si el precio se agota, lo nombra y bloquea (#598)", () => {
+    const lotA = (consumedQty = 0) => entry("e1", { quantity: 1, consumedQty, markedPriceCents: 21500 });
+    const lotB = () => entry("e2", { quantity: 3, markedPriceCents: 22000 });
+    const captured = (key: string) => ({ qty: { [key]: "2" }, byPrice: { [key]: { "21500": "1", "22000": "1" } } });
+
+    const before = buildInventoryRows([lotA(), lotB()], []);
+    expect(before[0].distinctPrices).toEqual([21500, 22000]);
+    const first = resolveSelection(before, captured(before[0].key));
+    expect(first.grossCents).toBe(43500);
+    expect(first.lines).toEqual([
+      { productId: "p_cartera", markedPriceCents: 21500, quantity: 1 },
+      { productId: "p_cartera", markedPriceCents: 22000, quantity: 1 },
+    ]);
+    expect(first.problems).toEqual([]);
+
+    // Otro movimiento se lleva la única pieza a $215: la fila queda con UN precio.
+    const after = buildInventoryRows([lotA(1), lotB()], []);
+    expect(after[0].distinctPrices).toEqual([22000]);
+    const refreshed = resolveSelection(after, captured(after[0].key));
+    // La captura manda: ni el importe ni las líneas cambian solos.
+    expect(refreshed.grossCents).toBe(43500);
+    expect(refreshed.lines).toEqual(first.lines);
+    expect(refreshed.unpricedUnits).toBe(0);
+    expect(refreshed.problems).toHaveLength(1);
+    expect(refreshed.problems[0]).toContain("$215");
+    expect(refreshed.problems[0]).toContain("1 pieza");
+    expect(refreshed.problems[0]).toContain("ya no");
+
+    // La operadora quita de su captura el precio agotado: esa pieza queda sin
+    // precio esperando su decisión (nunca se le asigna $220 por defecto).
+    const key = after[0].key;
+    const removed = resolveSelection(after, { qty: { [key]: "2" }, byPrice: { [key]: { "22000": "1" } } });
+    expect(removed.problems).toEqual([]);
+    expect(removed.lines).toEqual([{ productId: "p_cartera", markedPriceCents: 22000, quantity: 1 }]);
+    expect(removed.unpricedUnits).toBe(1);
+    expect(removed.grossCents).toBeNull();
+
+    // Ella decide: las dos a $220.
+    const decided = resolveSelection(after, { qty: { [key]: "2" }, byPrice: { [key]: { "22000": "2" } } });
+    expect(decided.problems).toEqual([]);
+    expect(decided.grossCents).toBe(44000);
+  });
+
+  it("un precio capturado que ya no está en la fila se nombra aunque la fila siga con varios precios", () => {
+    const rows = buildInventoryRows(
+      [
+        entry("e1", { quantity: 2, consumedQty: 2, markedPriceCents: 21500 }),
+        entry("e2", { quantity: 3, markedPriceCents: 22000 }),
+        entry("e3", { quantity: 3, markedPriceCents: 23000 }),
+      ],
+      []
+    );
+    expect(rows[0].distinctPrices).toEqual([22000, 23000]);
+    const selection = resolveSelection(rows, { qty: { [rows[0].key]: "3" }, byPrice: { [rows[0].key]: { "21500": "2", "23000": "1" } } });
+    // Fila, precio, piezas capturadas y lo que queda, todo en el problema.
+    expect(selection.problems).toEqual(["Cartera de piel: seleccionaste 2 piezas a $215 y ya no queda ninguna a este precio."]);
+    // Las líneas capturadas se conservan tal cual.
+    expect(selection.lines).toEqual([
+      { productId: "p_cartera", markedPriceCents: 21500, quantity: 2 },
+      { productId: "p_cartera", markedPriceCents: 23000, quantity: 1 },
+    ]);
+  });
+
+  it("sin reparto capturado, una fila que quedó con un solo precio se resuelve a ese precio", () => {
+    const rows = buildInventoryRows(
+      [entry("e1", { quantity: 1, consumedQty: 1, markedPriceCents: 21500 }), entry("e2", { quantity: 3, markedPriceCents: 22000 })],
+      []
+    );
+    // Nada decidió la operadora sobre el precio: no hay captura que proteger.
+    const selection = resolveSelection(rows, { qty: { [rows[0].key]: "2" }, byPrice: {} });
+    expect(selection.problems).toEqual([]);
+    expect(selection.lines).toEqual([{ productId: "p_cartera", markedPriceCents: 22000, quantity: 2 }]);
+    expect(selection.unpricedUnits).toBe(0);
+  });
+
+  it("en cuanto la operadora tocó el reparto de una fila, sólo ese reparto le pone precio (aunque esté vacío)", () => {
+    const rows = buildInventoryRows(
+      [entry("e1", { quantity: 1, consumedQty: 1, markedPriceCents: 21500 }), entry("e2", { quantity: 3, markedPriceCents: 22000 })],
+      []
+    );
+    // Borró lo que había escrito: las piezas siguen esperando su decisión.
+    const selection = resolveSelection(rows, { qty: { [rows[0].key]: "2" }, byPrice: { [rows[0].key]: { "22000": "" } } });
+    expect(selection.problems).toEqual([]);
+    expect(selection.lines).toEqual([]);
+    expect(selection.unpricedUnits).toBe(2);
+    expect(selection.grossCents).toBeNull();
   });
 });
 
