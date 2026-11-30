@@ -783,6 +783,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       storeId: point.storeId, pointId: point.pointId, corteId, intentId, motive,
       lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty }], writeOffs: [],
     });
+    const annul = (
+      point: { storeId: string; pointId: string; productId: string }, corteId: string, intentId: string
+    ) => callCut(operator.app, "annulPointCut", {
+      storeId: point.storeId, pointId: point.pointId, corteId, intentId, motive: "Se capturó dos veces",
+    });
 
     it("a replacement stands where the original stood: growing it is refused like growing the original", async () => {
       const point = await seedPoint("pt594m", [{ id: "pe594m", entryDate: "2026-12-01", quantity: 5 }]);
@@ -850,6 +855,86 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         { lineIndex: 0, allocations: [{ entryId: "pe594o", quantity: 4 }] },
       ]);
       expect(await leftOf("pe594o")).toBe(1);
+    });
+
+    // ── #594 code review: the entries must still back every OTHER live movement ──
+    // Restoring a cut hands pieces back. When an entry's counter does not
+    // match what the point's movements hold, those pieces may be backing
+    // another cut or withdrawal: the release is refused before any write.
+    const PIECES_HELD_BY_OTHERS = {
+      code: "functions/failed-precondition",
+      message: expect.stringMatching(/otras ventas o retiros/i),
+    };
+
+    it("releasing pieces another cut still holds is refused: counter, cut and evidence stay as they are", async () => {
+      const point = await seedPoint("pt594p", [{ id: "pe594p", entryDate: "2026-12-01", quantity: 5 }]);
+      expect(resData(await sell(point, "p0", "2026-12-10", 2))).toMatchObject({ registered: true });
+      expect(resData(await sell(point, "p1", "2026-12-11", 1))).toMatchObject({ registered: true });
+      expect((await entryOf("pe594p")).consumedQty).toBe(3);
+      // The counter drifts (only the test's admin SDK can corrupt it): one
+      // consumed piece is no longer counted although both cuts still hold three.
+      await withAdmin("pointEntries/pe594p", { consumedQty: 2 });
+      const before = await pointState(point);
+
+      await expect(annul(point, "corte_p0", "p_annul")).rejects.toMatchObject(PIECES_HELD_BY_OTHERS);
+      await expect(recapture(point, "corte_p0", "p_fix", 1, "Era una pieza")).rejects.toMatchObject(PIECES_HELD_BY_OTHERS);
+
+      // Nothing moved: the counter still says two, the first cut still waits
+      // for its cobro and no anulación exists.
+      expect(await pointState(point)).toEqual(before);
+      expect((await entryOf("pe594p")).consumedQty).toBe(2);
+      expect(await opOf("corte_p0")).toMatchObject({ status: "pendiente_de_cobro" });
+      expect(await revisionOf(point.storeId, "2026-12")).toBe(2);
+    });
+
+    it("releasing pieces a withdrawal still holds is refused the same way", async () => {
+      const point = await seedPoint("pt594q", [{ id: "pe594q", entryDate: "2026-12-01", quantity: 5 }]);
+      expect(resData(await sell(point, "q0", "2026-12-10", 2))).toMatchObject({ registered: true });
+      expect(resData(await callCut(operator.app, "withdrawFromPoint", {
+        storeId: point.storeId, pointId: point.pointId, intentId: "q_w", lines: [{ productId: point.productId, qty: 1 }],
+      }))).toMatchObject({ withdrawn: true });
+      expect((await entryOf("pe594q")).consumedQty).toBe(3);
+      expect((await opOf("reti_q_w")).entryAllocations).toEqual([{ entryId: "pe594q", quantity: 1 }]);
+      await withAdmin("pointEntries/pe594q", { consumedQty: 2 });
+      const before = await pointState(point);
+
+      await expect(annul(point, "corte_q0", "q_annul")).rejects.toMatchObject(PIECES_HELD_BY_OTHERS);
+
+      expect(await pointState(point)).toEqual(before);
+      expect((await entryOf("pe594q")).consumedQty).toBe(2);
+      expect(await opOf("corte_q0")).toMatchObject({ status: "pendiente_de_cobro" });
+      expect(await opExists("anul_q_annul")).toBe(false);
+    });
+
+    it("consistent control: voiding the first cut is accepted and leaves the other cut's piece consumed", async () => {
+      const point = await seedPoint("pt594r", [{ id: "pe594r", entryDate: "2026-12-01", quantity: 5 }]);
+      expect(resData(await sell(point, "r0", "2026-12-10", 2))).toMatchObject({ registered: true });
+      expect(resData(await sell(point, "r1", "2026-12-11", 1))).toMatchObject({ registered: true });
+      // What the movements hold: three consumed pieces.
+      await withAdmin("pointEntries/pe594r", { consumedQty: 3 });
+
+      expect(resData(await annul(point, "corte_r0", "r_annul"))).toMatchObject({ registered: true });
+      expect((await entryOf("pe594r")).consumedQty).toBe(1);
+      expect(await opOf("corte_r0")).toMatchObject({ status: "anulado", annulmentOperationId: "anul_r_annul" });
+      expect(await opOf("anul_r_annul")).toMatchObject({ kind: "anulacion", corteId: "corte_r0" });
+      expect((await opOf("corte_r1")).status).toBe("pendiente_de_cobro");
+    });
+
+    it("consumption without an allocation record never refuses a release (a lower bound, not an exact match)", async () => {
+      const point = await seedPoint("pt594s", [{ id: "pe594s", entryDate: "2026-12-01", quantity: 5 }]);
+      expect(resData(await sell(point, "s0", "2026-12-10", 2))).toMatchObject({ registered: true });
+      // A cut recorded before allocations existed: it holds a piece that no
+      // evidence can trace back to its entry.
+      await withAdmin("pointOperations/corte_s_legacy", {
+        id: "corte_s_legacy", storeId: point.storeId, pointId: point.pointId, kind: "corte",
+        status: "pendiente_de_cobro", effectiveDate: "2026-12-11", commissionRate: 0.2,
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }],
+        confirmedBy: "tx-user", confirmedAt: "2026-12-11T12:00:00.000Z",
+      });
+      await withAdmin("pointEntries/pe594s", { consumedQty: 3 });
+
+      expect(resData(await annul(point, "corte_s0", "s_annul"))).toMatchObject({ registered: true });
+      expect((await entryOf("pe594s")).consumedQty).toBe(1);
     });
   });
 });

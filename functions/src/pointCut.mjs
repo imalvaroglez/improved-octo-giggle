@@ -267,7 +267,34 @@ export const registerPointCutPayment = onCall(
   }
 );
 
-function readCutAllocations(corte, entries, storeId, pointId) {
+/**
+ * Invariant (#594): once a cut's pieces return, every entry it touched must
+ * still back the point's OTHER live movements — the consumption left on the
+ * entry (`consumedQty − restored`) has to cover their recorded allocations.
+ * Live movements are the cuts that are not annulled (sales + write-offs) and
+ * the withdrawals; a withdrawal has no cancel or revert path, so every
+ * recorded one is live. A LOWER bound, never an exact match: consumption with
+ * no allocation record (older movements) must never refuse a release.
+ */
+function heldByOtherMovements(entryId, otherMovements) {
+  let held = 0;
+  for (const op of otherMovements) {
+    const allocations = op.kind === "retiro"
+      ? op.entryAllocations
+      : op.kind === "corte" && op.status !== "anulado"
+        ? [...(op.saleAllocations ?? []), ...(op.writeOffAllocations ?? [])].flatMap((group) => group.allocations ?? [])
+        : [];
+    for (const allocation of allocations ?? []) {
+      if (allocation?.entryId === entryId) held += allocation.quantity;
+    }
+  }
+  return held;
+}
+
+const PIECES_HELD_BY_OTHERS = "Otras ventas o retiros del punto todavía necesitan las piezas de este corte. Revisa las existencias del punto antes de anularlo o corregirlo.";
+
+/** `otherMovements`: every other operation of this store on the cut's point. */
+function readCutAllocations(corte, entries, storeId, pointId, otherMovements) {
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const restored = new Map();
   const invalid = () => new HttpsError("failed-precondition", "El historial de entradas de este corte no coincide con las piezas registradas.");
@@ -307,6 +334,9 @@ function readCutAllocations(corte, entries, storeId, pointId) {
     if (!Number.isSafeInteger(entry.consumedQty) || !Number.isSafeInteger(entry.quantity) ||
       entry.consumedQty < quantity || entry.consumedQty > entry.quantity) {
       throw new HttpsError("failed-precondition", `La cantidad registrada en la entrada ${entryId} requiere revisión.`);
+    }
+    if (entry.consumedQty - quantity < heldByOtherMovements(entryId, otherMovements)) {
+      throw new HttpsError("failed-precondition", PIECES_HELD_BY_OTHERS);
     }
   }
   return { restored, sale, losses };
@@ -403,7 +433,13 @@ export const annulPointCut = onCall(
         .flatMap((group) => (group.allocations ?? []).map((allocation) => allocation.entryId)))];
       const entryDocs = entryIds.length ? await tx.getAll(...entryIds.map((id) => db.collection("pointEntries").doc(id))) : [];
       const entries = entryDocs.filter((doc) => doc.exists).map((doc) => ({ ...doc.data(), id: doc.id }));
-      const { restored: consumption } = readCutAllocations(cut, entries, storeId, pointId);
+      // The point's other movements: restoring this cut must leave the pieces
+      // they hold covered by the entries (see heldByOtherMovements).
+      const ops = await tx.get(db.collection("pointOperations").where("pointId", "==", pointId));
+      const otherMovements = ops.docs
+        .filter((doc) => doc.id !== corteId && doc.get("storeId") === storeId)
+        .map((doc) => ({ ...doc.data(), id: doc.id }));
+      const { restored: consumption } = readCutAllocations(cut, entries, storeId, pointId, otherMovements);
 
       const at = isoNow();
       const by = req.auth.uid;
@@ -523,12 +559,13 @@ export const correctPointCut = onCall(
       if (others.some((doc) => doc.get("kind") === "cobro" && doc.get("corteId") === corteId)) {
         throw new HttpsError("failed-precondition", "El corte ya tiene cobro registrado.");
       }
+      const otherMovements = others.map((doc) => ({ ...doc.data(), id: doc.id }));
 
       const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
       const entries = entriesSnap.docs
         .filter((doc) => doc.get("storeId") === storeId)
         .map((doc) => ({ ...doc.data(), id: doc.id }));
-      const { restored, sale, losses } = readCutAllocations(cut, entries, storeId, pointId);
+      const { restored, sale, losses } = readCutAllocations(cut, entries, storeId, pointId, otherMovements);
       const saleAllocations = retainAllocations(cut.lines, sale, lines, cutSaleKey, (line) => line.soldQty);
       const writeOffAllocations = retainAllocations(cut.writeOffs, losses, writeOffs, cutLossKey, (line) => line.qty);
       const adjusted = entries.map((entry) => ({
@@ -544,7 +581,7 @@ export const correctPointCut = onCall(
       } else {
         // The chain's own steps (annulled originals and their corrections)
         // are not later movements of the cut being corrected.
-        const { positionAt, own } = cutChain(corteId, cut, new Map(others.map((doc) => [doc.id, doc.data()])));
+        const { positionAt, own } = cutChain(corteId, cut, new Map(otherMovements.map((op) => [op.id, op])));
         const laterMovement = others.some((doc) =>
           doc.get("kind") !== "cobro" &&
           !own.has(doc.id) &&
