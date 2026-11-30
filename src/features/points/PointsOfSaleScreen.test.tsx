@@ -4100,6 +4100,34 @@ describe("#597: «Vendidas» marca en Cortes cada corte que vendió esa variedad
     }
   });
 
+  it("con «Por cobrar» o un periodo elegidos, el vínculo limpia el filtro y deja visibles los cortes que vendieron la variedad", async () => {
+    // The newest cut that sold Ámbar is paid and the oldest is from another month:
+    // a filter left on (#599) would hide the very cuts the link comes to show.
+    state.pointOperations = [
+      corte("corte_viejo", "2026-10-10", [ambar(2)]),
+      corte("corte_mixto", "2026-11-14", [ambar(1), rosa(1)]),
+      corte("corte_otra", "2026-11-16", [rosa(1)]),
+      corte("corte_reciente", "2026-11-20", [ambar(1)], { status: "cobrado" }),
+    ] as never;
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    await waitFor(() => expect(cutRow("corte_reciente")!).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /^Por cobrar \(\d+\)$/ }));
+    await waitFor(() => expect(cutRow("corte_reciente")).toBeNull());
+    fireEvent.change(screen.getByLabelText("Periodo"), { target: { value: "2026-11" } });
+    await waitFor(() => expect(cutRow("corte_viejo")).toBeNull());
+
+    fireEvent.click(screen.getByRole("tab", { name: "Inventario" }));
+    fireEvent.change(screen.getByLabelText("Ver"), { target: { value: "vendidas" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "4 vendidas" })[0]);
+    // Every cut that sold the variety is back on screen, marked, with the focus on the newest.
+    await waitFor(() => expect(cutRow("corte_reciente")!).toHaveFocus());
+    for (const id of ["corte_viejo", "corte_mixto", "corte_reciente"]) expect(marked(id)).toBe(true);
+    expect(screen.getByRole("button", { name: /^Por cobrar/ })).toHaveAttribute("aria-pressed", "false");
+    expect((screen.getByLabelText("Periodo") as HTMLSelectElement).value).toBe("");
+  });
+
   it("entrar a Cortes por la pestaña no marca ningún corte", async () => {
     mount();
     fireEvent.click(screen.getByText("Centro"));

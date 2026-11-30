@@ -1377,6 +1377,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       }}
                       onViewCut={(target) => {
                         setCutMark({ productId: target.productId, ...(target.variantId ? { variantId: target.variantId } : {}), label: target.label, acted: [] });
+                        // #597 × #599: the cuts that sold the variety must be on screen —
+                        // a «Por cobrar» or period left on would hide the paid or older ones.
+                        setPendingOnly(false);
+                        setHistoryPeriod("");
                         setPointTab("cortes");
                         requestAnimationFrame(() => document.getElementById(`cut-row-${target.corteId}`)?.focus());
                       }}
