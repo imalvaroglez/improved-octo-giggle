@@ -123,6 +123,20 @@ export function buildInventoryRows(entries: PointEntry[], operations: PointOpera
   return [...byKey.values()].filter((row) => row.available > 0 || row.soldQty > 0);
 }
 
+/** #597: the pieces an ACTIVE corte sold of one product + variant — lines at
+ * several prices add up. 0 when it sold none of that variety or was annulled
+ * (its pieces came back), exactly like the «Vendidas» count. */
+export function soldInCorte(
+  corte: Pick<PointOperation, "lines" | "status">,
+  productId: string,
+  variantId?: string
+): number {
+  if (corte.status === "anulado") return 0;
+  return (corte.lines ?? [])
+    .filter((line) => line.productId === productId && (line.variantId || undefined) === (variantId || undefined))
+    .reduce((sum, line) => sum + (line.soldQty ?? 0), 0);
+}
+
 /** Pieces available at an exact marked price (per-price FIFO capacity). */
 export function availableAtPrice(row: InventoryRow, priceCents: number): number {
   return row.lots.filter((lot) => lot.markedPriceCents === priceCents).reduce((sum, lot) => sum + lot.left, 0);

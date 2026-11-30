@@ -10,6 +10,7 @@ import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { PendingAttemptNotice, PointInventory } from "./PointInventory";
 import type { PointSelection } from "./pointInventoryModel";
+import { soldInCorte } from "./pointInventoryModel";
 import { StockPointDialog } from "./StockPointDialog";
 import { annulSummary, corteRefusal } from "./corteEdits";
 import {
@@ -311,6 +312,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [payMethod, setPayMethod] = useState<"cash" | "transfer">("cash");
   // #524 Exhibidores: the ficha's tab + delivery/cost/withdrawal capture.
   const [pointTab, setPointTab] = useState<"mercancia" | "cortes" | "exhibidores">("mercancia");
+  // #597: «Vendidas» lands on Cortes with EVERY cut that sold that variety
+  // marked — the list names neither product nor pieces by itself. A mark
+  // leaves when the operator acts on its cut; all of them leave with the tab.
+  const [cutMark, setCutMark] = useState<{ productId: string; variantId?: string; label: string; acted: string[] } | null>(null);
+  useEffect(() => { if (pointTab !== "cortes") setCutMark(null); }, [pointTab]);
   const [delivering, setDelivering] = useState(false);
   const [exhibDate, setExhibDate] = useState(todayIso());
   const [exhibOpening, setExhibOpening] = useState(false);
@@ -1288,9 +1294,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         setWithdrawError(null);
                         setWithdrawing(true);
                       }}
-                      onViewCut={(id) => {
+                      onViewCut={(target) => {
+                        setCutMark({ productId: target.productId, ...(target.variantId ? { variantId: target.variantId } : {}), label: target.label, acted: [] });
                         setPointTab("cortes");
-                        requestAnimationFrame(() => document.getElementById(`cut-row-${id}`)?.focus());
+                        requestAnimationFrame(() => document.getElementById(`cut-row-${target.corteId}`)?.focus());
                       }}
                     />
                   </>
@@ -1305,8 +1312,24 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   // corte keeps its payment path (the server only needs the payment's
                   // own month open — later movements never block charging).
                   const undo = corteUndoImpediments(corte, pointOperations, sealedPeriods);
+                  // #597: the variety «Vendidas» named — what THIS cut sold of it.
+                  const soldHere = cutMark && !cutMark.acted.includes(corte.id) ? soldInCorte(corte, cutMark.productId, cutMark.variantId) : 0;
                   return (
-                    <div key={corte.id} id={`cut-row-${corte.id}`} tabIndex={-1} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+                    <div
+                      key={corte.id}
+                      id={`cut-row-${corte.id}`}
+                      tabIndex={-1}
+                      className={`flex flex-wrap items-baseline justify-between gap-2 text-sm${soldHere > 0 ? " -mx-2 rounded-lg bg-terracotta-soft px-2 py-1 ring-2 ring-terracotta" : ""}`}
+                      onClickCapture={(event) => {
+                        // Acting on this cut (any of its buttons) ends its mark.
+                        if ((event.target as HTMLElement).closest("button")) setCutMark((mark) => (mark ? { ...mark, acted: [...mark.acted, corte.id] } : mark));
+                      }}
+                    >
+                      {soldHere > 0 && (
+                        <p className="w-full font-medium text-on-surface">
+                          Vendió {soldHere} de {cutMark?.label}
+                        </p>
+                      )}
                       <span className="text-on-surface-soft">
                         {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
                         <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
