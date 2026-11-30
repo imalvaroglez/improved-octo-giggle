@@ -2417,6 +2417,115 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     });
   });
 
+  it("tras una respuesta perdida, el reintento revisa las mismas entradas aunque el inventario cambie", async () => {
+    state.pointEntries = [entry("pe-a", { quantity: 3, entryDate: "2026-11-01" }), entry("pe-b", { quantity: 3, entryDate: "2026-11-05" })];
+    mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    marcarPiezas("4"); // lo más antiguo primero: 3 de la primera entrega y 1 de la segunda
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
+    await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(1));
+    const primera = mocks.registerPointCut.mock.calls[0][0];
+    expect(primera.expectedSaleAllocations).toEqual([{ lineIndex: 0, allocations: [{ entryId: "pe-a", quantity: 3 }, { entryId: "pe-b", quantity: 1 }] }]);
+
+    // Mientras tanto llegó una entrega más antigua: el FIFO de ahora sería distinto.
+    state.pointEntries = [entry("pe-0", { quantity: 5, entryDate: "2026-10-01" }), ...state.pointEntries];
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Volver a selección" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    const reabierto = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(reabierto).getByText("4 × $100.00")).toBeInTheDocument();
+    mocks.registerPointCut.mockResolvedValueOnce({ registered: false, alreadyRegistered: true, totals: { netCents: 32000 } });
+    fireEvent.click(within(reabierto).getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/ya estaba registrado/i);
+    // El reintento lleva lo que la operadora revisó, no el FIFO nuevo.
+    expect(mocks.registerPointCut.mock.calls[1][0]).toMatchObject({
+      intentId: primera.intentId,
+      lines: primera.lines,
+      expectedSaleAllocations: primera.expectedSaleAllocations,
+    });
+  });
+
+  it("corte: desmarcar la última fila seleccionada retira el intento", async () => {
+    mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
+    await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(1));
+    const primera = mocks.registerPointCut.mock.calls[0][0];
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Volver a selección" }));
+
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` }));
+    expect(screen.queryByRole("button", { name: "Registrar corte" })).toBeNull();
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
+    await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(2));
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(primera.intentId);
+  });
+
+  it("vaciar la selección con la casilla de cabecera retira el intento", async () => {
+    mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
+    await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(1));
+    const primera = mocks.registerPointCut.mock.calls[0][0];
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Volver a selección" }));
+
+    // La casilla de cabecera de móvil desmarca todas las filas visibles: la selección queda vacía.
+    fireEvent.click(screen.getByLabelText("Seleccionar filas visibles"));
+    expect(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` })).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Registrar corte" })).toBeNull();
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
+    await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(2));
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(primera.intentId);
+  });
+
+  it("retiro: «Cancelar operación», desmarcar la última fila o un retiro confirmado retiran el intento", async () => {
+    mocks.withdrawFromPoint.mockRejectedValueOnce(respuestaPerdida());
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Confirmar retiro" }));
+    await waitFor(() => expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(1));
+    const primera = mocks.withdrawFromPoint.mock.calls[0][0];
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Cancelar operación" }));
+
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    mocks.withdrawFromPoint.mockRejectedValueOnce(respuestaPerdida());
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Confirmar retiro" }));
+    await waitFor(() => expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(2));
+    const segunda = mocks.withdrawFromPoint.mock.calls[1][0];
+    expect(segunda.intentId).not.toBe(primera.intentId);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Volver a selección" }));
+
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` })); // desmarcar la última fila
+    marcarPiezas("2");
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    mocks.withdrawFromPoint.mockResolvedValueOnce({ withdrawn: true, units: 2 });
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Confirmar retiro" }));
+    await screen.findByText(/Retiro: 2 piezas/i);
+    const tercera = mocks.withdrawFromPoint.mock.calls[2][0];
+    expect(tercera.intentId).not.toBe(segunda.intentId);
+
+    // Un retiro confirmado retira el intento: la siguiente captura es otra operación.
+    state.pointEntries = [entry("pe-c"), entry("pe-d", { quantity: 3 })];
+    marcarPiezas("1");
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Confirmar retiro" }));
+    await waitFor(() => expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(4));
+    expect(mocks.withdrawFromPoint.mock.calls[3][0].intentId).not.toBe(tercera.intentId);
+  });
+
   it("la confirmación nombra la pieza de cada baja y la tasa aplicada del resumen", async () => {
     state.pointEntries = [
       entry("pe-amber"),

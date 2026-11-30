@@ -80,6 +80,18 @@ describe("buildInventoryRows · #597 consolidación por variante", () => {
     expect(rows.find((row) => row.variantId === "v-negro")!.available).toBe(2);
   });
 
+  it("con dos cortes activos de la misma variedad, «Vendidas» apunta al más reciente", () => {
+    const dim = { productId: "p_cartera", variantId: "v-cafe" } as const;
+    const line = [{ ...dim, markedPriceCents: 21500, soldQty: 2 }];
+    const rows = buildInventoryRows([entry("e1", { ...dim, variantColor: "Café", quantity: 5, consumedQty: 4 })], [
+      corte("c_viejo", line, { effectiveDate: "2026-11-12", confirmedAt: "2026-11-12T10:00:00.000Z" }),
+      corte("c_reciente", line, { effectiveDate: "2026-11-20", confirmedAt: "2026-11-20T10:00:00.000Z" }),
+    ]);
+    expect(rows[0].soldQty).toBe(4);
+    expect(rows[0].lastSoldCorteId).toBe("c_reciente");
+    expect(rows[0].lastSoldDate).toBe("2026-11-20");
+  });
+
   it("deriva Vendidas sólo de cortes activos y apunta al corte más reciente que la vendió", () => {
     const dim = { productId: "p_cartera", variantId: "v-cafe" } as const;
     const rows = buildInventoryRows(

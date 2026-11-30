@@ -9,7 +9,7 @@
 // almacén» and «Registrar corte». The parent owns every money/stock move:
 // it receives the resolved selection, awaits its callable and bumps
 // `clearSignal` ONLY on confirmed success. No queries of its own.
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Button, CheckboxField, Money, SelectField, TextField } from "../../design-system";
 import { formatDate } from "../../lib/dates";
 import { formatMoneyPlain } from "../../lib/money";
@@ -106,15 +106,42 @@ export function PointInventory({
   const [qty, setQty] = useState<Record<string, string>>({});
   const [byPrice, setByPrice] = useState<Record<string, Record<string, string>>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  // Said when another session took the pieces of a selected row.
+  const [droppedNotice, setDroppedNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setQty({});
     setByPrice({});
     setExpanded({});
     setLosses({});
+    setDroppedNotice(null);
   }, [clearSignal]);
 
   const rows = useMemo(() => buildInventoryRows(entries, operations), [entries, operations]);
+
+  // Names of the rows the operator has seen: a row that vanishes entirely
+  // (its entries were withdrawn) must still be nameable in the notice.
+  const lastLabels = useRef(new Map<string, string>());
+  for (const row of rows) lastLabels.current.set(row.key, row.label);
+
+  // A selected row that lost its pieces meanwhile (another session sold or
+  // withdrew them) leaves the selection by itself, with a word: the other rows
+  // keep their capture and no «Limpiar» is needed.
+  useEffect(() => {
+    const byKey = new Map(rows.map((row) => [row.key, row]));
+    const lost = Object.keys(qty).filter((key) => !byKey.has(key) || byKey.get(key)!.available <= 0);
+    if (lost.length === 0) return;
+    const forget = <T,>(prev: Record<string, T>) => {
+      const next = { ...prev };
+      for (const key of lost) delete next[key];
+      return next;
+    };
+    setQty(forget);
+    setByPrice(forget);
+    setLosses(forget);
+    if (Object.keys(qty).length === lost.length) onSelectionCleared?.();
+    setDroppedNotice(`${lastLabels.current.get(lost[lost.length - 1]) ?? "Una variedad"} ya no tiene piezas en el punto y salió de la selección.`);
+  }, [rows, qty, onSelectionCleared]);
 
   // The search reads like the list's (#574): no case or accent distinction.
   const visibleRows = useMemo(() => {
@@ -156,10 +183,7 @@ export function PointInventory({
 
   // Availability is re-resolved from the CURRENT entries on every render, so
   // a concurrent cut that lowered the stock surfaces as an explicit problem.
-  const saleQty = Object.fromEntries(Object.entries(qty).filter(([key, quantity]) =>
-    !(quantity === "0" && Number(losses[key]?.qty) > 0)
-  ));
-  const selection = resolveSelection(rows, { qty: saleQty, byPrice });
+  const selection = resolveSelection(rows, { qty, byPrice });
   const selectedCount = Object.keys(qty).length;
   const hiddenCount = selectedCount - visibleRows.filter((row) => Object.prototype.hasOwnProperty.call(qty, row.key)).length;
 
@@ -169,6 +193,7 @@ export function PointInventory({
   const someChecked = selectableVisible.some((row) => isChecked(row.key));
 
   function setRowQty(key: string, value: string) {
+    setDroppedNotice(null);
     setQty((prev) => ({ ...prev, [key]: value }));
   }
 
@@ -177,6 +202,7 @@ export function PointInventory({
   }
 
   function toggleRow(row: InventoryRow) {
+    setDroppedNotice(null);
     const wasChecked = isChecked(row.key);
     if (wasChecked && Object.keys(qty).length === 1) onSelectionCleared?.();
     setQty((prev) => {
@@ -205,6 +231,7 @@ export function PointInventory({
   }
 
   function toggleHeader() {
+    setDroppedNotice(null);
     const keys = selectableVisible.map((row) => row.key);
     const selecting = !allChecked;
     if (!selecting && Object.keys(qty).every((key) => keys.includes(key))) onSelectionCleared?.();
@@ -266,6 +293,7 @@ export function PointInventory({
 
   function clearSelection() {
     onSelectionCleared?.();
+    setDroppedNotice(null);
     setQty({});
     setByPrice({});
     setLosses({});
@@ -382,6 +410,7 @@ export function PointInventory({
 
   return (
     <section aria-label="Inventario del punto" className="space-y-3">
+      {droppedNotice && <p role="status" className="text-sm text-on-surface-soft">{droppedNotice}</p>}
       {badLoss && (
         <p role="alert" className="text-sm text-danger">
           {lossClash

@@ -187,6 +187,41 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     expect(onRegisterCut.mock.calls[0][0].writeOffs).toBeUndefined();
   });
 
+  it("con una baja capturada el retiro al almacén no se ofrece; el corte sí", () => {
+    const { onWithdraw } = mountInventory({ entries: [entryOf("e1", { quantity: 5 })] });
+    fireEvent.click(selectRow("Cartera de piel"));
+    expect(screen.getByRole("button", { name: "Retirar al almacén" })).toBeEnabled();
+    fireEvent.click(screen.getAllByRole("button", { name: "Detalles" })[0]);
+    fireEvent.change(screen.getAllByLabelText("Piezas de baja")[0], { target: { value: "1" } });
+    fireEvent.change(screen.getAllByLabelText("Motivo de la baja")[0], { target: { value: "Daño en mostrador" } });
+
+    // La baja viaja con el corte, nunca con un retiro de piezas al almacén.
+    expect(screen.getByRole("button", { name: "Retirar al almacén" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Registrar corte" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    expect(onWithdraw).not.toHaveBeenCalled();
+  });
+
+  it("una fila seleccionada que pierde sus piezas por otra sesión sale de la selección con aviso, sin tirar a las demás", async () => {
+    const aretes = entryOf("e2", { productId: "p_arete", productName: "Aretes de aro", markedPriceCents: 12000, quantity: 3 });
+    const { utils } = mountInventory({ entries: [entryOf("e1", { quantity: 2 }), aretes] });
+    fireEvent.click(selectRow("Cartera de piel"));
+    fireEvent.click(selectRow("Aretes de aro"));
+    expect(screen.getByText("2 productos · 2 piezas")).toBeInTheDocument();
+    const props = { operations: [], onRegisterCut: vi.fn(), onWithdraw: vi.fn(), onViewCut: vi.fn() };
+
+    // Otra sesión vende las dos carteras: la fila se queda sin piezas.
+    utils.rerender(<PointInventory entries={[entryOf("e1", { quantity: 2, consumedQty: 2 }), aretes]} {...props} />);
+    expect(await screen.findByRole("status")).toHaveTextContent("Cartera de piel ya no tiene piezas en el punto y salió de la selección.");
+    expect(screen.getByText("1 producto · 1 pieza")).toBeInTheDocument();
+
+    // Otra sesión retira los aretes del punto: la fila desaparece por completo.
+    utils.rerender(<PointInventory entries={[entryOf("e1", { quantity: 2, consumedQty: 2 })]} {...props} />);
+    expect(await screen.findByText("Aretes de aro ya no tiene piezas en el punto y salió de la selección.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Registrar corte" })).toBeNull();
+    expect(props.onRegisterCut).not.toHaveBeenCalled();
+  });
+
   it("Vendidas: sólo cortes activos, con vínculo al corte que la vendió; sin archivados", () => {
     const entries = [entryOf("e1", { variantId: "v-cafe", variantColor: "Café", quantity: 5, consumedQty: 5 })];
     const operations = [
@@ -283,6 +318,9 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "La venta y la baja de Cartera de piel suman 2 piezas y sólo hay 1 disponible."
     );
+    // Mientras las dos capturas chozan, el corte no se puede registrar.
+    expect(screen.getByRole("button", { name: "Registrar corte" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retirar al almacén" })).toBeDisabled();
     fireEvent.change(rowQty("Cartera de piel"), { target: { value: "0" } });
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("button", { name: "Registrar corte" })).toBeEnabled();
