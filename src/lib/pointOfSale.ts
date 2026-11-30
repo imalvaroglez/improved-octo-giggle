@@ -286,10 +286,43 @@ export type CorteUndoCheck = {
   reductionOnly: boolean;
 };
 
+/** A point operation as the undo check reads it. */
+type UndoOperation = {
+  id: string;
+  kind: string;
+  status?: string;
+  confirmedAt?: string;
+  corteId?: string;
+  replacesCorteId?: string;
+};
+
+/**
+ * Where a cut stands in the point's sequence: its own confirmation time or,
+ * for a replacement, the ORIGINAL's at the root of its `replacesCorteId`
+ * chain — the same chain the server resolves in correctPointCut. The chain's
+ * own ids come back so its steps never count as later movements of one
+ * another.
+ */
+function cutChain(
+  corteId: string,
+  corte: { replacesCorteId?: string },
+  operationsById: ReadonlyMap<string, UndoOperation>
+): { positionAt: string; own: Set<string> } {
+  const own = new Set<string>([corteId]);
+  let root: { confirmedAt?: string; replacesCorteId?: string } = corte;
+  while (root.replacesCorteId && !own.has(root.replacesCorteId)) {
+    const parent = operationsById.get(root.replacesCorteId);
+    if (!parent) break;
+    own.add(root.replacesCorteId);
+    root = parent;
+  }
+  return { positionAt: root.confirmedAt ?? "", own };
+}
+
 /** Historical edits may only release pieces recorded in the original cut. */
 export function corteUndoImpediments(
-  corte: { id: string; status?: string; confirmedAt?: string; effectiveDate?: string },
-  pointOperations: Array<{ id: string; kind: string; status?: string; confirmedAt?: string; corteId?: string }>,
+  corte: { id: string; status?: string; confirmedAt?: string; effectiveDate?: string; replacesCorteId?: string },
+  pointOperations: UndoOperation[],
   sealedPeriods: ReadonlySet<string>
 ): CorteUndoCheck {
   const reasons: string[] = [];
@@ -301,8 +334,15 @@ export function corteUndoImpediments(
   if (period && sealedPeriods.has(period)) {
     reasons.push("El mes de este corte ya tiene un cierre autorizado; el ajuste se registra en la revisión de ajustes de ese cierre.");
   }
+  // A replacement stands where the ORIGINAL stood: what was confirmed after
+  // that place limits the edit to reducing pieces. The chain's own steps (the
+  // annulled originals and the corrections that replaced them) do not count.
+  const { positionAt, own } = cutChain(corte.id, corte, new Map(pointOperations.map((op) => [op.id, op] as const)));
   const reductionOnly = pointOperations.some((op) =>
-    op.id !== corte.id && op.kind !== "cobro" && (op.confirmedAt ?? "") > (corte.confirmedAt ?? "")
+    op.kind !== "cobro" &&
+    !own.has(op.id) &&
+    !(op.kind === "correccion" && op.corteId !== undefined && own.has(op.corteId)) &&
+    (op.confirmedAt ?? "") > positionAt
   );
   return { canUndo: reasons.length === 0, reasons, reductionOnly };
 }

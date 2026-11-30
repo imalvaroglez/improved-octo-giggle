@@ -434,6 +434,27 @@ export const annulPointCut = onCall(
 );
 
 /**
+ * Where a cut stands in the point's sequence: its own confirmation time or,
+ * for a replacement, the ORIGINAL's at the root of its `replacesCorteId`
+ * chain. Resolved here from the operations the transaction already reads
+ * instead of copying a field onto each replacement: nothing stored can drift
+ * from the evidence, and replacements recorded before this rule keep their
+ * place too. The chain's own ids come back so its steps never count as later
+ * movements of one another.
+ */
+function cutChain(corteId, cut, operationsById) {
+  const own = new Set([corteId]);
+  let root = cut;
+  while (typeof root.replacesCorteId === "string" && !own.has(root.replacesCorteId)) {
+    const parent = operationsById.get(root.replacesCorteId);
+    if (!parent) break;
+    own.add(root.replacesCorteId);
+    root = parent;
+  }
+  return { positionAt: root.confirmedAt ?? "", own };
+}
+
+/**
  * Correct a corte (#583): replace its capture in ONE atomic transaction —
  * the original turns «anulado» linked to its replacement, the entries go
  * back to exactly what the operator sees (restore + new plan applied as a
@@ -521,7 +542,15 @@ export const correctPointCut = onCall(
         const consumed = lines.reduce((sum, line) => sum + line.soldQty, 0) + writeOffs.reduce((sum, line) => sum + line.qty, 0);
         plan = summarizeCutAllocations(entries, lines, saleAllocations, writeOffAllocations, commissionRate, totalAvailable - consumed);
       } else {
-        const laterMovement = others.some((doc) => doc.get("kind") !== "cobro" && (doc.get("confirmedAt") ?? "") > (cut.confirmedAt ?? ""));
+        // The chain's own steps (annulled originals and their corrections)
+        // are not later movements of the cut being corrected.
+        const { positionAt, own } = cutChain(corteId, cut, new Map(others.map((doc) => [doc.id, doc.data()])));
+        const laterMovement = others.some((doc) =>
+          doc.get("kind") !== "cobro" &&
+          !own.has(doc.id) &&
+          !(doc.get("kind") === "correccion" && own.has(doc.get("corteId"))) &&
+          (doc.get("confirmedAt") ?? "") > positionAt
+        );
         if (laterMovement) {
           throw new HttpsError("failed-precondition", "Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte.");
         }

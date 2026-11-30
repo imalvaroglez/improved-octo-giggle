@@ -1539,6 +1539,41 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(screen.getByText(/Este corte ya está anulado\. Motivo: Eran 2 piezas, no 3/)).toBeTruthy();
   });
 
+  it("#594: un reemplazo conserva el lugar del corte original; con un corte posterior sólo se puede reducir", () => {
+    withCorteOf3();
+    // The original sold three on the 26th; another cut landed on the 27th at
+    // 09:00 and the correction that left two pieces came at 10:00.
+    const reducido = {
+      ...CORTE_3P,
+      lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 2 }],
+      saleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-cafe", quantity: 2 }] }],
+    };
+    state.pointOperations = [
+      { ...CORTE_3P, status: "anulado" as const, replacedByCorteId: "corte_corr_m1" },
+      {
+        ...CORTE_3P, id: "corte_later", status: "cobrado" as const, effectiveDate: "2026-11-27", confirmedAt: "2026-11-27T09:00:00.000Z",
+        lines: [{ productId: "p2", variantId: "v-negra", markedPriceCents: 68000, soldQty: 1 }],
+        saleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-negra", quantity: 1 }] }],
+      },
+      { id: "corr_m1", storeId: "store_olivia", pointId: POINT.id, kind: "correccion" as const, intentionId: "i", corteId: "corte_3p", newCorteId: "corte_corr_m1", motive: "Eran 2 piezas, no 3", confirmedBy: "u1", confirmedAt: "2026-11-27T10:00:00.000Z" },
+      { ...reducido, id: "corte_corr_m1", status: "pendiente_de_cobro" as const, replacesCorteId: "corte_3p", confirmedAt: "2026-11-27T10:00:00.000Z" },
+    ];
+    state.pointEntries[0] = { ...state.pointEntries[0], consumedQty: 2 } as PointEntry;
+    state.pointEntries[1] = { ...state.pointEntries[1], consumedQty: 1 } as PointEntry;
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    // Only the replacement is still correctable: the original is annulled and the later cut is paid.
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    // The same limit as on its original: the replacement can only be reduced.
+    expect(screen.getByText("Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.")).toBeTruthy();
+    expect(screen.getByText(/2 en el corte/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "+ Agregar baja" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "3" } });
+    expect(screen.getByRole("alert")).toHaveTextContent(/respeta las cantidades del corte original cuando haya movimientos posteriores/);
+    expect(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]).toBeDisabled();
+  });
+
   it("doble envío: mientras confirma el botón se deshabilita y no hay segunda llamada", async () => {
     withCorteOf3();
     mount();

@@ -395,6 +395,20 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       (await getDoc(doc(holder.db, `adminStores/${storeId}/pointCloseRevisions/${period}`))).data()?.revision;
     const withAdmin = (path: string, data: Record<string, unknown>) =>
       env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), path), data, { merge: true }));
+    /** Everything the point holds, operations and entries, read with the test's
+     * admin SDK, to prove that a refusal wrote nothing. */
+    async function pointState(point: { storeId: string; pointId: string }) {
+      const state: { operations: Array<Record<string, unknown>>; entries: Array<Record<string, unknown>> } = { operations: [], entries: [] };
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        const read = async (name: string) => {
+          const snapshots = await ctx.firestore().collection(name).where("pointId", "==", point.pointId).get();
+          return snapshots.docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() })).sort((a, b) => a.id.localeCompare(b.id));
+        };
+        state.operations = await read("pointOperations");
+        state.entries = await read("pointEntries");
+      });
+      return state;
+    }
 
     /** The point's real sequence: pieces available before the first cut and
      * after each cut in effective-date order. */
@@ -755,6 +769,87 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       }
       expect(await revisionOf("pt594a", "2026-12")).toBe(4);
       expect(await revisionOf("pt594b", "2026-12")).toBe(4);
+    });
+
+    // ── #594 code review: a replacement stands where the ORIGINAL stood ──────
+    // The later-movement guard reads a cut's place in the point's sequence. A
+    // replacement is confirmed later than the cut it corrects, but its place
+    // is still the original's: the root of the replacesCorteId chain, never
+    // the time of the correction.
+    const recapture = (
+      point: { storeId: string; pointId: string; productId: string },
+      corteId: string, intentId: string, soldQty: number, motive: string
+    ) => callCut(operator.app, "correctPointCut", {
+      storeId: point.storeId, pointId: point.pointId, corteId, intentId, motive,
+      lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty }], writeOffs: [],
+    });
+
+    it("a replacement stands where the original stood: growing it is refused like growing the original", async () => {
+      const point = await seedPoint("pt594m", [{ id: "pe594m", entryDate: "2026-12-01", quantity: 5 }]);
+      expect(resData(await sell(point, "m0", "2026-12-10", 2))).toMatchObject({ registered: true });
+      expect(resData(await sell(point, "m1", "2026-12-12", 1))).toMatchObject({ registered: true });
+      expect(await leftOf("pe594m")).toBe(2);
+
+      // Growing the original straight to three is refused: the later cut took a piece.
+      await expect(recapture(point, "corte_m0", "m_direct", 3, "Eran tres")).rejects.toThrow(/movimientos posteriores/i);
+      expect(await leftOf("pe594m")).toBe(2);
+      expect(await opExists("corr_m_direct")).toBe(false);
+
+      // Reducing it to one piece is a correction that keeps its lot.
+      expect(resData(await recapture(point, "corte_m0", "m_reduce", 1, "Era una pieza"))).toMatchObject({
+        corrected: true, corteId: "corte_corr_m_reduce",
+      });
+      expect(await leftOf("pe594m")).toBe(3);
+      expect(await opOf("corte_corr_m_reduce")).toMatchObject({ replacesCorteId: "corte_m0" });
+      const before = await pointState(point);
+
+      // Three pieces are available, but one is the later cut's: the replacement
+      // is refused exactly like the original, and nothing moves.
+      await expect(recapture(point, "corte_corr_m_reduce", "m_grow", 3, "Eran tres")).rejects.toThrow(/movimientos posteriores/i);
+      expect(await pointState(point)).toEqual(before);
+      expect(await revisionOf(point.storeId, "2026-12")).toBe(3);
+      expect(await opExists("corte_corr_m_grow")).toBe(false);
+    });
+
+    it("a three-deep chain (A → R1 → R2) keeps the original's place", async () => {
+      const point = await seedPoint("pt594n", [{ id: "pe594n", entryDate: "2026-12-01", quantity: 6 }]);
+      expect(resData(await sell(point, "n0", "2026-12-10", 3))).toMatchObject({ registered: true });
+      expect(resData(await sell(point, "n1", "2026-12-12", 1))).toMatchObject({ registered: true });
+      expect(await leftOf("pe594n")).toBe(2);
+      expect(resData(await recapture(point, "corte_n0", "n_r1", 2, "Eran dos"))).toMatchObject({ corrected: true, corteId: "corte_corr_n_r1" });
+      expect(resData(await recapture(point, "corte_corr_n_r1", "n_r2", 1, "Era una"))).toMatchObject({ corrected: true, corteId: "corte_corr_n_r2" });
+      expect(await leftOf("pe594n")).toBe(4);
+      expect(await opOf("corte_corr_n_r1")).toMatchObject({ status: "anulado", replacesCorteId: "corte_n0" });
+      expect(await opOf("corte_corr_n_r2")).toMatchObject({ status: "pendiente_de_cobro", replacesCorteId: "corte_corr_n_r1" });
+      const before = await pointState(point);
+
+      // Four pieces are available and one is the later cut's: two corrections
+      // later, the place is still the first cut's.
+      await expect(recapture(point, "corte_corr_n_r2", "n_grow", 4, "Eran cuatro")).rejects.toThrow(/movimientos posteriores/i);
+      expect(await pointState(point)).toEqual(before);
+      expect(await revisionOf(point.storeId, "2026-12")).toBe(4);
+      expect(await opExists("corte_corr_n_grow")).toBe(false);
+    });
+
+    it("the chain's own steps are not later movements: with nothing after the original, a replacement still grows", async () => {
+      const point = await seedPoint("pt594o", [{ id: "pe594o", entryDate: "2026-12-01", quantity: 5 }]);
+      expect(resData(await sell(point, "o0", "2026-12-10", 2))).toMatchObject({ registered: true });
+      expect(resData(await recapture(point, "corte_o0", "o_r1", 1, "Era una pieza"))).toMatchObject({ corrected: true });
+      // The motive was wrong: a second correction leaves the capture as it is.
+      expect(resData(await recapture(point, "corte_corr_o_r1", "o_r2", 1, "La otra se regresó al almacén"))).toMatchObject({
+        corrected: true, corteId: "corte_corr_o_r2",
+      });
+      expect(await leftOf("pe594o")).toBe(4);
+
+      // No movement came after the original: the replacement can still take more.
+      expect(resData(await recapture(point, "corte_corr_o_r2", "o_grow", 4, "Sí eran cuatro"))).toMatchObject({
+        corrected: true, corteId: "corte_corr_o_grow",
+        totals: { grossSaleCents: 40000, commissionCents: 8000, netCents: 32000 },
+      });
+      expect((await opOf("corte_corr_o_grow")).saleAllocations).toEqual([
+        { lineIndex: 0, allocations: [{ entryId: "pe594o", quantity: 4 }] },
+      ]);
+      expect(await leftOf("pe594o")).toBe(1);
     });
   });
 });
