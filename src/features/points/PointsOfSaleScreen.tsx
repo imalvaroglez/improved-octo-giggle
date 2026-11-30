@@ -1352,13 +1352,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         // keeps its intention: its confirm must reach the
                         // server, which states the refusal — an empty
                         // intention would only earn an argument error (#598).
-                        const dialogOpen = cutOpen || withdrawing;
-                        const lose = (attempt: OperationAttempt | null): OperationAttempt | null => {
+                        const lose = (attempt: OperationAttempt | null, dialogOpen: boolean): OperationAttempt | null => {
                           if (attempt?.snapshot) return { ...attempt, detached: true };
-                          return dialogOpen ? attempt : null;
+                          // Its own dialog is still open: the confirm must reach the
+                          // server with its intention. What is captured afterwards
+                          // is another operation and starts over.
+                          return dialogOpen && attempt ? { ...attempt, detached: true } : null;
                         };
-                        setCutAttempt(lose);
-                        setWithdrawAttempt(lose);
+                        setCutAttempt((attempt) => lose(attempt, cutOpen));
+                        setWithdrawAttempt((attempt) => lose(attempt, withdrawing));
                       }}
                       onRegisterCut={(selected) => {
                         setSelection(selected);

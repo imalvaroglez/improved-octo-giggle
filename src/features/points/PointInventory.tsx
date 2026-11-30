@@ -95,14 +95,20 @@ export function PendingAttemptNotice({ what, onReview }: { what: "corte" | "reti
  * the click or tap that focused the field must not fold that selection back into
  * a caret (then typing 2 would leave 21). Once the operator owns the caret or the
  * selection, a click behaves as always. */
-function selectProposedOnFocus(event: React.MouseEvent<HTMLInputElement>) {
-  const field = event.currentTarget;
-  if (field.value !== "" && field.selectionStart === 0 && field.selectionEnd === field.value.length) event.preventDefault();
+function selectProposedOnFocus(event: React.FocusEvent<HTMLInputElement>) {
+  event.currentTarget.select();
+  // Armed for the click or tap that focused the field only.
+  event.currentTarget.dataset.selectArmed = "1";
 }
 
-/** How a notice names a variety: its colour when it has one, else its product. */
-function shortName(row: InventoryRow): string {
-  return row.variantColor?.trim() || row.productName;
+/** The mouseup of the click that focused the field must not fold the selection
+ * back into a caret. Armed by the focus; once the operator has clicked, a
+ * further click places the caret as always. */
+function keepProposedSelection(event: React.MouseEvent<HTMLInputElement>) {
+  const field = event.currentTarget;
+  const armed = field.dataset.selectArmed === "1";
+  delete field.dataset.selectArmed;
+  if (armed && field.value !== "" && field.selectionStart === 0 && field.selectionEnd === field.value.length) event.preventDefault();
 }
 
 export function PointInventory({
@@ -203,9 +209,9 @@ export function PointInventory({
       // The fields the operator may have been on just left with the selection:
       // the focus goes to the search instead of the top of the document. Never
       // while a dialog or the bar itself holds it.
+      // A dialog keeps its own focus; the bar, which leaves with the selection, does not.
       const active = document.activeElement as HTMLElement | null;
-      const held = active && (active.closest('[role="dialog"]') || active.closest(".sticky"));
-      if (!held) requestAnimationFrame(() => { if (document.activeElement === document.body) searchRef.current?.focus(); });
+      if (!active?.closest('[role="dialog"]')) requestAnimationFrame(() => { if (document.activeElement === document.body) searchRef.current?.focus(); });
     }
     setDroppedNotice(`${lastLabels.current.get(lost[lost.length - 1]) ?? "Una variedad"} ya no tiene piezas en el punto y salió de la selección.`);
   }, [rows, qty, onSelectionLost]);
@@ -262,6 +268,9 @@ export function PointInventory({
     // Measured once the layout settled: the bar may have just grown.
     const frame = requestAnimationFrame(() => {
       const limit = (section.querySelector<HTMLElement>(".sticky")?.getBoundingClientRect().top ?? window.innerHeight) - 8;
+      // The phone's fixed header: what is placed "in view" starts under it, not behind it.
+      const header = document.querySelector<HTMLElement>("header.sticky");
+      const top = header && header.getClientRects().length > 0 ? header.getBoundingClientRect().bottom + 8 : 0;
       for (const element of section.querySelectorAll<HTMLElement>("[data-ran-out-price], [data-split-fields]")) {
         const splitRow = element.dataset.splitFields;
         // Only a split that is still needed comes into view; a complete one
@@ -273,10 +282,18 @@ export function PointInventory({
         // Both layouts render the row; only one is on screen.
         if (broughtIntoView.current.has(id) || element.getClientRects().length === 0) continue;
         broughtIntoView.current.add(id);
-        const box = element.getBoundingClientRect();
-        // Centred in the space that is FREE above the bar — not in the whole
-        // viewport: on a small phone the bar and the nav take a third of it.
-        if (box.top < 0 || box.bottom > limit) window.scrollBy({ top: box.top - (limit - box.height) / 2, behavior: "smooth" });
+        // The whole phone row (name, «Piezas» and its split) when it fits; else the block itself.
+        const card = splitRow !== undefined
+          ? [...section.querySelectorAll<HTMLElement>("[data-row-card]")].find((node) => node.dataset.rowCard === splitRow)
+          : undefined;
+        const box = card && card.getClientRects().length > 0 && card.getBoundingClientRect().height <= limit - top
+          ? card.getBoundingClientRect()
+          : element.getBoundingClientRect();
+        // Centred in the space that is FREE between the header and the bar — not
+        // in the whole viewport: on a small phone both take a third of it.
+        if (box.top < top || box.bottom > limit) {
+          window.scrollBy({ top: box.top - ((top + limit) / 2 - box.height / 2), behavior: "smooth" });
+        }
       }
     });
     return () => cancelAnimationFrame(frame);
@@ -490,8 +507,8 @@ export function PointInventory({
                           inputMode="numeric"
                           placeholder="0"
                           value={captured[String(priceCents)] ?? ""}
-                          onFocus={(e) => e.currentTarget.select()}
-                          onMouseUp={selectProposedOnFocus}
+                          onFocus={selectProposedOnFocus}
+                          onMouseUp={keepProposedSelection}
                           onChange={(e) => setPriceQty(row.key, priceCents, e.target.value)}
                         />
                       </div>
@@ -516,8 +533,8 @@ export function PointInventory({
                     inputMode="numeric"
                     placeholder="0"
                     value={byPrice[row.key]?.[String(priceCents)] ?? ""}
-                    onFocus={(e) => e.currentTarget.select()}
-                    onMouseUp={selectProposedOnFocus}
+                    onFocus={selectProposedOnFocus}
+                    onMouseUp={keepProposedSelection}
                     onChange={(e) => setPriceQty(row.key, priceCents, e.target.value)}
                   />
                 );
@@ -562,8 +579,8 @@ export function PointInventory({
           value={qty[row.key] ?? ""}
           // The proposed 1 is a starting point, not a prefix: focusing selects it,
           // so typing 2 leaves 2 (never 12).
-          onFocus={(e) => e.currentTarget.select()}
-          onMouseUp={selectProposedOnFocus}
+          onFocus={selectProposedOnFocus}
+          onMouseUp={keepProposedSelection}
           onChange={(e) => setRowQty(row.key, e.target.value)}
         />
       </div>
@@ -728,7 +745,7 @@ export function PointInventory({
             {visibleRows.map((row) => {
               const checked = isChecked(row.key);
               return (
-                <div key={row.key} className="border-b border-rule pb-2 last:border-0">
+                <div key={row.key} data-row-card={row.key} className="border-b border-rule pb-2 last:border-0">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <CheckboxField
@@ -811,7 +828,7 @@ export function PointInventory({
             ) : selection.unpricedUnits > 0 ? (
               <p className="mt-1 text-xs text-on-surface-soft">
                 {splitNeededRows.length === 1
-                  ? `${shortName(rowsByKey.get(splitNeededRows[0]!)!)}: reparte la cantidad entre los precios para registrar el corte.`
+                  ? `${rowsByKey.get(splitNeededRows[0]!)!.label}: reparte la cantidad entre los precios para registrar el corte.`
                   : `Reparte la cantidad entre los precios${splitNeededRows.length > 1 ? ` de ${splitNeededRows.length} variedades` : ""} para registrar el corte.`}
               </p>
             ) : null}
