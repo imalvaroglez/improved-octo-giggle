@@ -2475,7 +2475,7 @@ describe("#599 comisión del punto: la sugerencia se edita y sólo aplica hacia 
     mocks.convertOrderToFirstSurtido, mocks.renamePoint, mocks.savePoint,
   ];
 
-  function withPointAndPastCorte(commission: Partial<typeof PUNTO> = {}) {
+  function withPointAndPastCorte(commission: Partial<typeof PUNTO> & { commissionRateDecimal?: string } = {}) {
     state.points = [{ ...PUNTO, ...commission }];
     state.pointEntries = [
       { id: "pe1", storeId: "store_olivia", pointId: PUNTO.id, productId: "p1", productName: "Reloj Citizen", entryDate: "2026-11-01", quantity: 10, consumedQty: 1,
@@ -2554,6 +2554,72 @@ describe("#599 comisión del punto: la sugerencia se edita y sólo aplica hacia 
     fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
     await screen.findByText(/Comisión del punto actualizada/i);
     expect(mocks.updatePointCommission).toHaveBeenCalledWith(expect.objectContaining({ id: PUNTO.id }), { rate: 0, decimal: "0.00" });
+  });
+
+  // #599 — hallazgo «Moderado» de la revisión de código: la comparación sólo
+  // miraba el número; 58 y 57.999999999999999999 son ambos 0.58, así que
+  // «Guardar» quedaba deshabilitado aunque sobre 25 centavos comisionen 15 y 14.
+  it("#599 (Moderado): «Guardar» distingue decimales exactos que difieren en centavos — 57.999999999999999999% sí se guarda", async () => {
+    withPointAndPastCorte({ commissionRate: 0.58, commissionRateDecimal: "0.58" });
+    mount();
+    const dialog = abrirComision();
+    const campo = within(dialog).getByLabelText("Comisión sugerida (%)");
+    const guardar = within(dialog).getByRole("button", { name: "Guardar" });
+    expect(campo).toHaveValue("58");
+    expect(guardar).toBeDisabled();
+    // El mismo valor exacto escrito de otra forma: nada que guardar.
+    fireEvent.change(campo, { target: { value: "58.0" } });
+    expect(guardar).toBeDisabled();
+    fireEvent.change(campo, { target: { value: "58,000" } });
+    expect(guardar).toBeDisabled();
+    // Otro valor exacto que el número binario no distingue: sí hay qué guardar.
+    fireEvent.change(campo, { target: { value: "57.999999999999999999" } });
+    expect(guardar).toBeEnabled();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    fireEvent.click(guardar);
+    await screen.findByText(/Comisión del punto actualizada/i);
+    expect(mocks.updatePointCommission).toHaveBeenCalledTimes(1);
+    expect(mocks.updatePointCommission).toHaveBeenCalledWith(
+      expect.objectContaining({ id: PUNTO.id, commissionRate: 0.58, commissionRateDecimal: "0.58" }),
+      { rate: 0.58, decimal: "0.57999999999999999999" },
+    );
+  });
+
+  it("#599 (Moderado): con la tasa histórica sólo como número, «58» no cambia nada y «58.000001» sí se guarda", async () => {
+    withPointAndPastCorte({ commissionRate: 0.58 });
+    mount();
+    const dialog = abrirComision();
+    const campo = within(dialog).getByLabelText("Comisión sugerida (%)");
+    const guardar = within(dialog).getByRole("button", { name: "Guardar" });
+    expect(campo).toHaveValue("58");
+    expect(guardar).toBeDisabled();
+    fireEvent.change(campo, { target: { value: "58.000001" } });
+    expect(guardar).toBeEnabled();
+    fireEvent.click(guardar);
+    await screen.findByText(/Comisión del punto actualizada/i);
+    // Lo que viaja: el punto tal como se abrió (sin texto decimal) y el decimal exacto escrito.
+    const [abierto, tasa] = mocks.updatePointCommission.mock.calls[0];
+    expect(abierto).toMatchObject({ id: PUNTO.id, commissionRate: 0.58 });
+    expect(abierto.commissionRateDecimal).toBeUndefined();
+    expect(tasa).toEqual({ rate: 0.58000001, decimal: "0.58000001" });
+  });
+
+  it("#599 (Moderado): un punto histórico sin sugerencia puede recibirla; «Guardar» no se queda bloqueado", async () => {
+    withPointAndPastCorte({ commissionRate: undefined });
+    mount();
+    const dialog = abrirComision();
+    const campo = within(dialog).getByLabelText("Comisión sugerida (%)");
+    expect(campo).toHaveValue("20");
+    // El 20% que se ve es el valor por omisión, no una tasa guardada: guardarlo sí cambia el punto.
+    expect(within(dialog).getByRole("button", { name: "Guardar" })).toBeEnabled();
+    fireEvent.change(campo, { target: { value: "15" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    await screen.findByText(/Comisión del punto actualizada/i);
+    const [abierto, tasa] = mocks.updatePointCommission.mock.calls[0];
+    expect(abierto).toMatchObject({ id: PUNTO.id });
+    expect(abierto.commissionRate).toBeUndefined();
+    expect(abierto.commissionRateDecimal).toBeUndefined();
+    expect(tasa).toEqual({ rate: 0.15, decimal: "0.15" });
   });
 
   it("un porcentaje fuera de 0 a 100 se explica dentro del diálogo y no se guarda", () => {

@@ -78,7 +78,7 @@ function corteStatusLabel(corte: PointOperation): string {
 const pesos = (cents: number): number => Math.round(cents) / 100;
 import { uid } from "../../lib/ids";
 import { orderReference } from "../../lib/orders";
-import { commissionFromPercent, commissionPercentText, correctionRate } from "../../lib/pointCutCommission";
+import { commissionFromPercent, commissionPercentText, correctionRate, sameCommissionRate, storedCommissionRate } from "../../lib/pointCutCommission";
 import { corteHistoryPeriods, cortePieceSummary, periodLabel, visibleCortes } from "../../lib/pointCutHistory";
 import {
   buildFirstSurtidoFromOrder,
@@ -1688,13 +1688,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         />
       </Dialog>
       {/* #599: the suggestion travels with the point it was opened on — it
-          never edits another ficha reached through the history. */}
+          never edits another ficha reached through the history. «Guardar» is
+          disabled only for the SAME exact decimal (sameCommissionRate): one
+          that differs in cents (57.999999999999999999 vs 58) is a change. */}
       <PointCommissionDialog
         open={editingCommission !== null && editingCommission.id === openPoint?.id}
         value={suggestedRateText}
         error={commissionError}
         busy={busy}
-        unchanged={commissionFromPercent(suggestedRateText)?.rate === editingCommission?.commissionRate}
+        unchanged={sameCommissionRate(commissionFromPercent(suggestedRateText)?.decimal ?? null, storedCommissionRate(editingCommission))}
         onChange={(value) => { setSuggestedRateText(value); setCommissionError(null); }}
         onSave={() => void saveSuggestedCommission()}
         onClose={() => setEditingCommission(null)}

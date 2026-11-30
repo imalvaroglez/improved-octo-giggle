@@ -297,6 +297,34 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#599 comisión exacta, ta
     expect((await getDoc(doc(ownerDb, "points", PT))).data()).toMatchObject({ commissionRate: 0.58, commissionRateDecimal: "0.58" });
   });
 
+  // #599 (hallazgo Moderado): the adapter's optimistic check compares the
+  // EXACT decimal — the same helper as «Guardar» (sameCommissionRate) — never
+  // the binary number nor the raw text.
+  it("#599 (Moderado): el control optimista compara el decimal exacto — «0.580» guardado no es un cambio ajeno; otro decimal sí", async () => {
+    holder.db = operator.db;
+    // The stored suggestion now spells the same exact value with a trailing zero.
+    await setDoc(doc(ownerDb, "points", PT), { commissionRate: 0.58, commissionRateDecimal: "0.580" }, { merge: true });
+    // A dialog that opened on "0.58" is not stale: the save proceeds.
+    await expect(updatePointCommission(
+      { id: PT, storeId: STORE, commissionRate: 0.58, commissionRateDecimal: "0.58" },
+      { rate: 0.58, decimal: "0.57999999999999999999" }
+    )).resolves.toMatchObject({ commissionRate: 0.58, commissionRateDecimal: "0.57999999999999999999" });
+    expect((await getDoc(doc(ownerDb, "points", PT))).data()).toMatchObject({ commissionRate: 0.58, commissionRateDecimal: "0.57999999999999999999" });
+    // Now the stored value IS another exact decimal (the same float): a dialog
+    // that still opened on "0.58" is refused instead of overwriting it.
+    await expect(updatePointCommission(
+      { id: PT, storeId: STORE, commissionRate: 0.58, commissionRateDecimal: "0.58" },
+      { rate: 0.15, decimal: "0.15" }
+    )).rejects.toBeInstanceOf(PointCommissionRefusal);
+    expect((await getDoc(doc(ownerDb, "points", PT))).data()).toMatchObject({ commissionRate: 0.58, commissionRateDecimal: "0.57999999999999999999" });
+    // Leave the suggestion as the following cases expect it.
+    await updatePointCommission(
+      { id: PT, storeId: STORE, commissionRate: 0.58, commissionRateDecimal: "0.57999999999999999999" },
+      { rate: 0.58, decimal: "0.58" }
+    );
+    expect((await getDoc(doc(ownerDb, "points", PT))).data()).toMatchObject({ commissionRate: 0.58, commissionRateDecimal: "0.58" });
+  });
+
   it("una operadora ajena a la tienda no puede guardar la comisión del punto (reglas)", async () => {
     holder.db = outsider.db;
     await expect(updatePointCommission(

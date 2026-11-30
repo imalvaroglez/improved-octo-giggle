@@ -56,7 +56,7 @@ import { reconcileIncidentMoney, restitutionReleasedCents } from "../../features
 import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOfSale, PointExhibitor, PointOperation } from "../../types";
 import { formatMoneyExact, publicPrice } from "../../lib/money";
 import { tiersForStore, defaultTier } from "../../lib/pricing";
-import type { CommissionFraction } from "../../lib/pointCutCommission";
+import { sameCommissionRate, storedCommissionRate, type CommissionFraction } from "../../lib/pointCutCommission";
 
 /** Private writes may succeed before this public projection is denied/fails. */
 import { emptySnapshotFromCacheIsFailure, STARTUP_LOAD_ERROR } from "./startupOutage";
@@ -650,8 +650,12 @@ export async function updatePointCommission(
     if (!current.exists() || current.get("storeId") !== point.storeId) {
       throw new PointCommissionRefusal("No se encontró este punto. Vuelve a abrirlo para revisar su comisión.");
     }
-    if (current.get("commissionRate") !== point.commissionRate ||
-      current.get("commissionRateDecimal") !== point.commissionRateDecimal) {
+    // #599 (Moderado): the optimistic check compares the EXACT decimal through
+    // the one helper (sameCommissionRate) — "0.580" stored is not a change for
+    // a dialog that opened on "0.58"; another decimal that differs in cents is.
+    if (!sameCommissionRate(
+      storedCommissionRate({ commissionRate: current.get("commissionRate"), commissionRateDecimal: current.get("commissionRateDecimal") }),
+      storedCommissionRate(point))) {
       throw new PointCommissionRefusal("La comisión del punto cambió. Vuelve a abrir la configuración para revisarla.");
     }
     const updatedAt = new Date().toISOString();

@@ -60,6 +60,52 @@ export function storedCommissionRate(stored: StoredCommission | null | undefined
   return decimal ?? rate;
 }
 
+/** Plain, normalised decimal of a readable rate — no exponent, no leading or
+ * trailing zeros ("0.580" → "0.58", 1e-7 → "0.0000001") — or null when it
+ * cannot be read as an exact fraction. */
+function commissionDecimalText(rate: CommissionRate | null | undefined): string | null {
+  let text: string;
+  if (typeof rate === "number") {
+    if (!Number.isFinite(rate) || rate < 0) return null;
+    text = rate.toString();
+  } else if (typeof rate === "string") {
+    text = rate.trim();
+    if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
+  } else {
+    return null;
+  }
+  const [coefficient, exponentText] = text.toLowerCase().split("e");
+  const [whole, fraction = ""] = coefficient.split(".");
+  const digits = BigInt(whole + fraction);
+  const scale = fraction.length - Number(exponentText ?? 0);
+  const plain = scale <= 0
+    ? String(digits * 10n ** BigInt(-scale))
+    : (() => {
+        const padded = digits.toString().padStart(scale + 1, "0");
+        return `${padded.slice(0, -scale)}.${padded.slice(-scale)}`;
+      })();
+  const [head, tail = ""] = plain.split(".");
+  const keptTail = tail.replace(/0+$/, "");
+  const keptHead = head.replace(/^0+(?=\d)/, "");
+  return keptTail ? `${keptHead}.${keptTail}` : keptHead;
+}
+
+/**
+ * #599 (review finding «Moderado») — whether two rates are the SAME exact
+ * value: their normalised decimals compared as text, never as binary numbers.
+ * "0.580" and 58% (→ "0.58") are the same value; 57.999999999999999999% is not
+ * 58% although both parse to the float 0.58 (over 25¢ they commission 14 and
+ * 15). When either side cannot be read as a rate they are "the same" only if
+ * they are both absent/unreadable (a point that never had a suggestion).
+ * Every client comparison of rates goes through here: «Guardar» and the
+ * adapter's optimistic check of the point's suggestion.
+ */
+export function sameCommissionRate(a: CommissionRate | null | undefined, b: CommissionRate | null | undefined): boolean {
+  const left = commissionDecimalText(a);
+  const right = commissionDecimalText(b);
+  return left !== null && right !== null ? left === right : (a ?? null) === (b ?? null);
+}
+
 export type CorrectionRate =
   /** #599 (PO, 30 Nov): the operator left the percent alone — the corte's
    * stored rate is kept and the request omits it, so the callable keeps it. */

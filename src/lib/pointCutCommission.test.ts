@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { commissionCentsOf, commissionFromPercent, commissionPercentText, correctionRate, storedCommissionRate } from "./pointCutCommission";
+import {
+  commissionCentsOf, commissionFromPercent, commissionPercentText, correctionRate, sameCommissionRate, storedCommissionRate,
+} from "./pointCutCommission";
 
 // #599 — contrato de la comisión: cómo se lee el porcentaje que captura la
 // operadora, cómo se muestra de nuevo una tasa guardada y el redondeo
@@ -186,5 +188,67 @@ describe("la tasa de una corrección (#599, PO 30-nov): una sola tasa en la vist
   it("cero guardado sin texto se conserva sin tocar el campo (no se confunde con «sin tasa»)", () => {
     expect(correctionRate(false, "0", { commissionRate: 0 })).toEqual({ applies: "stored", rate: 0 });
     expect(commissionCentsOf(500, correctionRate(false, "0", { commissionRate: 0 }).rate!)).toBe(0);
+  });
+});
+
+// #599 — hallazgo «Moderado» de la revisión de código: «Guardar» debe distinguir
+// decimales exactos que difieren en centavos. Dos tasas son «la misma» cuando su
+// decimal exacto normalizado coincide; nunca cuando sólo coincide el número
+// binario. TODA comparación de tasas del cliente pasa por este helper.
+describe("sameCommissionRate (#599, hallazgo Moderado): el mismo valor decimal exacto", () => {
+  it("«0.580» y «58» son el mismo valor; 57.999999999999999999% NO es 58% aunque el flotante sea 0.58", () => {
+    // El número binario no los distingue: por eso no se comparan números.
+    expect(commissionFromPercent("57.999999999999999999")?.rate).toBe(0.58);
+    expect(sameCommissionRate("0.580", "0.58")).toBe(true);
+    expect(sameCommissionRate("0.580", 0.58)).toBe(true);
+    expect(sameCommissionRate(0.58, "0.58")).toBe(true);
+    expect(sameCommissionRate("0.57999999999999999999", "0.58")).toBe(false);
+    expect(sameCommissionRate("0.57999999999999999999", 0.58)).toBe(false);
+    expect(sameCommissionRate("0.58", "0.57999999999999999999")).toBe(false);
+  });
+
+  it("sobre 25 centavos esas dos tasas comisionan 15 y 14: por eso no son la misma", () => {
+    expect(commissionCentsOf(25, "0.58")).toBe(15);
+    expect(commissionCentsOf(25, "0.57999999999999999999")).toBe(14);
+  });
+
+  it("el número histórico y el porcentaje que muestra pueden ser otro valor exacto", () => {
+    expect(commissionPercentText(19.9 / 100)).toBe("19.9");
+    expect(sameCommissionRate(19.9 / 100, "0.199")).toBe(false);
+    expect(sameCommissionRate(19.9 / 100, 19.9 / 100)).toBe(true);
+    expect(sameCommissionRate(storedCommissionRate({ commissionRate: 19.9 / 100 }), "0.199")).toBe(false);
+  });
+
+  it("normaliza exponente, ceros a la izquierda y ceros a la derecha", () => {
+    expect(sameCommissionRate(1e-7, "0.0000001")).toBe(true);
+    expect(sameCommissionRate(1.5e-7, "0.00000015")).toBe(true);
+    expect(sameCommissionRate(0, "0.00")).toBe(true);
+    expect(sameCommissionRate(1, "1.000")).toBe(true);
+    expect(sameCommissionRate("00.580", "0.58")).toBe(true);
+    expect(sameCommissionRate("0.58 ", "0.5800")).toBe(true);
+    expect(sameCommissionRate(0.2, 0.2)).toBe(true);
+    expect(sameCommissionRate("0.20", "0.2")).toBe(true);
+  });
+
+  it("una tasa ausente o ilegible sólo es «la misma» que otra ausente o ilegible idéntica", () => {
+    // Un punto histórico sin sugerencia: nada cambió.
+    expect(sameCommissionRate(null, null)).toBe(true);
+    expect(sameCommissionRate(undefined, null)).toBe(true);
+    expect(sameCommissionRate(storedCommissionRate({}), storedCommissionRate(undefined))).toBe(true);
+    expect(sameCommissionRate(null, "0.58")).toBe(false);
+    expect(sameCommissionRate("0.58", null)).toBe(false);
+    expect(sameCommissionRate("abc", "0.58")).toBe(false);
+    expect(sameCommissionRate(Number.NaN, 0.58)).toBe(false);
+    expect(sameCommissionRate(-0.2, 0.2)).toBe(false);
+    expect(sameCommissionRate("", 0)).toBe(false);
+  });
+
+  it("las dos lecturas del cliente — la guardada y la escrita — pasan por aquí", () => {
+    const guardada = storedCommissionRate({ commissionRate: 0.58, commissionRateDecimal: "0.58" })!;
+    expect(sameCommissionRate(commissionFromPercent("58.0")!.decimal, guardada)).toBe(true);
+    expect(sameCommissionRate(commissionFromPercent("57.999999999999999999")!.decimal, guardada)).toBe(false);
+    // Un punto con la tasa sólo como número.
+    expect(sameCommissionRate(commissionFromPercent("58")!.decimal, storedCommissionRate({ commissionRate: 0.58 })!)).toBe(true);
+    expect(sameCommissionRate(commissionFromPercent("58.000001")!.decimal, storedCommissionRate({ commissionRate: 0.58 })!)).toBe(false);
   });
 });
