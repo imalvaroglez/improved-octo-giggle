@@ -382,4 +382,30 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#599 comisión exacta, ta
     )).resolves.toMatchObject({ id: ilegible, commissionRate: 0.2, commissionRateDecimal: "0.20" });
     expect((await getDoc(doc(ownerDb, "points", ilegible))).data()).toMatchObject({ commissionRate: 0.2, commissionRateDecimal: "0.20" });
   });
+
+  it("el callable multiplica por el TEXTO decimal y no por el número: 0.58 con «0.579999999999999999» da 14¢ al registrar y 72¢ al corregir", async () => {
+    // #599 (Moderado): both rates are the same float; the operator confirmed the text.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "pointEntries/pe-c599-exact"), {
+        id: "pe-c599-exact", storeId: STORE, pointId: PT, productId: "p-fiera", productName: "Fiera", entryDate: "2026-12-09",
+        quantity: 6, consumedQty: 0, markedPriceCents: 25, unitCostCents: 10, createdAt: "2026-12-09T12:00:00.000Z", updatedAt: NOW,
+      } satisfies PointEntry);
+    });
+    const FIERA = { productId: "p-fiera", markedPriceCents: 25 };
+    const res = await register(operator, "c599-decimal-text", { commissionRate: 0.58, commissionRateDecimal: "0.579999999999999999" }, [{ ...FIERA, soldQty: 1 }]);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    // 25 × 0.579999999999999999 = 14.4999… → 14 (the number 0.58 would give 15).
+    expect(res.data.totals).toMatchObject({ grossSaleCents: 25, commissionCents: 14, netCents: 11 });
+    expect(await readCorte("corte_c599-decimal-text")).toMatchObject({ commissionRate: 0.58, commissionRateDecimal: "0.579999999999999999" });
+    // The correction keeps multiplying by the stored TEXT: 125 × 0.579999999999999999 = 72.49… → 72 (0.58 would give 73).
+    const fixed = await outcome(operator, "correctPointCut", {
+      storeId: STORE, pointId: PT, corteId: "corte_c599-decimal-text", intentId: "c599-decimal-text-fix", motive: "Eran cinco",
+      lines: [{ ...FIERA, soldQty: 5 }], writeOffs: [],
+    });
+    expect(fixed.ok).toBe(true);
+    if (!fixed.ok) return;
+    expect(fixed.data.totals).toMatchObject({ grossSaleCents: 125, commissionCents: 72, netCents: 53 });
+  });
 });
