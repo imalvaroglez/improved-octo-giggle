@@ -37,6 +37,13 @@ describe("#594 corteRefusal — el motivo de un rechazo", () => {
     expect(corteRefusal(new Error("Network request failed"), "genérico")).toBe("Network request failed");
   });
 
+  it("quita el sufijo de estado HTTP que el SDK de Functions pega al final del motivo", () => {
+    const refusal = Object.assign(new Error("Este corte ya está anulado. [400]"), { code: "functions/failed-precondition" });
+    expect(corteRefusal(refusal, "genérico")).toBe("Este corte ya está anulado.");
+    // Only the SDK's own trailing suffix goes: brackets inside the reason stay.
+    expect(corteRefusal(new Error("Revisa [400] piezas [403]"), "genérico")).toBe("Revisa [400] piezas");
+  });
+
   it("un fallo interno opaco o sin mensaje cae en el texto genérico", () => {
     expect(corteRefusal(Object.assign(new Error("internal"), { code: "functions/internal" }), "genérico")).toBe("genérico");
     expect(corteRefusal(Object.assign(new Error(""), { code: "functions/failed-precondition" }), "genérico")).toBe("genérico");

@@ -741,8 +741,9 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
 
   it("#594: el rechazo de la anulación se lee dentro del diálogo y conserva el motivo", async () => {
     withCorte();
+    // The Functions SDK appends the HTTP status to every callable message.
     mocks.annulPointCut.mockRejectedValueOnce(
-      new Error("El historial de entradas de este corte no coincide con las piezas registradas.")
+      Object.assign(new Error("El historial de entradas de este corte no coincide con las piezas registradas. [400]"), { code: "functions/failed-precondition" })
     );
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
@@ -1438,7 +1439,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
   it("#594: el rechazo de la corrección se lee dentro del diálogo y conserva la captura", async () => {
     withCorteOf3();
     mocks.correctPointCut.mockRejectedValueOnce(
-      new Error("Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte.")
+      Object.assign(new Error("Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte. [400]"), { code: "functions/failed-precondition" })
     );
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
@@ -1449,9 +1450,11 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
 
     const dialog = screen.getByRole("dialog", { name: "Corregir corte" });
+    // Readable: the SDK's trailing "[400]" does not reach the dialog.
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte."
     );
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/^Hay movimientos posteriores\. Solo puedes reducir las piezas registradas de este corte\.$/);
     expect((within(dialog).getAllByLabelText("Vendidas")[0] as HTMLInputElement).value).toBe("2");
     expect(within(dialog).getByLabelText("Motivo de la corrección")).toHaveValue("Eran 2, no 3");
     expect(mocks.correctPointCut).toHaveBeenCalledTimes(1);
