@@ -540,6 +540,8 @@ describe("PointInventory · inventario consolidado (#597)", () => {
       captura().rerender(<PointInventory entries={despues} {...props} />);
       await screen.findByRole("alert");
       await waitFor(() => expect(document.querySelector("[data-ran-out-price]")).not.toBeNull());
+      // El acercamiento ocurre en el cuadro siguiente al asentado del diseño: se espera antes de afirmar.
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       expect(scroll).toHaveBeenCalledTimes(2);
     } finally {
       proto.getClientRects = originals.rects;
@@ -605,11 +607,11 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     const select = vi.spyOn(field, "select");
     fireEvent.focus(field);
     expect(select).toHaveBeenCalledTimes(1);
-    // El clic o toque que enfocó no vuelve a plegar la selección (preventDefault);
-    // con el caret ya en poder de quien captura, un clic se comporta como siempre.
+    // El clic o toque que enfocó no vuelve a plegar la selección (preventDefault)…
     field.setSelectionRange(0, 1);
     expect(fireEvent.mouseUp(field)).toBe(false);
-    field.setSelectionRange(1, 1);
+    // …y sólo ése: un segundo clic coloca el cursor como siempre, aunque el valor siga seleccionado.
+    field.setSelectionRange(0, 1);
     expect(fireEvent.mouseUp(field)).toBe(true);
     // Con el contenido seleccionado el navegador reemplaza al teclear: el campo recibe «2».
     fireEvent.change(field, { target: { value: "2" } });
@@ -628,6 +630,17 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     // Otra sesión se lleva las dos piezas: la fila sale de la selección y su campo con ella.
     view.rerender(<PointInventory entries={[entryOf("e1", { quantity: 2, consumedQty: 2 })]} {...props} />);
     await waitFor(() => expect(props.onSelectionLost).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByLabelText("Buscar en el punto")).toHaveFocus());
+  });
+
+  it("si el foco lo tenía la barra que se va con la selección, también vuelve a la búsqueda", async () => {
+    const props = { operations: [], onRegisterCut: vi.fn(), onWithdraw: vi.fn(), onViewCut: vi.fn(), onSelectionLost: vi.fn() };
+    const view = render(<PointInventory entries={[entryOf("e1", { quantity: 2 })]} {...props} />);
+    fireEvent.click(selectRow("Cartera de piel"));
+    screen.getByRole("button", { name: "Limpiar" }).focus();
+    expect(screen.getByRole("button", { name: "Limpiar" })).toHaveFocus();
+    view.rerender(<PointInventory entries={[entryOf("e1", { quantity: 2, consumedQty: 2 })]} {...props} />);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Limpiar" })).toBeNull());
     await waitFor(() => expect(screen.getByLabelText("Buscar en el punto")).toHaveFocus());
   });
 });
