@@ -91,6 +91,15 @@ export function PendingAttemptNotice({ what, onReview }: { what: "corte" | "reti
   );
 }
 
+/** The proposed value is a starting point, not a prefix: focusing selects it, and
+ * the click or tap that focused the field must not fold that selection back into
+ * a caret (then typing 2 would leave 21). Once the operator owns the caret or the
+ * selection, a click behaves as always. */
+function selectProposedOnFocus(event: React.MouseEvent<HTMLInputElement>) {
+  const field = event.currentTarget;
+  if (field.value !== "" && field.selectionStart === 0 && field.selectionEnd === field.value.length) event.preventDefault();
+}
+
 /** How a notice names a variety: its colour when it has one, else its product. */
 function shortName(row: InventoryRow): string {
   return row.variantColor?.trim() || row.productName;
@@ -223,7 +232,9 @@ export function PointInventory({
     const byKey = new Map(rows.map((row) => [row.key, row]));
     return Object.keys(qty).filter((key) => {
       const row = byKey.get(key);
-      if (!row || row.available <= 0 || row.distinctPrices.length <= 1) return false;
+      // The split is shown while the row has coexisting prices OR the operator
+      // already split it (a captured price that ran out stays until removed).
+      if (!row || row.available <= 0 || (row.distinctPrices.length <= 1 && Object.keys(byPrice[key] ?? {}).length === 0)) return false;
       const pieces = Number(qty[key]);
       if (!Number.isSafeInteger(pieces) || pieces <= 0) return false;
       const assigned = Object.entries(byPrice[key] ?? {}).reduce(
@@ -240,29 +251,36 @@ export function PointInventory({
   // quantity and «Quitar» must be in reach without a hunt. Once per price —
   // afterwards the scroll belongs to the operator.
   useEffect(() => {
-    // A split episode that ended may come again (more pieces): its block is
-    // brought once more the next time it is needed.
+    // A split is brought once per quantity the operator puts: each new number
+    // may come with a taller bar (the notice that asks for the split).
+    const wanted = new Set(splitNeededRows.map((key) => `${key}|split|${qty[key] ?? ""}`));
     for (const id of broughtIntoView.current) {
-      if (id.endsWith("|split") && !splitNeededRows.some((key) => `${key}|split` === id)) broughtIntoView.current.delete(id);
+      if (id.includes("|split|") && !wanted.has(id)) broughtIntoView.current.delete(id);
     }
     const section = sectionRef.current;
     if (!section || (ranOutRows.length === 0 && splitNeededRows.length === 0)) return;
-    const limit = (section.querySelector<HTMLElement>(".sticky")?.getBoundingClientRect().top ?? window.innerHeight) - 8;
-    for (const element of section.querySelectorAll<HTMLElement>("[data-ran-out-price], [data-split-fields]")) {
-      const splitRow = element.dataset.splitFields;
-      // Only a split that is still needed comes into view; a complete one
-      // stays where the operator left it.
-      if (splitRow !== undefined && !splitNeededRows.includes(splitRow)) continue;
-      const id = splitRow !== undefined ? `${splitRow}|split` : `${element.dataset.ranOutRow}|${element.dataset.ranOutPrice}`;
-      // Both layouts render the row; only one is on screen.
-      if (broughtIntoView.current.has(id) || element.getClientRects().length === 0) continue;
-      broughtIntoView.current.add(id);
-      const box = element.getBoundingClientRect();
-      // Centred in the space that is FREE above the bar — not in the whole
-      // viewport: on a small phone the bar and the nav take a third of it.
-      if (box.top < 0 || box.bottom > limit) window.scrollBy({ top: box.top - (limit - box.height) / 2, behavior: "smooth" });
-    }
-  }, [ranOutRows, expanded, splitNeededRows]);
+    // Measured once the layout settled: the bar may have just grown.
+    const frame = requestAnimationFrame(() => {
+      const limit = (section.querySelector<HTMLElement>(".sticky")?.getBoundingClientRect().top ?? window.innerHeight) - 8;
+      for (const element of section.querySelectorAll<HTMLElement>("[data-ran-out-price], [data-split-fields]")) {
+        const splitRow = element.dataset.splitFields;
+        // Only a split that is still needed comes into view; a complete one
+        // stays where the operator left it.
+        if (splitRow !== undefined && !splitNeededRows.includes(splitRow)) continue;
+        const id = splitRow !== undefined
+          ? `${splitRow}|split|${qty[splitRow] ?? ""}`
+          : `${element.dataset.ranOutRow}|${element.dataset.ranOutPrice}`;
+        // Both layouts render the row; only one is on screen.
+        if (broughtIntoView.current.has(id) || element.getClientRects().length === 0) continue;
+        broughtIntoView.current.add(id);
+        const box = element.getBoundingClientRect();
+        // Centred in the space that is FREE above the bar — not in the whole
+        // viewport: on a small phone the bar and the nav take a third of it.
+        if (box.top < 0 || box.bottom > limit) window.scrollBy({ top: box.top - (limit - box.height) / 2, behavior: "smooth" });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [ranOutRows, expanded, splitNeededRows, qty]);
 
   // The search reads like the list's (#574): no case or accent distinction.
   const visibleRows = useMemo(() => {
@@ -473,6 +491,7 @@ export function PointInventory({
                           placeholder="0"
                           value={captured[String(priceCents)] ?? ""}
                           onFocus={(e) => e.currentTarget.select()}
+                          onMouseUp={selectProposedOnFocus}
                           onChange={(e) => setPriceQty(row.key, priceCents, e.target.value)}
                         />
                       </div>
@@ -498,6 +517,7 @@ export function PointInventory({
                     placeholder="0"
                     value={byPrice[row.key]?.[String(priceCents)] ?? ""}
                     onFocus={(e) => e.currentTarget.select()}
+                    onMouseUp={selectProposedOnFocus}
                     onChange={(e) => setPriceQty(row.key, priceCents, e.target.value)}
                   />
                 );
@@ -543,6 +563,7 @@ export function PointInventory({
           // The proposed 1 is a starting point, not a prefix: focusing selects it,
           // so typing 2 leaves 2 (never 12).
           onFocus={(e) => e.currentTarget.select()}
+          onMouseUp={selectProposedOnFocus}
           onChange={(e) => setRowQty(row.key, e.target.value)}
         />
       </div>

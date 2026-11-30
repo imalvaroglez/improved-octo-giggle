@@ -519,11 +519,12 @@ describe("PointInventory · inventario consolidado (#597)", () => {
         return view;
       };
       const view = captura();
-      // Al marcar la fila de dos precios, el reparto aún sin precios también cae «debajo de la barra» en esta
-      // simulación: se trae a la vista UNA vez al abrirse (es lo que pide el aviso).
-      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+      // La captura se completó sin pausas: para cuando el diseño se asienta el reparto ya está hecho y no hay nada que traer.
+      await waitFor(() => expect(screen.queryByText(/reparte la cantidad entre los precios/)).toBeNull());
+      expect(scroll).not.toHaveBeenCalled();
 
-      // El precio se agota y la fila se abre sola: el campo cae debajo de la barra → se trae al centro, UNA vez.
+      // El precio se agota y la fila se abre sola: el campo cae debajo de la barra → se trae al centro, UNA vez
+      // (y con él el reparto, que vuelve a hacer falta: queda 1 pieza sin precio).
       view.rerender(<PointInventory entries={despues} {...props} />);
       await waitFor(() => expect(scroll).toHaveBeenCalledTimes(2));
       // Centrado en el espacio libre encima de la barra (límite 500 − 8 de margen; (492 − 80 de alto) / 2 = 206;
@@ -538,6 +539,7 @@ describe("PointInventory · inventario consolidado (#597)", () => {
       field = { top: 120, bottom: 170 };
       captura().rerender(<PointInventory entries={despues} {...props} />);
       await screen.findByRole("alert");
+      await waitFor(() => expect(document.querySelector("[data-ran-out-price]")).not.toBeNull());
       expect(scroll).toHaveBeenCalledTimes(2);
     } finally {
       proto.getClientRects = originals.rects;
@@ -572,8 +574,11 @@ describe("PointInventory · inventario consolidado (#597)", () => {
       await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
       expect(scroll.mock.calls[0][0]).toEqual({ top: 820 - (492 - 140) / 2, behavior: "smooth" });
       expect(screen.getByText("Cartera de piel: reparte la cantidad entre los precios para registrar el corte.")).toBeInTheDocument();
+      expect(screen.getByText("Cartera de piel: reparte la cantidad entre los precios para registrar el corte.")).toBeInTheDocument();
+
+      // Al poner otra cantidad el aviso puede hacer crecer la barra: el reparto vuelve a subir, una vez por cantidad.
       fireEvent.change(rowQty(label), { target: { value: "2" } });
-      expect(scroll).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(2));
       expect(screen.getByText("Cartera de piel: reparte la cantidad entre los precios para registrar el corte.")).toBeInTheDocument();
 
       // Con el reparto completo el aviso se va; al pedir más piezas, el reparto vuelve a bajar y se trae a la vista otra vez.
@@ -582,7 +587,7 @@ describe("PointInventory · inventario consolidado (#597)", () => {
       expect(screen.queryByText(/reparte la cantidad entre los precios/)).toBeNull();
       split = { top: 830, bottom: 980 };
       fireEvent.change(rowQty(label), { target: { value: "3" } });
-      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(3));
       expect(screen.getByText("Cartera de piel: reparte la cantidad entre los precios para registrar el corte.")).toBeInTheDocument();
     } finally {
       proto.getClientRects = originals.rects;
@@ -600,6 +605,12 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     const select = vi.spyOn(field, "select");
     fireEvent.focus(field);
     expect(select).toHaveBeenCalledTimes(1);
+    // El clic o toque que enfocó no vuelve a plegar la selección (preventDefault);
+    // con el caret ya en poder de quien captura, un clic se comporta como siempre.
+    field.setSelectionRange(0, 1);
+    expect(fireEvent.mouseUp(field)).toBe(false);
+    field.setSelectionRange(1, 1);
+    expect(fireEvent.mouseUp(field)).toBe(true);
     // Con el contenido seleccionado el navegador reemplaza al teclear: el campo recibe «2».
     fireEvent.change(field, { target: { value: "2" } });
     expect(field).toHaveValue("2");
