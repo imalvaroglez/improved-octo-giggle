@@ -49,6 +49,27 @@ describe("historial por periodo (#599)", () => {
     expect(visibleCortes(todo, "2026-10", true).map((c) => c.id)).toEqual(["c-oct"]);
   });
 
+  // #599 — UX-01: la tarea frecuente es cobrar lo pendiente. «Por cobrar» acota
+  // a los cortes que siguen pendientes y se combina con el periodo elegido; los
+  // anulados siguen ocultos por defecto (nunca están pendientes).
+  it("«Por cobrar» deja sólo los pendientes del periodo y conserva el periodo; los anulados no cuentan", () => {
+    const cobradoNov = corte("c-pag-nov", { effectiveDate: "2026-11-27", status: "cobrado" });
+    const sinCobro = corte("c-gratis", { effectiveDate: "2026-11-28", status: "sin_cobro" });
+    const anulado = corte("c-anu", { effectiveDate: "2026-11-20", status: "anulado" });
+    const todo = [sinCobro, cobradoNov, anulado, noviembre, diciembre, octubre];
+
+    // Sin tocar nada (cuarto argumento omitido): el historial de siempre.
+    expect(visibleCortes(todo, "2026-11", false).map((c) => c.id)).toEqual(["c-gratis", "c-pag-nov", "c-nov"]);
+    // «Por cobrar» + noviembre: sólo el pendiente de noviembre.
+    expect(visibleCortes(todo, "2026-11", false, true).map((c) => c.id)).toEqual(["c-nov"]);
+    // «Por cobrar» + todos los periodos: los dos pendientes, en el orden del historial.
+    expect(visibleCortes(todo, "", false, true).map((c) => c.id)).toEqual(["c-nov", "c-dic"]);
+    // Con anulados a la vista tampoco aparecen: un corte anulado no se cobra.
+    expect(visibleCortes(todo, "", true, true).map((c) => c.id)).toEqual(["c-nov", "c-dic"]);
+    // Un periodo sin pendientes queda vacío.
+    expect(visibleCortes(todo, "2026-10", false, true)).toEqual([]);
+  });
+
   it("un corte sin fecha efectiva sólo aparece bajo «Todos los periodos»", () => {
     const sinFecha = corte("c-sin", { effectiveDate: undefined });
     expect(visibleCortes([sinFecha, noviembre], "", false).map((c) => c.id)).toEqual(["c-sin", "c-nov"]);

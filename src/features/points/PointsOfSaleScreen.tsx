@@ -13,6 +13,7 @@ import type { PointSelection } from "./pointInventoryModel";
 import { StockPointDialog } from "./StockPointDialog";
 import { annulSummary, corteRefusal } from "./corteEdits";
 import { PointCommissionDialog, PointCutDetailDialog } from "./PointCutDialogs";
+import { PointCutHistory } from "./PointCutHistory";
 import {
   Badge,
   Button,
@@ -79,7 +80,7 @@ const pesos = (cents: number): number => Math.round(cents) / 100;
 import { uid } from "../../lib/ids";
 import { orderReference } from "../../lib/orders";
 import { commissionFromPercent, commissionPercentText, correctionRate, sameCommissionRate, storedCommissionRate } from "../../lib/pointCutCommission";
-import { corteHistoryPeriods, cortePieceSummary, periodLabel, visibleCortes } from "../../lib/pointCutHistory";
+import { corteHistoryPeriods, visibleCortes } from "../../lib/pointCutHistory";
 import {
   buildFirstSurtidoFromOrder,
   consumeFromEntries,
@@ -298,6 +299,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // #524 annulment: the latest unpaid corte, with the open-month check.
   const [historyPeriod, setHistoryPeriod] = useState("");
   const [includeArchived, setIncludeArchived] = useState(false);
+  // #599 UX-01: only the cortes that still await their cobro (the frequent task).
+  const [pendingOnly, setPendingOnly] = useState(false);
   const [detailCutId, setDetailCutId] = useState<string | null>(null);
   const [editingCommission, setEditingCommission] = useState<PointOfSale | null>(null);
   const [suggestedRateText, setSuggestedRateText] = useState("");
@@ -488,9 +491,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // until the operator asks for them (see visibleCortes).
   const historyPeriods = useMemo(() => corteHistoryPeriods(pointCortes), [pointCortes]);
   const historyCuts = useMemo(
-    () => visibleCortes(pointCortes, historyPeriod, includeArchived),
-    [pointCortes, historyPeriod, includeArchived]
+    () => visibleCortes(pointCortes, historyPeriod, includeArchived, pendingOnly),
+    [pointCortes, historyPeriod, includeArchived, pendingOnly]
   );
+  // #599 UX-01: how many cortes of the chosen period still await their cobro —
+  // said by «Por cobrar» whether or not the filter is on.
+  const pendingCount = useMemo(() => visibleCortes(pointCortes, historyPeriod, false, true).length, [pointCortes, historyPeriod]);
   const detailCut = pointCortes.find((cut) => cut.id === detailCutId) ?? null;
   const entryById = useMemo(() => new Map(pointEntries.map((entry) => [entry.id, entry])), [pointEntries]);
   const undoMotiveByCorte = useMemo(() => {
@@ -619,6 +625,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setDetailCutId(null);
     setHistoryPeriod("");
     setIncludeArchived(false);
+    setPendingOnly(false);
     setPointTab("mercancia");
     setCutOpen(false);
     setCommissionPct("");
@@ -1359,67 +1366,34 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               </div>
             {pointTab === "cortes" ? (
               pointCortes.length > 0 ? (
-              <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
-                <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
-                <div className="flex flex-wrap items-end gap-3">
-                  <SelectField label="Periodo" value={historyPeriod} onChange={setHistoryPeriod}
-                    options={[{ value: "", label: "Todos los periodos" }, ...historyPeriods.map((period) => ({ value: period, label: periodLabel(period) }))]} />
-                  <CheckboxField label="Mostrar anulados y reemplazados" checked={includeArchived} onChange={setIncludeArchived} />
-                </div>
-                {historyCuts.length === 0 && <p className="text-sm text-on-surface-soft">No hay cortes con este filtro.</p>}
-                {historyCuts.map((corte) => {
-                  // Cobro is SEPARATE (#583 code review): every pendiente_de_cobro
-                  // corte keeps its payment path (the server only needs the payment's
-                  // own month open — later movements never block charging).
-                  const undo = corteUndoImpediments(corte, pointOperations, sealedPeriods);
-                  return (
-                    <div key={corte.id} id={`cut-row-${corte.id}`} tabIndex={-1} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                      <span className="text-on-surface-soft">
-                        {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
-                        <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
-                      </span>
-                      {cortePieceSummary(corte) && <span>{cortePieceSummary(corte)}</span>}
-                      {corte.totals && (
-                        <span className="flex flex-wrap gap-x-3 text-on-surface-soft">
-                          <span>Venta <Money exact amount={pesos(corte.totals.grossSaleCents)} /></span>
-                          <span>Comisión <Money exact amount={pesos(corte.totals.commissionCents)} /></span>
-                        </span>
-                      )}
-                      <Button variant="ghost" onClick={() => setDetailCutId(corte.id)}>Ver detalle del corte</Button>
-                      {corte.status === "pendiente_de_cobro" ? (
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            setPayingCorte(corte.id);
-                            setPayIntentId(uid());
-                            setPayDate(todayIso());
-                          }}
-                        >
-                          Registrar cobro
-                        </Button>
-                      ) : null}
-                      {undo.canUndo ? (
-                        <span className="flex flex-wrap gap-2">
-                          <Button variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
-                            Corregir corte
-                          </Button>
-                          <Button variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}>
-                            Anular corte
-                          </Button>
-                        </span>
-                      ) : (
-                        <span className="text-xs text-on-surface-soft">
-                          {undo.reasons[0]}
-                          {corte.status === "anulado" && undoMotiveByCorte.get(corte.id)
-                            ? ` Motivo: ${undoMotiveByCorte.get(corte.id)}`
-                            : ""}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            ) : <EmptyState title="Todavía no hay cortes" subtitle="Los cortes registrados aparecerán aquí." />
+                // #599 UX-01: the history lives apart (PointCutHistory) — period,
+                // «Por cobrar» and one recomposing list; the ficha only wires it.
+                // Cobro is SEPARATE (#583 code review): every pendiente_de_cobro
+                // corte keeps its payment path (the server only needs the payment's
+                // own month open — later movements never block charging).
+                <PointCutHistory
+                  cortes={historyCuts}
+                  periods={historyPeriods}
+                  period={historyPeriod}
+                  onPeriodChange={setHistoryPeriod}
+                  pendingOnly={pendingOnly}
+                  onPendingOnlyChange={setPendingOnly}
+                  pendingCount={pendingCount}
+                  includeArchived={includeArchived}
+                  onIncludeArchivedChange={setIncludeArchived}
+                  statusLabel={corteStatusLabel}
+                  undoOf={(corte) => corteUndoImpediments(corte, pointOperations, sealedPeriods)}
+                  motiveOf={(corte) => undoMotiveByCorte.get(corte.id)}
+                  onDetail={(corte) => setDetailCutId(corte.id)}
+                  onPay={(corte) => {
+                    setPayingCorte(corte.id);
+                    setPayIntentId(uid());
+                    setPayDate(todayIso());
+                  }}
+                  onCorrect={openCorrection}
+                  onAnnul={(corte) => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}
+                />
+              ) : <EmptyState title="Todavía no hay cortes" subtitle="Los cortes registrados aparecerán aquí." />
             ) : (
               <div className="space-y-3">
                 {pointExhibitorPieces.length === 0 ? (

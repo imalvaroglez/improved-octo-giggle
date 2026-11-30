@@ -26,14 +26,19 @@ export function corteHistoryPeriods(cortes: Array<Pick<PointOperation, "effectiv
  * The history the operator asked for. ANNULLED and REPLACED cortes both
  * carry status «anulado» and stay hidden unless the operator asks for them:
  * the list shows the cortes that count, never a pile of superseded captures.
+ * `pendingOnly` (#599, UX-01) narrows it to what is still to be collected —
+ * the frequent task — and combines with the period the operator chose.
  */
 export function visibleCortes<T extends Pick<PointOperation, "effectiveDate" | "status">>(
   cortes: T[],
   period: string,
-  includeArchived: boolean
+  includeArchived: boolean,
+  pendingOnly = false
 ): T[] {
   return cortes.filter((corte) =>
-    (includeArchived || corte.status !== "anulado") && (!period || cortePeriod(corte) === period)
+    (includeArchived || corte.status !== "anulado") &&
+    (!period || cortePeriod(corte) === period) &&
+    (!pendingOnly || corte.status === "pendiente_de_cobro")
   );
 }
 
