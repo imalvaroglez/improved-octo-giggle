@@ -257,7 +257,9 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     const vendidas = screen.getAllByRole("button", { name: "2 vendidas" })[0];
     expect(vendidas).toBeTruthy();
     fireEvent.click(vendidas);
-    expect(onViewCut).toHaveBeenCalledWith("c_activo");
+    // The link hands over the VARIETY it names (and the corte that keeps the
+    // focus): the parent marks every cut that sold it (#597).
+    expect(onViewCut).toHaveBeenCalledWith({ corteId: "c_activo", productId: "p_cartera", variantId: "v-cafe", label: cafe });
   });
 
   it("disponibilidad concurrente insuficiente: problema explícito y acciones bloqueadas", () => {

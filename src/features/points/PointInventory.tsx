@@ -2,8 +2,9 @@
 // self-contained view over the point's ALREADY-LOADED entries and operations:
 // a row per product + variant (deliveries grouped with their details
 // retained), Vendidas derived from active cortes only (the link lands on the
-// cut that sold them), search + view + ordering, integer quantities with a
-// default of one, selection that survives the search, a per-price split for
+// cut that sold them; the parent marks every cut of that variety), search +
+// view + ordering, integer quantities with a default of one, selection that
+// survives the search, a per-price split for
 // rows with coexisting prices (FIFO at the chosen price stays in the trusted
 // callable), and a Pedidos-style context bar with «Limpiar», «Retirar al
 // almacén» and «Registrar corte». The parent owns every money/stock move:
@@ -110,8 +111,9 @@ export function PointInventory({
   onRegisterCut: (selection: PointSelection) => void;
   /** The parent runs its retreat callable; price lines don't travel. */
   onWithdraw: (selection: PointSelection) => void;
-  /** Vendidas navigates to the corte that sold the pieces. */
-  onViewCut: (corteId: string) => void;
+  /** «Vendidas» opens Cortes on `corteId` (it keeps the focus) and names the
+   * variety: the parent marks every cut that sold it (#597). */
+  onViewCut: (target: { corteId: string; productId: string; variantId?: string; label: string }) => void;
   /** The operator discarded the selection («Limpiar», or unchecking its last
    * row): the parent ends the attempt it had open for it. Not called when the
    * parent itself clears it through `clearSignal`. */
@@ -507,7 +509,12 @@ export function PointInventory({
         size="sm"
         className="px-2 text-xs"
         title="Ver el corte que vendió estas piezas"
-        onClick={() => onViewCut(row.lastSoldCorteId!)}
+        onClick={() => onViewCut({
+          corteId: row.lastSoldCorteId!,
+          productId: row.productId,
+          ...(row.variantId ? { variantId: row.variantId } : {}),
+          label: row.label,
+        })}
       >
         {row.soldQty} {row.soldQty === 1 ? "vendida" : "vendidas"}
       </Button>

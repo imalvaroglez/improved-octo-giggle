@@ -30,6 +30,7 @@ const NO_AMOUNT = "—";
 export function PointCutHistory({
   cortes, periods, period, onPeriodChange, pendingOnly, onPendingOnlyChange, pendingCount,
   includeArchived, onIncludeArchivedChange, statusLabel, undoOf, motiveOf, onDetail, onPay, onCorrect, onAnnul,
+  markLabel, soldHereOf, onActed,
 }: {
   /** The cortes the current filters leave, newest first. */
   cortes: PointOperation[];
@@ -53,6 +54,12 @@ export function PointCutHistory({
   onPay: (corte: PointOperation) => void;
   onCorrect: (corte: PointOperation) => void;
   onAnnul: (corte: PointOperation) => void;
+  /** #597: the variety «Vendidas» named. */
+  markLabel?: string;
+  /** #597: how many pieces of that variety THIS corte sold (0 = not marked). */
+  soldHereOf?: (corte: PointOperation) => number;
+  /** #597: the operator acted on a corte — its mark leaves. */
+  onActed?: (corteId: string) => void;
 }) {
   return (
     <div className="space-y-2">
@@ -94,6 +101,9 @@ export function PointCutHistory({
             {cortes.map((corte) => {
               const undo = undoOf(corte);
               const totals = corte.totals;
+              // #597: the variety «Vendidas» named — what THIS cut sold of it.
+              const soldHere = markLabel ? soldHereOf?.(corte) ?? 0 : 0;
+              const marked = soldHere > 0;
               // UX-01: «cobrado» already says it in the chip — never repeated under the row.
               const reason = corte.status === "cobrado" || undo.canUndo
                 ? null
@@ -104,13 +114,30 @@ export function PointCutHistory({
               // With a reason the separator moves under it: one line of two.
               return (
                 <Fragment key={corte.id}>
+                  {marked && (
+                    // The caption is its own full-width row above the cut: a
+                    // spanning cell inside the cut's row widens the table.
+                    <tr role="row" className="flex xl:table-row">
+                      <td role="cell" colSpan={7} className="rounded-t-xl bg-terracotta-soft px-3 pt-2 font-medium text-on-surface ring-2 ring-b-0 ring-terracotta">
+                        Vendió {soldHere} de {markLabel}
+                      </td>
+                    </tr>
+                  )}
                   <tr
                     id={`cut-row-${corte.id}`}
                     tabIndex={-1}
                     role="row"
                     className={`flex flex-wrap items-center gap-x-3 gap-y-1 last:border-0 xl:table-row xl:py-0 ${
                       reason ? "pt-2 pb-1 xl:[&>td]:pb-1" : "border-b border-rule py-2"
-                    }`}
+                    } ${marked ? "bg-terracotta-soft ring-x-2 ring-terracotta xl:ring-x-0 xl:[&>td]:bg-terracotta-soft xl:[&>td:first-child]:rounded-l-xl xl:[&>td:first-child]:ring-l-2 xl:[&>td:first-child]:ring-terracotta xl:[&>td:last-child]:rounded-r-xl xl:[&>td:last-child]:ring-r-2 xl:[&>td:last-child]:ring-terracotta" : ""}`}
+                    onClickCapture={
+                      marked
+                        ? (event) => {
+                            // Acting on this cut (any of its buttons) ends its mark.
+                            if ((event.target as HTMLElement).closest("button")) onActed?.(corte.id);
+                          }
+                        : undefined
+                    }
                   >
                     {/* Reading order = column order. On a phone the net joins the date on the first line. */}
                     <td role="cell" className="order-1 whitespace-nowrap text-on-surface xl:order-none xl:py-2 xl:pr-3 xl:align-middle">
@@ -148,6 +175,11 @@ export function PointCutHistory({
                       </span>
                     </td>
                   </tr>
+                  {marked && (
+                    <tr role="row" className="flex h-2 xl:table-row xl:h-0">
+                      <td role="cell" colSpan={7} className="h-2 rounded-b-xl bg-terracotta-soft ring-2 ring-t-0 ring-terracotta xl:h-1.5" />
+                    </tr>
+                  )}
                   {reason && (
                     // Why this corte cannot be corrected or annulled — once, under its row.
                     <tr role="row" className="flex border-b border-rule pb-2 text-on-surface-soft last:border-0 xl:table-row xl:pb-0">

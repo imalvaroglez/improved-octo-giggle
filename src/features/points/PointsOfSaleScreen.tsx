@@ -10,8 +10,10 @@ import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { PendingAttemptNotice, PointInventory } from "./PointInventory";
 import type { PointSelection } from "./pointInventoryModel";
+import { soldInCorte } from "./pointInventoryModel";
 import { StockPointDialog } from "./StockPointDialog";
 import { annulSummary, corteRefusal } from "./corteEdits";
+import { COMMISSION_ERROR, readCommission } from "./cutCommission";
 import { PointCommissionDialog, PointCutDetailDialog } from "./PointCutDialogs";
 import { PointCutHistory } from "./PointCutHistory";
 import {
@@ -331,6 +333,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [payMethod, setPayMethod] = useState<"cash" | "transfer">("cash");
   // #524 Exhibidores: the ficha's tab + delivery/cost/withdrawal capture.
   const [pointTab, setPointTab] = useState<"mercancia" | "cortes" | "exhibidores">("mercancia");
+  // #597: «Vendidas» lands on Cortes with EVERY cut that sold that variety
+  // marked — the list names neither product nor pieces by itself. A mark
+  // leaves when the operator acts on its cut; all of them leave with the tab.
+  const [cutMark, setCutMark] = useState<{ productId: string; variantId?: string; label: string; acted: string[] } | null>(null);
+  useEffect(() => { if (pointTab !== "cortes") setCutMark(null); }, [pointTab]);
   const [delivering, setDelivering] = useState(false);
   const [exhibDate, setExhibDate] = useState(todayIso());
   const [exhibOpening, setExhibOpening] = useState(false);
@@ -390,16 +397,28 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
 
   const pointRate = openPoint?.commissionRate ?? 0.2;
   const suggestedCommission = commissionPercentText(pointRate, openPoint?.commissionRateDecimal);
-  const cutRate = commissionFromPercent(commissionPct || suggestedCommission);
+  // #598: the field decides. EMPTY is "use the point's suggestion"; a text that
+  // is not a rate is an error that blocks the cut — it never falls back to a
+  // rate the operator did not type (#524: the rate is confirmed per corte).
+  // One reading path (#599): the exact decimal the server will multiply by.
+  const commission = readCommission(commissionPct);
+  const commissionInvalid = commission.kind === "invalid";
+  // A typed text that is not a rate leaves NO rate: the cut cannot fall back to the suggestion.
+  const cutRate = commission.kind === "invalid"
+    ? null
+    : commissionFromPercent(commission.kind === "rate" ? commissionPct : suggestedCommission);
 
   const cutLines = useMemo(() => (selection?.lines ?? []).map(({ quantity, ...line }) => ({
     ...line, soldQty: quantity,
   })), [selection]);
-  // #599: the rate reaches the plan as its exact decimal text; an unreadable
-  // rate leaves no plan, so nothing can be confirmed with it.
-  const cutPlan = useMemo(() => cutOpen && cutRate
-    ? planCorte(confirmEntries, cutLines, selection?.writeOffs ?? [], cutRate.decimal, cutDate)
-    : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, confirmEntries, cutRate?.decimal]);
+  // #599: the rate reaches the plan as its exact decimal text. A typed text that
+  // is not a rate leaves NO rate for the cut, so nothing can be confirmed with
+  // it (#598); the summary keeps the figures that do not depend on the rate and
+  // dashes the rest, computed on the suggestion only to hold the layout.
+  const summaryRate = cutRate ?? commissionFromPercent(suggestedCommission);
+  const cutPlan = useMemo(() => cutOpen && summaryRate
+    ? planCorte(confirmEntries, cutLines, selection?.writeOffs ?? [], summaryRate.decimal, cutDate)
+    : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, confirmEntries, summaryRate?.decimal]);
 
   // The point's price level drives every suggested label price (#569: the
   // stocking dialog resolves each variant's own/shared price with it).
@@ -888,7 +907,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   async function confirmCut() {
-    if (!openPoint || !cutRate || !cutPlan || cutPlan.errors.length > 0) return;
+    if (!openPoint || commissionInvalid || !cutRate || !cutPlan || cutPlan.errors.length > 0) return;
     setBusy(true);
     try {
       const result = await registerPointCut({
@@ -1356,9 +1375,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         setWithdrawError(null);
                         setWithdrawing(true);
                       }}
-                      onViewCut={(id) => {
+                      onViewCut={(target) => {
+                        setCutMark({ productId: target.productId, ...(target.variantId ? { variantId: target.variantId } : {}), label: target.label, acted: [] });
                         setPointTab("cortes");
-                        requestAnimationFrame(() => document.getElementById(`cut-row-${id}`)?.focus());
+                        requestAnimationFrame(() => document.getElementById(`cut-row-${target.corteId}`)?.focus());
                       }}
                     />
                   </>
@@ -1371,6 +1391,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 // Cobro is SEPARATE (#583 code review): every pendiente_de_cobro
                 // corte keeps its payment path (the server only needs the payment's
                 // own month open — later movements never block charging).
+                // #597: «Vendidas» lands here with every cut that sold that variety
+                // marked — the list names neither product nor pieces by itself.
                 <PointCutHistory
                   cortes={historyCuts}
                   periods={historyPeriods}
@@ -1384,6 +1406,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   statusLabel={corteStatusLabel}
                   undoOf={(corte) => corteUndoImpediments(corte, pointOperations, sealedPeriods)}
                   motiveOf={(corte) => undoMotiveByCorte.get(corte.id)}
+                  markLabel={cutMark?.label}
+                  soldHereOf={(corte) => (cutMark && !cutMark.acted.includes(corte.id) ? soldInCorte(corte, cutMark.productId, cutMark.variantId) : 0)}
+                  onActed={(corteId) => setCutMark((mark) => (mark ? { ...mark, acted: [...mark.acted, corteId] } : mark))}
                   onDetail={(corte) => setDetailCutId(corte.id)}
                   onPay={(corte) => {
                     setPayingCorte(corte.id);
@@ -1895,6 +1920,26 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         title="Registrar corte"
         onClose={() => setCutOpen(false)}
         wide
+        pinnedFooter
+        pinnedNotice={
+          // #598: the actions stay pinned; the reason that blocks or refused
+          // the cut reads right above them, never scrolled out of sight.
+          // Nothing to read → null: the flag above is what pins the actions.
+          cutError || cutPlan?.errors.length ? (
+            <>
+              {cutError && (
+                <p ref={cutErrorRef} tabIndex={-1} role="alert" className="text-sm text-danger">
+                  {cutError}
+                </p>
+              )}
+              {cutPlan && cutPlan.errors.length > 0 && (
+                <p role="alert" className="text-sm text-danger">
+                  {cutPlan.errors.join(" ")}
+                </p>
+              )}
+            </>
+          ) : null
+        }
         footer={
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" onClick={() => setCutOpen(false)}>
@@ -1929,11 +1974,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         }
       >
         <div className="space-y-3">
-          {cutError && (
-            <p ref={cutErrorRef} tabIndex={-1} role="alert" className="text-sm text-danger">
-              {cutError}
-            </p>
-          )}
           {cutAttempt?.snapshot && (
             <p className="text-sm text-on-surface-soft">
               No llegó la respuesta del intento anterior. Si ya se había registrado, confirmar de nuevo no lo duplica.
@@ -1974,11 +2014,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               label="Comisión (%)"
               inputMode="decimal"
               placeholder={suggestedCommission}
+              aria-invalid={!cutRate || undefined}
+              aria-describedby={!cutRate ? "cut-commission-error" : undefined}
+              hint={commission.kind === "suggested" ? `En blanco se aplica la del punto: ${suggestedCommission}%.` : undefined}
               value={commissionPct}
               onChange={(event) => setCommissionPct(event.target.value)}
             />
           </div>
-          {!cutRate && <p role="alert" className="text-sm text-danger">Escribe un porcentaje entre 0 y 100.</p>}
+          {!cutRate && <p id="cut-commission-error" role="alert" className="text-sm text-danger">{COMMISSION_ERROR}</p>}
           <TextArea
             label="Observaciones"
             maxLength={500}
@@ -1987,27 +2030,27 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           />
           {cutPlan && (
             <>
-              {cutPlan.errors.length > 0 && (
-                <p role="alert" className="text-danger">
-                  {cutPlan.errors.join(" ")}
-                </p>
-              )}
-              <div className="grid gap-2 sm:grid-cols-2">
+              {/* #598: two columns read well on a phone and halve the height;
+                  the type stays the dialog's own. */}
+              <div className="grid grid-cols-2 gap-x-3 gap-y-2 sm:gap-2">
                 <StatRow label="Venta bruta">
                   <Money exact amount={pesos(cutPlan.totals.grossSaleCents)} />
                 </StatRow>
                 {/* #598 «tasa en el resumen»: the applied rate, never the point's suggestion unannounced. */}
-                <StatRow label={`Comisión (${commissionPercentText(cutRate?.rate ?? pointRate, cutRate?.decimal)}%)`}>
-                  <Money exact amount={pesos(cutPlan.totals.commissionCents)} />
+                <StatRow label={commissionInvalid ? "Comisión (revisa el porcentaje)" : `Comisión (${commissionPercentText(cutRate?.rate ?? pointRate, cutRate?.decimal)}%)`}>
+                  {/* #598: no figure that depends on a rate the operator did not write is painted as known. */}
+                  {commissionInvalid ? "—" : <Money exact amount={pesos(cutPlan.totals.commissionCents)} />}
                 </StatRow>
                 <StatRow label={`Neto para ${activeStore.name}`}>
-                  <Money exact amount={pesos(cutPlan.totals.netCents)} />
+                  {commissionInvalid ? "—" : <Money exact amount={pesos(cutPlan.totals.netCents)} />}
                 </StatRow>
                 <StatRow label="Costo vendido">
                   {cutPlan.totals.soldCostCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.soldCostCents)} />}
                 </StatRow>
                 <StatRow label="Ganancia después de comisión">
-                  {cutPlan.totals.soldCostCents === null ? (
+                  {commissionInvalid ? (
+                    "—"
+                  ) : cutPlan.totals.soldCostCents === null ? (
                     "Costo pendiente"
                   ) : (
                     <Money exact amount={pesos(cutPlan.totals.netCents - cutPlan.totals.soldCostCents)} />
@@ -2015,7 +2058,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 </StatRow>
                 {!!selection?.writeOffs?.length && (
                   <StatRow label="Resultado después de bajas">
-                    {cutPlan.totals.resultCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.resultCents)} />}
+                    {commissionInvalid ? "—" : cutPlan.totals.resultCents === null ? "Costo pendiente" : <Money exact amount={pesos(cutPlan.totals.resultCents)} />}
                   </StatRow>
                 )}
               </div>
@@ -2030,6 +2073,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         title="Retirar al almacén"
         onClose={() => setWithdrawing(false)}
         wide
+        pinnedFooter
+        pinnedNotice={
+          // #598: same as the cut — the refusal reads right above the actions.
+          withdrawError && (
+            <p ref={withdrawErrorRef} tabIndex={-1} role="alert" className="text-sm text-danger">
+              {withdrawError}
+            </p>
+          )
+        }
         footer={
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" onClick={() => setWithdrawing(false)}>
@@ -2056,11 +2108,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         }
       >
         <div className="space-y-3">
-          {withdrawError && (
-            <p ref={withdrawErrorRef} tabIndex={-1} role="alert" className="text-sm text-danger">
-              {withdrawError}
-            </p>
-          )}
           {withdrawAttempt?.snapshot && (
             <p className="text-sm text-on-surface-soft">
               No llegó la respuesta del intento anterior. Si ya se había aplicado, confirmar de nuevo no lo duplica.

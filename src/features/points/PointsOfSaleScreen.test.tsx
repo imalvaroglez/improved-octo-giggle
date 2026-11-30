@@ -2782,10 +2782,12 @@ describe("#599 comisión efectiva del corte: se confirma en cada captura", () =>
     const dialogo = abrirCaptura();
     for (const invalido of ["120", "abc", "-5", "58."]) {
       fireEvent.change(dialogo.getByLabelText("Comisión (%)"), { target: { value: invalido } });
-      expect(dialogo.getByRole("alert")).toHaveTextContent("Escribe un porcentaje entre 0 y 100.");
+      expect(dialogo.getByRole("alert")).toHaveTextContent("Escribe un porcentaje entre 0 y 100");
       expect(dialogo.getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
     }
-    expect(dialogo.queryByText(/Venta bruta/)).toBeNull();
+    // #598: what depends on the rate is never painted with another one.
+    expect(dialogo.getByText("Comisión (revisa el porcentaje)")).toBeInTheDocument();
+    expect(dialogo.queryByText(/^Comisión \(\d/)).toBeNull();
     expect(mocks.registerPointCut).not.toHaveBeenCalled();
     // Al corregir el porcentaje, el resumen y el botón vuelven.
     fireEvent.change(dialogo.getByLabelText("Comisión (%)"), { target: { value: "10" } });
@@ -3982,5 +3984,350 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
         lines: [{ productId: "p2", variantId: "v_rose", markedPriceCents: 10000, soldQty: 1 }],
       });
     });
+  });
+});
+
+describe("#597: «Vendidas» marca en Cortes cada corte que vendió esa variedad", () => {
+  const point = { id: "store_olivia__centro", storeId: "store_olivia", name: "Centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW };
+  const AMBAR = "Perfume · Ámbar";
+  const ROSA = "Perfume · Rosa";
+  function entry(id: string, variantId: string, variantColor: string, consumedQty: number): PointEntry {
+    return {
+      id, storeId: point.storeId, pointId: point.id, productId: "p1", productName: "Perfume", variantId, variantColor,
+      entryDate: "2026-11-01", quantity: 5, consumedQty, markedPriceCents: 10000, unitCostCents: 4000, createdAt: NOW, updatedAt: NOW,
+    } as PointEntry;
+  }
+  type Line = { productId: string; variantId: string; markedPriceCents: number; soldQty: number };
+  const ambar = (soldQty: number): Line => ({ productId: "p1", variantId: "v_amber", markedPriceCents: 10000, soldQty });
+  const rosa = (soldQty: number): Line => ({ productId: "p1", variantId: "v_rose", markedPriceCents: 10000, soldQty });
+  function corte(id: string, date: string, lines: Line[], extra: Record<string, unknown> = {}) {
+    return {
+      id, storeId: point.storeId, pointId: point.id, kind: "corte", effectiveDate: date, confirmedAt: `${date}T12:00:00.000Z`,
+      status: "pendiente_de_cobro", lines, totals: { netCents: 8000 * lines.reduce((sum, line) => sum + line.soldQty, 0) }, ...extra,
+    };
+  }
+  // #599: the history is a table; a marked cut reads its caption in the row right above it.
+  // (An annulled cut is hidden by default in the history: no row, no mark.)
+  const cutRow = (id: string) => document.getElementById(`cut-row-${id}`);
+  const caption = (id: string) => {
+    const above = cutRow(id)?.previousElementSibling;
+    return above && /^Vendió \d+ de /.test(above.textContent ?? "") ? above : null;
+  };
+  const marked = (id: string) => !!cutRow(id)?.classList.contains("ring-terracotta");
+
+  beforeEach(() => {
+    state.points = [point];
+    state.pointEntries = [entry("pe-amber", "v_amber", "Ámbar", 4), entry("pe-rose", "v_rose", "Rosa", 2)];
+    // Ámbar was sold by THREE cuts; one more sold Rosa only; one was annulled.
+    state.pointOperations = [
+      corte("corte_viejo", "2026-11-10", [ambar(2)]),
+      corte("corte_mixto", "2026-11-14", [ambar(1), rosa(1)]),
+      corte("corte_otra", "2026-11-16", [rosa(1)]),
+      corte("corte_anulado", "2026-11-18", [ambar(3)], { status: "anulado" }),
+      corte("corte_reciente", "2026-11-20", [ambar(1)]),
+    ] as never;
+    state.pointExhibitors = [];
+    vi.clearAllMocks();
+  });
+
+  /** «Vendidas» → the link of the Ámbar row, as the operator taps it. */
+  async function seguirElVinculo() {
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    fireEvent.change(screen.getByLabelText("Ver"), { target: { value: "vendidas" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "4 vendidas" })[0]);
+    await waitFor(() => expect(cutRow("corte_reciente")!).toHaveFocus());
+  }
+
+  it("llega con el foco en el último corte y TODOS los que vendieron esa variedad marcados, cada uno con lo que vendió", async () => {
+    await seguirElVinculo();
+
+    // The list names neither product nor pieces by itself: the mark says both.
+    expect(marked("corte_viejo")).toBe(true);
+    expect(caption("corte_viejo")).toHaveTextContent(`Vendió 2 de ${AMBAR}`);
+    expect(marked("corte_mixto")).toBe(true);
+    expect(caption("corte_mixto")).toHaveTextContent(`Vendió 1 de ${AMBAR}`);
+    expect(marked("corte_reciente")).toBe(true);
+    expect(caption("corte_reciente")).toHaveTextContent(`Vendió 1 de ${AMBAR}`);
+    // The mark is a theme token, not a hard-coded colour.
+    for (const id of ["corte_viejo", "corte_mixto", "corte_reciente"]) expect(cutRow(id)).toHaveClass("bg-terracotta-soft");
+    // Another variety's cut and the annulled one stay as they were.
+    expect(marked("corte_otra")).toBe(false);
+    expect(caption("corte_otra")).toBeNull();
+    expect(marked("corte_anulado")).toBe(false);
+    expect(caption("corte_anulado")).toBeNull();
+    // The focus stays where it was: the most recent cut that sold the variety.
+    expect(cutRow("corte_reciente")!).toHaveFocus();
+  });
+
+  it("actuar sobre un corte retira SU marca; salir de la pestaña retira las demás", async () => {
+    await seguirElVinculo();
+
+    fireEvent.click(within(cutRow("corte_mixto")!).getByRole("button", { name: "Corregir corte" }));
+    expect(marked("corte_mixto")).toBe(false);
+    expect(caption("corte_mixto")).toBeNull();
+    expect(marked("corte_viejo")).toBe(true);
+    expect(marked("corte_reciente")).toBe(true);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Corregir corte" })).getByRole("button", { name: "Cancelar" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Corregir corte" })).toBeNull());
+    // Closing the dialog without acting again does not bring the mark back.
+    expect(marked("corte_mixto")).toBe(false);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Inventario" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    expect(screen.getByRole("tab", { name: "Cortes", selected: true })).toBeInTheDocument();
+    for (const id of ["corte_viejo", "corte_reciente"]) {
+      expect(marked(id)).toBe(false);
+      expect(caption(id)).toBeNull();
+    }
+  });
+
+  it("seguir el vínculo de otra variedad marca SUS cortes y sustituye las marcas anteriores", async () => {
+    await seguirElVinculo();
+    expect(marked("corte_viejo")).toBe(true);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Inventario" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "2 vendidas" })[0]);
+    await waitFor(() => expect(cutRow("corte_otra")!).toHaveFocus());
+    expect(marked("corte_otra")).toBe(true);
+    expect(caption("corte_otra")).toHaveTextContent(`Vendió 1 de ${ROSA}`);
+    expect(marked("corte_mixto")).toBe(true);
+    expect(caption("corte_mixto")).toHaveTextContent(`Vendió 1 de ${ROSA}`);
+    // The cuts that sold Ámbar only are no longer marked.
+    for (const id of ["corte_viejo", "corte_reciente", "corte_anulado"]) {
+      expect(marked(id)).toBe(false);
+      expect(caption(id)).toBeNull();
+    }
+  });
+
+  it("entrar a Cortes por la pestaña no marca ningún corte", async () => {
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    expect(await screen.findByRole("tab", { name: "Cortes", selected: true })).toBeInTheDocument();
+    await waitFor(() => expect(cutRow("corte_reciente")!).toBeInTheDocument());
+    for (const id of ["corte_viejo", "corte_mixto", "corte_otra", "corte_anulado", "corte_reciente"]) {
+      expect(marked(id)).toBe(false);
+      expect(caption(id)).toBeNull();
+    }
+  });
+});
+
+describe("#598: la comisión que no es un porcentaje es un error y bloquea el corte", () => {
+  const point = { id: "store_olivia__sur", storeId: "store_olivia", name: "Sur", active: true, commissionRate: 0.25, createdAt: NOW, updatedAt: NOW };
+  const FILA = "Perfume · Ámbar";
+  const ERROR = "Escribe un porcentaje entre 0 y 100, por ejemplo 20 o 12.5.";
+  beforeEach(() => {
+    state.points = [point];
+    state.pointEntries = [{
+      id: "pe-a", storeId: point.storeId, pointId: point.id, productId: "p1", productName: "Perfume", variantId: "v_amber", variantColor: "Ámbar",
+      entryDate: "2026-11-01", quantity: 5, consumedQty: 0, markedPriceCents: 10000, unitCostCents: 4000, createdAt: NOW, updatedAt: NOW,
+    } as PointEntry];
+    state.pointOperations = [];
+    state.pointExhibitors = [];
+    vi.clearAllMocks();
+  });
+  function abrirCorte() {
+    mount();
+    fireEvent.click(screen.getByText("Sur"));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    return screen.getByRole("dialog", { name: "Registrar corte" });
+  }
+
+  it("«veinte» se marca como error junto al campo, deshabilita «Confirmar corte» y no envía nada; «12,5» confirma con 12.5 %", async () => {
+    const dialogo = abrirCorte();
+    const campo = within(dialogo).getByLabelText("Comisión (%)");
+    const confirmar = () => within(dialogo).getByRole("button", { name: "Confirmar corte" });
+    // A fresh capture proposes the point's rate.
+    expect(campo).toHaveValue("25");
+    expect(confirmar()).toBeEnabled();
+
+    fireEvent.change(campo, { target: { value: "veinte" } });
+    expect(campo).toHaveAttribute("aria-invalid", "true");
+    expect(within(dialogo).getByText(ERROR)).toBeInTheDocument();
+    expect(campo).toHaveAccessibleDescription(ERROR);
+    expect(confirmar()).toBeDisabled();
+    fireEvent.click(confirmar());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.registerPointCut).not.toHaveBeenCalled();
+
+    // Out of range is the same error.
+    fireEvent.change(campo, { target: { value: "120" } });
+    expect(confirmar()).toBeDisabled();
+
+    fireEvent.change(campo, { target: { value: "12,5" } });
+    expect(campo).not.toHaveAttribute("aria-invalid");
+    expect(within(dialogo).queryByText(ERROR)).toBeNull();
+    expect(within(dialogo).getByText("Comisión (12.5%)")).toBeInTheDocument();
+    expect(confirmar()).toBeEnabled();
+    fireEvent.click(confirmar());
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
+    expect(mocks.registerPointCut.mock.calls[0][0]).toMatchObject({ commissionRate: 0.125 });
+  });
+
+  it("vacía: se aplica la comisión del punto, y el campo y el resumen dicen cuál es", async () => {
+    const dialogo = abrirCorte();
+    const campo = within(dialogo).getByLabelText("Comisión (%)");
+    const confirmar = () => within(dialogo).getByRole("button", { name: "Confirmar corte" });
+    expect(within(dialogo).queryByText(/En blanco se aplica/)).toBeNull();
+    fireEvent.change(campo, { target: { value: "" } });
+    expect(campo).not.toHaveAttribute("aria-invalid");
+    expect(within(dialogo).getByText("En blanco se aplica la del punto: 25%.")).toBeInTheDocument();
+    expect(within(dialogo).getByText("Comisión (25%)")).toBeInTheDocument();
+    expect(confirmar()).toBeEnabled();
+    fireEvent.click(confirmar());
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
+    expect(mocks.registerPointCut.mock.calls[0][0]).toMatchObject({ commissionRate: 0.25 });
+  });
+
+  it("mientras el porcentaje no es válido, el resumen no se atribuye ninguna tasa ni pinta importes con otra", () => {
+    const dialogo = abrirCorte();
+    // Con una tasa válida, las cifras que dependen de ella sí se leen.
+    const cifra = (etiqueta: RegExp | string) => within(dialogo).getByText(etiqueta).closest("div")!;
+    expect(cifra(/^Comisión \(\d/)).toHaveTextContent(/\$\d/);
+    expect(cifra(/^Neto para /)).toHaveTextContent(/\$\d/);
+
+    fireEvent.change(within(dialogo).getByLabelText("Comisión (%)"), { target: { value: "veinte" } });
+    expect(within(dialogo).getByText("Comisión (revisa el porcentaje)")).toBeInTheDocument();
+    expect(within(dialogo).queryByText(/^Comisión \(\d/)).toBeNull();
+    // Ni la comisión, ni el neto, ni la ganancia se pintan con una tasa que la operadora no escribió.
+    for (const etiqueta of [/^Comisión \(revisa/, /^Neto para /, /^Ganancia después de comisión/]) {
+      expect(cifra(etiqueta), String(etiqueta)).toHaveTextContent(/—$/);
+    }
+    // La venta bruta y el costo no dependen de la tasa: se siguen leyendo.
+    expect(cifra("Venta bruta")).toHaveTextContent(/\$\d/);
+    expect(cifra("Costo vendido")).toHaveTextContent(/\$\d/);
+
+    // Al corregir el porcentaje, las cifras vuelven.
+    fireEvent.change(within(dialogo).getByLabelText(/^Comisión \(%\)/), { target: { value: "12,5" } });
+    expect(cifra("Comisión (12.5%)")).toHaveTextContent(/\$\d/);
+    expect(cifra(/^Neto para /)).toHaveTextContent(/\$\d/);
+  });
+});
+
+describe("#598: las acciones del corte y del retiro quedan siempre al alcance", () => {
+  const point = { id: "store_olivia__norte", storeId: "store_olivia", name: "Norte", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW };
+  const FILA = "Perfume · Ámbar";
+  const rechazoDelServidor = (mensaje: string) =>
+    Object.assign(new Error(`${mensaje} [400]`), { code: "functions/failed-precondition" });
+  beforeEach(() => {
+    state.points = [point];
+    state.pointEntries = [{
+      id: "pe-a", storeId: point.storeId, pointId: point.id, productId: "p1", productName: "Perfume", variantId: "v_amber", variantColor: "Ámbar",
+      entryDate: "2026-11-01", quantity: 5, consumedQty: 0, markedPriceCents: 10000, unitCostCents: 4000, createdAt: NOW, updatedAt: NOW,
+    } as PointEntry];
+    state.pointOperations = [];
+    state.pointExhibitors = [];
+    vi.clearAllMocks();
+  });
+  function abrirFicha() {
+    mount();
+    fireEvent.click(screen.getByText("Norte"));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` }));
+  }
+  function abrirCorte() {
+    abrirFicha();
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    return screen.getByRole("dialog", { name: "Registrar corte" });
+  }
+  function abrirRetiro() {
+    abrirFicha();
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    return screen.getByRole("dialog", { name: "Retirar al almacén" });
+  }
+  /** La estructura de pie fijo (jsdom no mide): el diálogo es una columna, sólo
+   * el contenido desplaza y las acciones quedan fuera de ese desplazamiento. */
+  function pieFijo(dialogo: HTMLElement, accion: string) {
+    const boton = within(dialogo).getByRole("button", { name: accion });
+    expect(dialogo).toHaveClass("flex", "flex-col", "overflow-hidden");
+    expect(dialogo).not.toHaveClass("overflow-y-auto");
+    const cuerpos = [...dialogo.querySelectorAll<HTMLElement>(":scope > .overflow-y-auto")];
+    expect(cuerpos).toHaveLength(1);
+    const cuerpo = cuerpos[0];
+    expect(cuerpo).not.toContainElement(boton);
+    const pie = boton.closest("[data-dialog-footer]") as HTMLElement | null;
+    expect(pie).not.toBeNull();
+    expect(pie!.parentElement).toBe(dialogo);
+    expect(pie).toBe(dialogo.lastElementChild);
+    expect(pie).toHaveClass("shrink-0");
+    return { boton, cuerpo, pie: pie! };
+  }
+
+  it("el diálogo del corte fija sus acciones al pie y sólo desplaza el contenido", () => {
+    const dialogo = abrirCorte();
+    const { cuerpo, pie } = pieFijo(dialogo, "Confirmar corte");
+    for (const nombre of ["Volver a selección", "Cancelar operación", "Confirmar corte"]) {
+      expect(pie).toContainElement(within(dialogo).getByRole("button", { name: nombre }));
+    }
+    // La captura vive en la parte que desplaza: piezas, fecha, comisión, observaciones y resumen.
+    expect(cuerpo).toContainElement(within(cuerpo).getByText("1 × $100.00"));
+    expect(cuerpo).toContainElement(within(cuerpo).getByLabelText("Fecha efectiva"));
+    expect(cuerpo).toContainElement(within(cuerpo).getByLabelText("Comisión (%)"));
+    expect(cuerpo).toContainElement(within(cuerpo).getByLabelText("Observaciones"));
+    expect(cuerpo).toContainElement(within(cuerpo).getByText("Comisión (20%)"));
+  });
+
+  it("el resumen se lee en dos columnas también en teléfono, sin encoger la letra", () => {
+    const dialogo = abrirCorte();
+    const etiqueta = within(dialogo).getByText("Venta bruta");
+    const cuadricula = etiqueta.closest(".grid") as HTMLElement;
+    expect(cuadricula).toHaveClass("grid-cols-2");
+    // Etiqueta y cifra conservan las clases del sistema de diseño.
+    expect(etiqueta).toHaveClass("text-[11px]");
+    expect(within(cuadricula).getByText("$100.00")).toHaveClass("serif-display", "tnum");
+  });
+
+  it("el rechazo de la confirmación se lee junto a «Confirmar corte», en el pie que no desplaza", async () => {
+    mocks.registerPointCut.mockRejectedValueOnce(
+      rechazoDelServidor("Cambió el inventario del corte. Vuelve a la selección y revisa las piezas antes de confirmar.")
+    );
+    const dialogo = abrirCorte();
+    const { cuerpo, pie } = pieFijo(dialogo, "Confirmar corte");
+    fireEvent.change(within(cuerpo).getByLabelText("Comisión (%)"), { target: { value: "25" } });
+    fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
+
+    const motivo = await within(dialogo).findByRole("alert");
+    expect(motivo).toHaveTextContent("Cambió el inventario del corte. Vuelve a la selección y revisa las piezas antes de confirmar.");
+    expect(pie).toContainElement(motivo);
+    expect(cuerpo).not.toContainElement(motivo);
+    expect(motivo).toHaveFocus();
+    expect(within(dialogo).getByRole("button", { name: "Confirmar corte" })).toBeEnabled();
+    expect(within(cuerpo).getByLabelText("Comisión (%)")).toHaveValue("25");
+  });
+
+  it("lo que bloquea confirmar también se lee en el pie: una fecha anterior a la entrega deja sin piezas", () => {
+    const dialogo = abrirCorte();
+    const { cuerpo, pie } = pieFijo(dialogo, "Confirmar corte");
+    expect(within(dialogo).queryByRole("alert")).toBeNull();
+    fireEvent.change(within(cuerpo).getByLabelText("Fecha efectiva"), { target: { value: "2026-10-15" } });
+
+    const motivo = within(dialogo).getByRole("alert");
+    expect(motivo).toHaveTextContent("No hay suficientes piezas a ese precio para vender 1: faltan 1.");
+    expect(pie).toContainElement(motivo);
+    expect(cuerpo).not.toContainElement(motivo);
+    expect(within(dialogo).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
+  });
+
+  it("el diálogo del retiro fija sus acciones igual y su rechazo se lee junto a «Confirmar retiro»", async () => {
+    mocks.withdrawFromPoint.mockRejectedValueOnce(
+      rechazoDelServidor("Cambió el inventario del retiro. Vuelve a la selección y revisa las piezas.")
+    );
+    const dialogo = abrirRetiro();
+    const { cuerpo, pie } = pieFijo(dialogo, "Confirmar retiro");
+    for (const nombre of ["Volver a selección", "Cancelar operación", "Confirmar retiro"]) {
+      expect(pie).toContainElement(within(dialogo).getByRole("button", { name: nombre }));
+    }
+    expect(cuerpo).toContainElement(within(cuerpo).getByText(/Perfume · Ámbar × 1/));
+    fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar retiro" }));
+
+    const motivo = await within(dialogo).findByRole("alert");
+    expect(motivo).toHaveTextContent("Cambió el inventario del retiro. Vuelve a la selección y revisa las piezas.");
+    expect(pie).toContainElement(motivo);
+    expect(cuerpo).not.toContainElement(motivo);
+    expect(motivo).toHaveFocus();
+    expect(within(dialogo).getByRole("button", { name: "Confirmar retiro" })).toBeEnabled();
   });
 });

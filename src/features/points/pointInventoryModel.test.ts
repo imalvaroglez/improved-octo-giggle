@@ -9,6 +9,7 @@ import {
   costSummaryText,
   moneyRangeText,
   resolveSelection,
+  soldInCorte,
   splitPricesOf,
 } from "./pointInventoryModel";
 import type { PointEntry, PointOperation } from "../../types";
@@ -114,6 +115,34 @@ describe("buildInventoryRows · #597 consolidación por variante", () => {
     // The annulled corte's 3 pieces NEVER count; only the active same-dimension sale.
     expect(row.soldQty).toBe(2);
     expect(row.lastSoldCorteId).toBe("c_activo_1");
+  });
+});
+
+describe("soldInCorte · lo que un corte vendió de una variedad (#597)", () => {
+  const cafe = { productId: "p_cartera", variantId: "v-cafe" } as const;
+
+  it("suma las líneas de la misma variedad a cualquier precio; las demás variedades no cuentan", () => {
+    const mixto = corte("c_mixto", [
+      { ...cafe, markedPriceCents: 21500, soldQty: 1 },
+      { productId: "p_cartera", variantId: "v-negro", markedPriceCents: 21500, soldQty: 2 },
+      { ...cafe, markedPriceCents: 22000, soldQty: 2 },
+    ]);
+    expect(soldInCorte(mixto, "p_cartera", "v-cafe")).toBe(3);
+    expect(soldInCorte(mixto, "p_cartera", "v-negro")).toBe(2);
+    expect(soldInCorte(mixto, "p_cartera", "v-azul")).toBe(0);
+    expect(soldInCorte(mixto, "otro_producto", "v-cafe")).toBe(0);
+  });
+
+  it("un corte anulado no vendió nada: sus piezas volvieron", () => {
+    const anulado = corte("c_anulado", [{ ...cafe, markedPriceCents: 21500, soldQty: 3 }], { status: "anulado" });
+    expect(soldInCorte(anulado, "p_cartera", "v-cafe")).toBe(0);
+  });
+
+  it("un producto sin variantes se identifica sólo por su producto", () => {
+    const simple = corte("c_simple", [{ productId: "p_bolsa", markedPriceCents: 32000, soldQty: 1 }]);
+    expect(soldInCorte(simple, "p_bolsa")).toBe(1);
+    expect(soldInCorte(simple, "p_bolsa", "v-alguna")).toBe(0);
+    expect(soldInCorte(corte("c_sin_lineas", []), "p_bolsa")).toBe(0);
   });
 });
 
