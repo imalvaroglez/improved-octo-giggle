@@ -2830,6 +2830,26 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       // Al volver no queda selección: no hay nada que confirmar hasta capturar de nuevo.
       fireEvent.click(within(dialogo).getByRole("button", { name: "Volver a selección" }));
       expect(screen.queryByRole("button", { name: "Registrar corte" })).toBeNull();
+      const primeraIntencion = mocks.registerPointCut.mock.calls[0][0].intentId;
+
+      // Vuelven las piezas y captura OTRA venta: empieza de cero — otra intención, la fecha de hoy,
+      // la comisión del punto y sin observaciones ajenas.
+      state.pointEntries = [...perfume(), ...broche()];
+      repintar();
+      fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${BROCHE}` }));
+      fireEvent.change(campo(`Piezas de ${BROCHE} a $50`), { target: { value: "1" } });
+      fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+      const nueva = screen.getByRole("dialog", { name: "Registrar corte" });
+      fireEvent.change(within(nueva).getByLabelText("Observaciones"), { target: { value: "Cierre del día" } });
+      mocks.registerPointCut.mockResolvedValueOnce({ registered: true, totals: { netCents: 4000 } });
+      fireEvent.click(within(nueva).getByRole("button", { name: "Confirmar corte" }));
+      await screen.findByText(/Corte registrado/i);
+      const segunda = mocks.registerPointCut.mock.calls[1][0];
+      expect(segunda.intentId).toMatch(/^[0-9a-z-]{10,}$/);
+      expect(segunda.intentId).not.toBe(primeraIntencion);
+      expect(segunda.effectiveDate).toBe(todayIso());
+      expect(segunda.commissionRate).toBe(0.2);
+      expect(segunda.observations).toBe("Cierre del día");
     });
 
     it("retiro: si la selección se va entera con el diálogo abierto, la confirmación lleva su intención", async () => {
