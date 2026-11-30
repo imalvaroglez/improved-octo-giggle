@@ -1827,18 +1827,21 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         pinnedNotice={
           // #598: the actions stay pinned; the reason that blocks or refused
           // the cut reads right above them, never scrolled out of sight.
-          <>
-            {cutError && (
-              <p ref={cutErrorRef} tabIndex={-1} role="alert" className="text-sm text-danger">
-                {cutError}
-              </p>
-            )}
-            {cutPlan && cutPlan.errors.length > 0 && (
-              <p role="alert" className="text-sm text-danger">
-                {cutPlan.errors.join(" ")}
-              </p>
-            )}
-          </>
+          // Nothing to read → null: the flag above is what pins the actions.
+          cutError || cutPlan?.errors.length ? (
+            <>
+              {cutError && (
+                <p ref={cutErrorRef} tabIndex={-1} role="alert" className="text-sm text-danger">
+                  {cutError}
+                </p>
+              )}
+              {cutPlan && cutPlan.errors.length > 0 && (
+                <p role="alert" className="text-sm text-danger">
+                  {cutPlan.errors.join(" ")}
+                </p>
+              )}
+            </>
+          ) : null
         }
         footer={
           <div className="flex flex-wrap justify-end gap-2">
