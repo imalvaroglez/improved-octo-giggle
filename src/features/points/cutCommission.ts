@@ -6,7 +6,7 @@ import { commissionFromPercent } from "../../lib/pointCutCommission";
 
 export type CommissionInput =
   | { kind: "suggested" }
-  | { kind: "rate"; rate: number; pct: number }
+  | { kind: "rate" }
   | { kind: "invalid" };
 
 /** Said under the field while its text is not a rate. */
@@ -19,5 +19,5 @@ export function readCommission(text: string): CommissionInput {
   if (raw === "") return { kind: "suggested" };
   const fraction = commissionFromPercent(raw);
   if (!fraction) return { kind: "invalid" };
-  return { kind: "rate", rate: fraction.rate, pct: Number(raw.replace(",", ".")) };
+  return { kind: "rate" };
 }
