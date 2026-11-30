@@ -91,6 +91,11 @@ export function PendingAttemptNotice({ what, onReview }: { what: "corte" | "reti
   );
 }
 
+/** How a notice names a variety: its colour when it has one, else its product. */
+function shortName(row: InventoryRow): string {
+  return row.variantColor?.trim() || row.productName;
+}
+
 export function PointInventory({
   entries,
   operations,
@@ -159,6 +164,7 @@ export function PointInventory({
   }, [clearSignal]);
 
   const rows = useMemo(() => buildInventoryRows(entries, operations), [entries, operations]);
+  const rowsByKey = useMemo(() => new Map(rows.map((row) => [row.key, row])), [rows]);
 
   // Names of the rows the operator has seen: a row that vanishes entirely
   // (its entries were withdrawn) must still be nameable in the notice.
@@ -201,16 +207,44 @@ export function PointInventory({
     if (ranOutRows.length === 0) return;
     setExpanded((prev) => (ranOutRows.every((key) => prev[key]) ? prev : { ...prev, ...Object.fromEntries(ranOutRows.map((key) => [key, true])) }));
   }, [ranOutRows]);
+  // A multi-price row with pieces not yet priced: the split is what stands
+  // between the operator and the cut (#598). It opens by itself and comes into
+  // view above the bar — UX: the bar hid the very fields the notice asks for.
+  const splitNeededRows = useMemo(() => {
+    const byKey = new Map(rows.map((row) => [row.key, row]));
+    return Object.keys(qty).filter((key) => {
+      const row = byKey.get(key);
+      if (!row || row.available <= 0 || row.distinctPrices.length <= 1) return false;
+      const pieces = Number(qty[key]);
+      if (!Number.isSafeInteger(pieces) || pieces <= 0) return false;
+      const assigned = Object.entries(byPrice[key] ?? {}).reduce(
+        (sum, [price, text]) => (row.distinctPrices.includes(Number(price)) ? sum + (Number(text) || 0) : sum), 0);
+      return pieces > assigned;
+    });
+  }, [rows, qty, byPrice]);
+  useEffect(() => {
+    if (splitNeededRows.length === 0) return;
+    setExpanded((prev) => (splitNeededRows.every((key) => prev[key]) ? prev : { ...prev, ...Object.fromEntries(splitNeededRows.map((key) => [key, true])) }));
+  }, [splitNeededRows]);
   // …and its field is brought into view when it appears BEHIND the sticky bar
   // or the nav (a phone with a long list): the alert says what happened; the
   // quantity and «Quitar» must be in reach without a hunt. Once per price —
   // afterwards the scroll belongs to the operator.
   useEffect(() => {
+    // A split episode that ended may come again (more pieces): its block is
+    // brought once more the next time it is needed.
+    for (const id of broughtIntoView.current) {
+      if (id.endsWith("|split") && !splitNeededRows.some((key) => `${key}|split` === id)) broughtIntoView.current.delete(id);
+    }
     const section = sectionRef.current;
-    if (!section || ranOutRows.length === 0) return;
+    if (!section || (ranOutRows.length === 0 && splitNeededRows.length === 0)) return;
     const limit = (section.querySelector<HTMLElement>(".sticky")?.getBoundingClientRect().top ?? window.innerHeight) - 8;
-    for (const element of section.querySelectorAll<HTMLElement>("[data-ran-out-price]")) {
-      const id = `${element.dataset.ranOutRow}|${element.dataset.ranOutPrice}`;
+    for (const element of section.querySelectorAll<HTMLElement>("[data-ran-out-price], [data-split-fields]")) {
+      const splitRow = element.dataset.splitFields;
+      // Only a split that is still needed comes into view; a complete one
+      // stays where the operator left it.
+      if (splitRow !== undefined && !splitNeededRows.includes(splitRow)) continue;
+      const id = splitRow !== undefined ? `${splitRow}|split` : `${element.dataset.ranOutRow}|${element.dataset.ranOutPrice}`;
       // Both layouts render the row; only one is on screen.
       if (broughtIntoView.current.has(id) || element.getClientRects().length === 0) continue;
       broughtIntoView.current.add(id);
@@ -219,7 +253,7 @@ export function PointInventory({
       // viewport: on a small phone the bar and the nav take a third of it.
       if (box.top < 0 || box.bottom > limit) window.scrollBy({ top: box.top - (limit - box.height) / 2, behavior: "smooth" });
     }
-  }, [ranOutRows, expanded]);
+  }, [ranOutRows, expanded, splitNeededRows]);
 
   // The search reads like the list's (#574): no case or accent distinction.
   const visibleRows = useMemo(() => {
@@ -411,7 +445,7 @@ export function PointInventory({
     return (
       <div className="space-y-2 rounded-xl bg-paper p-3 ring-1 ring-edge">
         {split ? (
-          <div className="space-y-2">
+          <div className="space-y-2" data-split-fields={row.key}>
             <p className="text-xs font-semibold text-on-surface">¿A qué precio van las piezas?</p>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {splitPricesOf(row, captured).map((priceCents) => {
@@ -429,6 +463,7 @@ export function PointInventory({
                           inputMode="numeric"
                           placeholder="0"
                           value={captured[String(priceCents)] ?? ""}
+                          onFocus={(e) => e.currentTarget.select()}
                           onChange={(e) => setPriceQty(row.key, priceCents, e.target.value)}
                         />
                       </div>
@@ -453,6 +488,7 @@ export function PointInventory({
                     inputMode="numeric"
                     placeholder="0"
                     value={byPrice[row.key]?.[String(priceCents)] ?? ""}
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) => setPriceQty(row.key, priceCents, e.target.value)}
                   />
                 );
@@ -495,6 +531,9 @@ export function PointInventory({
           inputMode="numeric"
           placeholder="1"
           value={qty[row.key] ?? ""}
+          // The proposed 1 is a starting point, not a prefix: focusing selects it,
+          // so typing 2 leaves 2 (never 12).
+          onFocus={(e) => e.currentTarget.select()}
           onChange={(e) => setRowQty(row.key, e.target.value)}
         />
       </div>
@@ -740,7 +779,9 @@ export function PointInventory({
               <p role="alert" className="mt-1 text-xs text-danger">{selection.problems.join(" ")}</p>
             ) : selection.unpricedUnits > 0 ? (
               <p className="mt-1 text-xs text-on-surface-soft">
-                Reparte la cantidad entre los precios para registrar el corte.
+                {splitNeededRows.length === 1
+                  ? `${shortName(rowsByKey.get(splitNeededRows[0]!)!)}: reparte la cantidad entre los precios para registrar el corte.`
+                  : `Reparte la cantidad entre los precios${splitNeededRows.length > 1 ? ` de ${splitNeededRows.length} variedades` : ""} para registrar el corte.`}
               </p>
             ) : null}
           </div>
