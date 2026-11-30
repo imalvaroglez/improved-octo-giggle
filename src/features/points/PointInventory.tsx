@@ -268,6 +268,9 @@ export function PointInventory({
     // Measured once the layout settled: the bar may have just grown.
     const frame = requestAnimationFrame(() => {
       const limit = (section.querySelector<HTMLElement>(".sticky")?.getBoundingClientRect().top ?? window.innerHeight) - 8;
+      // The phone's fixed header: what is placed "in view" starts under it, not behind it.
+      const header = document.querySelector<HTMLElement>("header.sticky");
+      const top = header && header.getClientRects().length > 0 ? header.getBoundingClientRect().bottom + 8 : 0;
       for (const element of section.querySelectorAll<HTMLElement>("[data-ran-out-price], [data-split-fields]")) {
         const splitRow = element.dataset.splitFields;
         // Only a split that is still needed comes into view; a complete one
@@ -279,10 +282,18 @@ export function PointInventory({
         // Both layouts render the row; only one is on screen.
         if (broughtIntoView.current.has(id) || element.getClientRects().length === 0) continue;
         broughtIntoView.current.add(id);
-        const box = element.getBoundingClientRect();
-        // Centred in the space that is FREE above the bar — not in the whole
-        // viewport: on a small phone the bar and the nav take a third of it.
-        if (box.top < 0 || box.bottom > limit) window.scrollBy({ top: box.top - (limit - box.height) / 2, behavior: "smooth" });
+        // The whole phone row (name, «Piezas» and its split) when it fits; else the block itself.
+        const card = splitRow !== undefined
+          ? [...section.querySelectorAll<HTMLElement>("[data-row-card]")].find((node) => node.dataset.rowCard === splitRow)
+          : undefined;
+        const box = card && card.getClientRects().length > 0 && card.getBoundingClientRect().height <= limit - top
+          ? card.getBoundingClientRect()
+          : element.getBoundingClientRect();
+        // Centred in the space that is FREE between the header and the bar — not
+        // in the whole viewport: on a small phone both take a third of it.
+        if (box.top < top || box.bottom > limit) {
+          window.scrollBy({ top: box.top - ((top + limit) / 2 - box.height / 2), behavior: "smooth" });
+        }
       }
     });
     return () => cancelAnimationFrame(frame);
@@ -734,7 +745,7 @@ export function PointInventory({
             {visibleRows.map((row) => {
               const checked = isChecked(row.key);
               return (
-                <div key={row.key} className="border-b border-rule pb-2 last:border-0">
+                <div key={row.key} data-row-card={row.key} className="border-b border-rule pb-2 last:border-0">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <CheckboxField

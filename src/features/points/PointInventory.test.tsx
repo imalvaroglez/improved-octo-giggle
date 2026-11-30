@@ -550,7 +550,7 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     }
   });
 
-  it("al pedir el reparto entre dos precios, la fila se abre sola y sus campos se traen al espacio libre encima de la barra (una vez por episodio); el aviso nombra la variedad", async () => {
+  it("al pedir el reparto entre dos precios, la fila se abre sola y el renglón entero sube al espacio libre entre el encabezado y la barra (una vez por cantidad); el aviso nombra la variedad", async () => {
     // jsdom no tiene layout: se simula dónde cae el reparto respecto de la barra pegajosa.
     const proto = HTMLElement.prototype as unknown as {
       getClientRects: () => { length: number };
@@ -560,12 +560,17 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     let split = { top: 820, bottom: 960 }; // debajo de la barra
     proto.getClientRects = () => [{}];
     proto.getBoundingClientRect = function (this: HTMLElement) {
-      const { top, bottom } = this.classList.contains("sticky")
-        ? { top: 500, bottom: 700 }
-        : this.dataset.splitFields !== undefined ? split : { top: 100, bottom: 140 };
+      const { top, bottom } = this.tagName === "HEADER"
+        ? { top: 0, bottom: 66 }
+        : this.classList.contains("sticky") ? { top: 500, bottom: 700 }
+        : this.dataset.splitFields !== undefined || this.dataset.rowCard !== undefined ? split : { top: 100, bottom: 140 };
       return { top, bottom, x: 0, y: top, left: 0, right: 0, width: 0, height: bottom - top, toJSON: () => ({}) } as DOMRect;
     };
     const scroll = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    // El encabezado fijo del teléfono: lo que sube «a la vista» empieza debajo de él.
+    const header = document.createElement("header");
+    header.className = "sticky";
+    document.body.appendChild(header);
     try {
       const props = { operations: [], onRegisterCut: vi.fn(), onWithdraw: vi.fn(), onViewCut: vi.fn() };
       const label = "Cartera de piel";
@@ -574,7 +579,8 @@ describe("PointInventory · inventario consolidado (#597)", () => {
 
       // Al marcarla propone 1 pieza sin precio: el reparto ya está abierto y sube al espacio libre encima de la barra, UNA vez.
       await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
-      expect(scroll.mock.calls[0][0]).toEqual({ top: 820 - (492 - 140) / 2, behavior: "smooth" });
+      // El renglón entero (140 de alto) centrado en el espacio libre: entre el encabezado (66 + 8) y la barra (500 − 8).
+      expect(scroll.mock.calls[0][0]).toEqual({ top: 820 - ((74 + 492) / 2 - 140 / 2), behavior: "smooth" });
       expect(screen.getByText("Cartera de piel: reparte la cantidad entre los precios para registrar el corte.")).toBeInTheDocument();
       expect(screen.getByText("Cartera de piel: reparte la cantidad entre los precios para registrar el corte.")).toBeInTheDocument();
 
@@ -590,8 +596,10 @@ describe("PointInventory · inventario consolidado (#597)", () => {
       split = { top: 830, bottom: 980 };
       fireEvent.change(rowQty(label), { target: { value: "3" } });
       await waitFor(() => expect(scroll).toHaveBeenCalledTimes(3));
+      expect(scroll.mock.calls[2][0]).toEqual({ top: 830 - ((74 + 492) / 2 - 150 / 2), behavior: "smooth" });
       expect(screen.getByText("Cartera de piel: reparte la cantidad entre los precios para registrar el corte.")).toBeInTheDocument();
     } finally {
+      header.remove();
       proto.getClientRects = originals.rects;
       proto.getBoundingClientRect = originals.box;
       scroll.mockRestore();
