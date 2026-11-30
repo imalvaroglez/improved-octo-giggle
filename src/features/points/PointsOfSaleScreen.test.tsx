@@ -3232,3 +3232,127 @@ describe("#598: la comisión que no es un porcentaje es un error y bloquea el co
     expect(within(dialogo).queryByText(/^Comisión \(\d/)).toBeNull();
   });
 });
+
+describe("#598: las acciones del corte y del retiro quedan siempre al alcance", () => {
+  const point = { id: "store_olivia__norte", storeId: "store_olivia", name: "Norte", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW };
+  const FILA = "Perfume · Ámbar";
+  const rechazoDelServidor = (mensaje: string) =>
+    Object.assign(new Error(`${mensaje} [400]`), { code: "functions/failed-precondition" });
+  beforeEach(() => {
+    state.points = [point];
+    state.pointEntries = [{
+      id: "pe-a", storeId: point.storeId, pointId: point.id, productId: "p1", productName: "Perfume", variantId: "v_amber", variantColor: "Ámbar",
+      entryDate: "2026-11-01", quantity: 5, consumedQty: 0, markedPriceCents: 10000, unitCostCents: 4000, createdAt: NOW, updatedAt: NOW,
+    } as PointEntry];
+    state.pointOperations = [];
+    state.pointExhibitors = [];
+    vi.clearAllMocks();
+  });
+  function abrirFicha() {
+    mount();
+    fireEvent.click(screen.getByText("Norte"));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` }));
+  }
+  function abrirCorte() {
+    abrirFicha();
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    return screen.getByRole("dialog", { name: "Registrar corte" });
+  }
+  function abrirRetiro() {
+    abrirFicha();
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    return screen.getByRole("dialog", { name: "Retirar al almacén" });
+  }
+  /** La estructura de pie fijo (jsdom no mide): el diálogo es una columna, sólo
+   * el contenido desplaza y las acciones quedan fuera de ese desplazamiento. */
+  function pieFijo(dialogo: HTMLElement, accion: string) {
+    const boton = within(dialogo).getByRole("button", { name: accion });
+    expect(dialogo).toHaveClass("flex", "flex-col", "overflow-hidden");
+    expect(dialogo).not.toHaveClass("overflow-y-auto");
+    const cuerpos = [...dialogo.querySelectorAll<HTMLElement>(":scope > .overflow-y-auto")];
+    expect(cuerpos).toHaveLength(1);
+    const cuerpo = cuerpos[0];
+    expect(cuerpo).not.toContainElement(boton);
+    const pie = boton.closest("[data-dialog-footer]") as HTMLElement | null;
+    expect(pie).not.toBeNull();
+    expect(pie!.parentElement).toBe(dialogo);
+    expect(pie).toBe(dialogo.lastElementChild);
+    expect(pie).toHaveClass("shrink-0");
+    return { boton, cuerpo, pie: pie! };
+  }
+
+  it("el diálogo del corte fija sus acciones al pie y sólo desplaza el contenido", () => {
+    const dialogo = abrirCorte();
+    const { cuerpo, pie } = pieFijo(dialogo, "Confirmar corte");
+    for (const nombre of ["Volver a selección", "Cancelar operación", "Confirmar corte"]) {
+      expect(pie).toContainElement(within(dialogo).getByRole("button", { name: nombre }));
+    }
+    // La captura vive en la parte que desplaza: piezas, fecha, comisión, observaciones y resumen.
+    expect(cuerpo).toContainElement(within(cuerpo).getByText("1 × $100.00"));
+    expect(cuerpo).toContainElement(within(cuerpo).getByLabelText("Fecha efectiva"));
+    expect(cuerpo).toContainElement(within(cuerpo).getByLabelText("Comisión (%)"));
+    expect(cuerpo).toContainElement(within(cuerpo).getByLabelText("Observaciones"));
+    expect(cuerpo).toContainElement(within(cuerpo).getByText("Comisión (20%)"));
+  });
+
+  it("el resumen se lee en dos columnas también en teléfono, sin encoger la letra", () => {
+    const dialogo = abrirCorte();
+    const etiqueta = within(dialogo).getByText("Venta bruta");
+    const cuadricula = etiqueta.closest(".grid") as HTMLElement;
+    expect(cuadricula).toHaveClass("grid-cols-2");
+    // Etiqueta y cifra conservan las clases del sistema de diseño.
+    expect(etiqueta).toHaveClass("text-[11px]");
+    expect(within(cuadricula).getByText("$100.00")).toHaveClass("serif-display", "tnum");
+  });
+
+  it("el rechazo de la confirmación se lee junto a «Confirmar corte», en el pie que no desplaza", async () => {
+    mocks.registerPointCut.mockRejectedValueOnce(
+      rechazoDelServidor("Cambió el inventario del corte. Vuelve a la selección y revisa las piezas antes de confirmar.")
+    );
+    const dialogo = abrirCorte();
+    const { cuerpo, pie } = pieFijo(dialogo, "Confirmar corte");
+    fireEvent.change(within(cuerpo).getByLabelText("Comisión (%)"), { target: { value: "25" } });
+    fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
+
+    const motivo = await within(dialogo).findByRole("alert");
+    expect(motivo).toHaveTextContent("Cambió el inventario del corte. Vuelve a la selección y revisa las piezas antes de confirmar.");
+    expect(pie).toContainElement(motivo);
+    expect(cuerpo).not.toContainElement(motivo);
+    expect(motivo).toHaveFocus();
+    expect(within(dialogo).getByRole("button", { name: "Confirmar corte" })).toBeEnabled();
+    expect(within(cuerpo).getByLabelText("Comisión (%)")).toHaveValue("25");
+  });
+
+  it("lo que bloquea confirmar también se lee en el pie: una fecha anterior a la entrega deja sin piezas", () => {
+    const dialogo = abrirCorte();
+    const { cuerpo, pie } = pieFijo(dialogo, "Confirmar corte");
+    expect(within(dialogo).queryByRole("alert")).toBeNull();
+    fireEvent.change(within(cuerpo).getByLabelText("Fecha efectiva"), { target: { value: "2026-10-15" } });
+
+    const motivo = within(dialogo).getByRole("alert");
+    expect(motivo).toHaveTextContent("No hay suficientes piezas a ese precio para vender 1: faltan 1.");
+    expect(pie).toContainElement(motivo);
+    expect(cuerpo).not.toContainElement(motivo);
+    expect(within(dialogo).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
+  });
+
+  it("el diálogo del retiro fija sus acciones igual y su rechazo se lee junto a «Confirmar retiro»", async () => {
+    mocks.withdrawFromPoint.mockRejectedValueOnce(
+      rechazoDelServidor("Cambió el inventario del retiro. Vuelve a la selección y revisa las piezas.")
+    );
+    const dialogo = abrirRetiro();
+    const { cuerpo, pie } = pieFijo(dialogo, "Confirmar retiro");
+    for (const nombre of ["Volver a selección", "Cancelar operación", "Confirmar retiro"]) {
+      expect(pie).toContainElement(within(dialogo).getByRole("button", { name: nombre }));
+    }
+    expect(cuerpo).toContainElement(within(cuerpo).getByText(/Perfume · Ámbar × 1/));
+    fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar retiro" }));
+
+    const motivo = await within(dialogo).findByRole("alert");
+    expect(motivo).toHaveTextContent("Cambió el inventario del retiro. Vuelve a la selección y revisa las piezas.");
+    expect(pie).toContainElement(motivo);
+    expect(cuerpo).not.toContainElement(motivo);
+    expect(motivo).toHaveFocus();
+    expect(within(dialogo).getByRole("button", { name: "Confirmar retiro" })).toBeEnabled();
+  });
+});

@@ -1823,6 +1823,23 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         title="Registrar corte"
         onClose={() => setCutOpen(false)}
         wide
+        pinnedFooter
+        pinnedNotice={
+          // #598: the actions stay pinned; the reason that blocks or refused
+          // the cut reads right above them, never scrolled out of sight.
+          <>
+            {cutError && (
+              <p ref={cutErrorRef} tabIndex={-1} role="alert" className="text-sm text-danger">
+                {cutError}
+              </p>
+            )}
+            {cutPlan && cutPlan.errors.length > 0 && (
+              <p role="alert" className="text-sm text-danger">
+                {cutPlan.errors.join(" ")}
+              </p>
+            )}
+          </>
+        }
         footer={
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" onClick={() => setCutOpen(false)}>
@@ -1857,11 +1874,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         }
       >
         <div className="space-y-3">
-          {cutError && (
-            <p ref={cutErrorRef} tabIndex={-1} role="alert" className="text-sm text-danger">
-              {cutError}
-            </p>
-          )}
           {cutAttempt?.snapshot && (
             <p className="text-sm text-on-surface-soft">
               No llegó la respuesta del intento anterior. Si ya se había registrado, confirmar de nuevo no lo duplica.
@@ -1915,12 +1927,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           />
           {cutPlan && (
             <>
-              {cutPlan.errors.length > 0 && (
-                <p role="alert" className="text-danger">
-                  {cutPlan.errors.join(" ")}
-                </p>
-              )}
-              <div className="grid gap-2 sm:grid-cols-2">
+              {/* #598: two columns read well on a phone and halve the height;
+                  the type stays the dialog's own. */}
+              <div className="grid grid-cols-2 gap-x-3 gap-y-2 sm:gap-2">
                 <StatRow label="Venta bruta">
                   <Money exact amount={pesos(cutPlan.totals.grossSaleCents)} />
                 </StatRow>
@@ -1958,6 +1967,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         title="Retirar al almacén"
         onClose={() => setWithdrawing(false)}
         wide
+        pinnedFooter
+        pinnedNotice={
+          // #598: same as the cut — the refusal reads right above the actions.
+          withdrawError && (
+            <p ref={withdrawErrorRef} tabIndex={-1} role="alert" className="text-sm text-danger">
+              {withdrawError}
+            </p>
+          )
+        }
         footer={
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" onClick={() => setWithdrawing(false)}>
@@ -1984,11 +2002,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         }
       >
         <div className="space-y-3">
-          {withdrawError && (
-            <p ref={withdrawErrorRef} tabIndex={-1} role="alert" className="text-sm text-danger">
-              {withdrawError}
-            </p>
-          )}
           {withdrawAttempt?.snapshot && (
             <p className="text-sm text-on-surface-soft">
               No llegó la respuesta del intento anterior. Si ya se había aplicado, confirmar de nuevo no lo duplica.
