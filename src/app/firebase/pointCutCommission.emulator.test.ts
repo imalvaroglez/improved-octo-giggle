@@ -221,10 +221,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#599 comisión exacta, ta
 
     // The REAL client adapter (a transaction under the store rules), as the ficha calls it.
     holder.db = operator.db;
-    await updatePointCommission(
+    await expect(updatePointCommission(
       { id: PT, storeId: STORE, commissionRate: 0.2, commissionRateDecimal: undefined },
       { rate: 0.58, decimal: "0.58" }
-    );
+    )).resolves.toMatchObject({ id: PT, name: "Mostrador centro", active: true, commissionRate: 0.58, commissionRateDecimal: "0.58" });
     const point = (await getDoc(doc(ownerDb, "points", PT))).data();
     expect(point).toMatchObject({ commissionRate: 0.58, commissionRateDecimal: "0.58", name: "Mostrador centro", active: true, priceTierId: "t_retail" });
 

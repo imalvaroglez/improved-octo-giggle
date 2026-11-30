@@ -38,7 +38,6 @@ vi.mock("../../app/firebase/firestoreData", async (importOriginal) => {
   return {
     ...actual,
     loadClosesForStore: vi.fn(async () => mocks.closes as never[]),
-    updatePointCommission: mocks.updatePointCommission,
   };
 });
 vi.mock("../../app/StoreProvider", async (importOriginal) => {
@@ -50,6 +49,7 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
       activeStore: mocks.state?.stores.find((s) => s.id === mocks.state?.activeStoreId) ?? null,
       savePoint: mocks.savePoint,
       renamePoint: mocks.renamePoint,
+      updatePointCommission: mocks.updatePointCommission,
       convertOrderToFirstSurtido: mocks.convertOrderToFirstSurtido,
       registerPointCut: mocks.registerPointCut,
       registerPointCutPayment: mocks.registerPointCutPayment,

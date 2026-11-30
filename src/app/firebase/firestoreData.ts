@@ -637,14 +637,15 @@ export class PointCommissionRefusal extends Error {}
  * commission the operator saw when the dialog opened: if another session
  * changed it meanwhile, the save is refused instead of overwriting it.
  * Firestore rules allow a store member to update a point's configuration.
+ * Resolves with the point as saved, so the caller applies it at once.
  */
 export async function updatePointCommission(
   point: Pick<PointOfSale, "id" | "storeId" | "commissionRate" | "commissionRateDecimal">,
   commission: CommissionFraction
-): Promise<void> {
+): Promise<PointOfSale> {
   const { db } = getFirebase();
   const ref = doc(db, "points", point.id);
-  await runTransaction(db, async (tx) => {
+  return runTransaction(db, async (tx) => {
     const current = await tx.get(ref);
     if (!current.exists() || current.get("storeId") !== point.storeId) {
       throw new PointCommissionRefusal("No se encontró este punto. Vuelve a abrirlo para revisar su comisión.");
@@ -653,11 +654,13 @@ export async function updatePointCommission(
       current.get("commissionRateDecimal") !== point.commissionRateDecimal) {
       throw new PointCommissionRefusal("La comisión del punto cambió. Vuelve a abrir la configuración para revisarla.");
     }
+    const updatedAt = new Date().toISOString();
     tx.update(ref, {
       commissionRate: commission.rate,
       commissionRateDecimal: commission.decimal,
-      updatedAt: new Date().toISOString(),
+      updatedAt,
     });
+    return { ...(current.data() as Omit<PointOfSale, "id">), id: point.id, commissionRate: commission.rate, commissionRateDecimal: commission.decimal, updatedAt };
   });
 }
 

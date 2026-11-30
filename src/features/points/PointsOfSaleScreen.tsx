@@ -32,7 +32,7 @@ import {
 import { navigate } from "../../lib/router";
 import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
-import { loadClosesForStore, PointCommissionRefusal, updatePointCommission } from "../../app/firebase/firestoreData";
+import { loadClosesForStore, PointCommissionRefusal } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
 import { orderTotals } from "../../lib/orders";
 import { formatMoneyExact, parseAmount } from "../../lib/money";
@@ -242,6 +242,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     authUser,
     savePoint,
     renamePoint,
+    updatePointCommission,
     convertOrderToFirstSurtido,
     registerPointCut,
     registerPointCutPayment,
