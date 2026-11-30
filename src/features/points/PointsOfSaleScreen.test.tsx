@@ -4013,7 +4013,7 @@ describe("#597: «Vendidas» marca en Cortes cada corte que vendió esa variedad
     const above = cutRow(id)?.previousElementSibling;
     return above && /^Vendió \d+ de /.test(above.textContent ?? "") ? above : null;
   };
-  const marked = (id: string) => !!cutRow(id)?.classList.contains("ring-terracotta");
+  const marked = (id: string) => !!cutRow(id)?.classList.contains("bg-terracotta-soft");
 
   beforeEach(() => {
     state.points = [point];

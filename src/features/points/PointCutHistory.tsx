@@ -129,7 +129,7 @@ export function PointCutHistory({
                     role="row"
                     className={`flex flex-wrap items-center gap-x-3 gap-y-1 last:border-0 xl:table-row xl:py-0 ${
                       reason ? "pt-2 pb-1 xl:[&>td]:pb-1" : "border-b border-rule py-2"
-                    } ${marked ? "bg-terracotta-soft ring-x-2 ring-terracotta xl:ring-x-0 xl:[&>td]:bg-terracotta-soft xl:[&>td:first-child]:rounded-l-xl xl:[&>td:first-child]:ring-l-2 xl:[&>td:first-child]:ring-terracotta xl:[&>td:last-child]:rounded-r-xl xl:[&>td:last-child]:ring-r-2 xl:[&>td:last-child]:ring-terracotta" : ""}`}
+                    } ${marked ? "bg-terracotta-soft shadow-[inset_2px_0_0_var(--terracotta),inset_-2px_0_0_var(--terracotta)] xl:[&>td]:bg-terracotta-soft xl:shadow-none xl:[&>td:first-child]:shadow-[inset_2px_0_0_var(--terracotta)] xl:[&>td:last-child]:shadow-[inset_-2px_0_0_var(--terracotta)]" : ""}`}
                     onClickCapture={
                       marked
                         ? (event) => {
