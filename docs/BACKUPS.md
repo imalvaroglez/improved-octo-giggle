@@ -221,10 +221,10 @@ primero mediante `run` normal. Esto mantiene compatibilidad con el runtime
 programado anterior. Omite únicamente la
 comprobación de que el ciclo diario ya se cumplió; conserva presupuesto,
 bloqueo, cifrado, prueba de recuperación y límites. Conserva todas las copias
-durante la ejecución manual. Durante el incidente configura
-`preserveArchives: true` para suspender también la poda de la corrida
-programada. Restablece la política habitual después de publicar y verificar
-la recuperación. Registra la copia
+durante la ejecución manual. La configuración anterior y
+`preserveArchives: true` conservan también todas las copias en el ciclo
+programado. Cuando la recuperación quede verificada, configura
+`preserveArchives: false` para volver a la retención periódica. Registra la copia
 como manual sin adelantar `lastScheduledDate`: la ejecución nocturna sigue
 pendiente. No borrar el estado ni alterar el reloj para forzar una copia.
 
@@ -268,7 +268,7 @@ sigue siendo necesario mientras el equipo está apagado. El borrado físico de t
 no está garantizado en SSD/APFS: mantener FileVault y acceso al equipo protegido.
 
 Sólo el cifrado pasa por iCloud; el archivo `.partial` nunca cuenta como éxito.
-La retención sólo envía a la Papelera nombres registrados por esta instalación, después de
+Con la retención activada, sólo se envían a la Papelera nombres registrados por esta instalación, después de
 crear una copia nueva restaurada correctamente. Archivos ajenos nunca se podan.
 No borrar `state.json`: contiene el inventario y el comprobante de la última copia.
 
@@ -372,7 +372,10 @@ conteos y comprobación de su archivo. Hasta entonces, #182 no tiene aceptación
 operativa. Autorizar notificaciones de la terminal si macOS las bloquea.
 
 `status` muestra antigüedad, tamaño, bloqueo, comprobante y error sanitizado.
-Comprueba que el archivo conserva el SHA-256 que se restauró. El código
+`archiveError`, `captureError` y `suspensionReason` mantienen visibles
+incidencias simultáneas. `lastScheduledDate`, `scheduleDue` y
+`nextScheduled` permiten verificar el ciclo de las 21:00 después de un
+respaldo manual. Comprueba que el archivo conserva el SHA-256 que se restauró. El código
 `ARCHIVE_INTEGRITY_FAILED` indica una discrepancia comprobada.
 `ARCHIVE_ACCESS_DENIED` indica permisos de lectura o publicación. Prueba desde la
 sesión de `launchd` y revisa el acceso a la carpeta iCloud Drive en macOS.

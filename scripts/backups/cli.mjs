@@ -5,7 +5,7 @@ import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { acquireLock, assertRecipient, atomicJson,  command, DEFAULT_DESTINATION, DEFAULT_HOME, DEV, PROD, decryptArchive, encryptDirectory, exists, fileHash, dueDate, localDate, manifest, privateDirectory, prune, publish, readJson, sha256 } from './core.mjs';
+import { acquireLock, assertRecipient, atomicJson,  command, DEFAULT_DESTINATION, DEFAULT_HOME, DEV, PROD, ZONE, decryptArchive, encryptDirectory, exists, fileHash, dueDate, localDate, manifest, privateDirectory, prune, publish, readJson, sha256 } from './core.mjs';
 import { cleanupStaleWorkspaces, startSupervisor, stopSupervisor, supervisedCommand } from './supervisor.mjs';
 import { checkRecoveryIdentity, recoveryKeyProof, checkVerificationRuntime, hasVerifiedBackup, temporaryIdentity, verifyCandidate } from './verification.mjs';
 import { capture, connect, restore, validateTarget } from './cloud.mjs';
@@ -113,6 +113,11 @@ export function reservedReadsForDay(state, now, dailyLimit) {
   if (!Number.isSafeInteger(state.reservedReads) || state.reservedReads < 0) throw new Error('INVALID_READ_BUDGET_LEDGER');
   return state.reservedReads;
 }
+function scheduledCheckpoint(state) {
+  if (state.lastScheduledDate) return state.lastScheduledDate;
+  if (hasVerifiedBackup(state) && state.lastRunKind !== 'manual') return dueDate(new Date(state.lastSuccess));
+  return null;
+}
 export async function runBackup(config, clientFactory = connect, now = new Date(), { manual = false } = {}) {
   await privateDirectory(config.home);
   const stateFile = path.join(config.home, 'state.json');
@@ -127,7 +132,7 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
     if (migratedState !== state) { state = migratedState; await atomicJson(stateFile, state); }
     // A manual capture never satisfies the nightly cycle. Legacy state without
     // an explicit checkpoint derives it from its last scheduled success only.
-    const lastScheduledDate = state.lastScheduledDate ?? (hasVerifiedBackup(state) && state.lastRunKind !== 'manual' ? dueDate(new Date(state.lastSuccess)) : null);
+    const lastScheduledDate = scheduledCheckpoint(state);
     // Extra copies require a prior scheduled success: an old installed runtime
     // must never fall back to the manual lastSuccess and skip tonight.
     if (manual && (!hasVerifiedBackup(state) || !lastScheduledDate)) throw new Error('INITIAL_SCHEDULE_REQUIRED');
@@ -153,7 +158,10 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
       return { skipped: true, dailyBudgetExhausted: true };
     }
     if (config.projectId === PROD) {
-      try { await access(config.destination, constants.R_OK | constants.W_OK); }
+      try {
+        await privateDirectory(config.destination);
+        await access(config.destination, constants.R_OK | constants.W_OK);
+      }
       catch (error) { throw new Error(archiveAccessCode(error)); }
     }
     await checkVerificationRuntime(config);
@@ -201,16 +209,16 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
       });
       verification.archive = name;
       verification.recoveryRecipient = recoveryProof.recipient; verification.recoveryRecipientVerified = true;
-      const next = { ...clearVerificationFailure(state), lastSuccess: new Date().toISOString(), lastScheduledDate: manual ? lastScheduledDate : dueDate(now), lastRunKind: manual ? 'manual' : 'scheduled', lastArchive: name, bytes: encryptedBytes, sha256: encryptedSha256, cloudAvailability: 'not-verified', verification, usage: details.usage, ownedArchives: [...new Set([...state.ownedArchives, name])], lastError: null, suspendedForApproval: null };
+      const next = { ...clearVerificationFailure(state), lastSuccess: new Date().toISOString(), lastScheduledDate: manual ? lastScheduledDate : dueDate(now), lastRunKind: manual ? 'manual' : 'scheduled', lastArchive: name, bytes: encryptedBytes, sha256: encryptedSha256, cloudAvailability: 'not-verified', verification, usage: details.usage, ownedArchives: [...new Set([...state.ownedArchives, name])], lastError: null, suspendedForApproval: null, approvalFailure: null };
       await atomicJson(stateFile, next); // Commit success before retention; failures cannot erase the previous backup.
-      const retention = (manual || config.preserveArchives === true) ? { ownedNames: next.ownedArchives, retentionError: next.lastRetentionError ?? null } : await pruneTolerant(config.destination, next.ownedArchives);
+      const retention = (manual || config.preserveArchives !== false) ? { ownedNames: next.ownedArchives, retentionError: next.lastRetentionError ?? null } : await pruneTolerant(config.destination, next.ownedArchives);
       next.ownedArchives = retention.ownedNames; next.lastRetentionError = retention.retentionError;
       await atomicJson(stateFile, next);
       return { completed: true, mode: next.lastRunKind, lastScheduledDate: next.lastScheduledDate, archive: name, bytes: next.bytes, verification, cloudAvailability: next.cloudAvailability, usage: next.usage, retentionError: retention.retentionError };
     } finally { await trash(encrypted); }
   } catch (error) {
     const state = await stateFor(config.home);
-    await atomicJson(stateFile, { ...state, lastFailure: new Date().toISOString(), lastError: safeCode(error), ...(error.verificationFailure ? { suspendedForVerification: config.reviewedPreflightSha256, verificationFailure: safeCode(error) } : {}), ...(/^(FIRESTORE_READ_LIMIT_EXCEEDED|STORAGE_LIMIT_EXCEEDED)$/.test(error.message) ? { suspendedForApproval: config.reviewedPreflightSha256 } : {}) });
+    await atomicJson(stateFile, { ...state, lastFailure: new Date().toISOString(), lastError: safeCode(error), ...(error.verificationFailure ? { suspendedForVerification: config.reviewedPreflightSha256, verificationFailure: safeCode(error) } : {}), ...(/^(FIRESTORE_READ_LIMIT_EXCEEDED|STORAGE_LIMIT_EXCEEDED)$/.test(error.message) ? { suspendedForApproval: config.reviewedPreflightSha256, approvalFailure: safeCode(error) } : {}) });
     await notify(config, 'El respaldo falló. Revisa el estado local.');
     throw error;
   } finally {
@@ -237,10 +245,14 @@ function archiveAccessCode(error) {
   if (error.code === 'ENOENT') return 'ARCHIVE_NOT_FOUND';
   return 'ARCHIVE_READ_FAILED';
 }
-export async function status(config, checkIntegrity = true) {
+export async function status(config, checkIntegrity = true, now = new Date()) {
   const state = await stateFor(config.home);
   const functional = hasVerifiedBackup(state);
-  const ageHours = functional ? (Date.now() - new Date(state.lastSuccess).getTime()) / 3600000 : null;
+  const ageHours = functional ? (now.getTime() - new Date(state.lastSuccess).getTime()) / 3600000 : null;
+  const lastScheduledDate = scheduledCheckpoint(state);
+  const lastDueDate = dueDate(now);
+  const today = localDate(now);
+  const nextDate = lastDueDate === today ? localDate(new Date(Date.parse(`${today}T12:00:00Z`) + 86400000)) : today;
   const lastFile = state.lastArchive ? path.join(config.destination, state.lastArchive) : null;
   let locallyAvailable = false;
   let archiveIntegrityVerified = null;
@@ -261,7 +273,28 @@ export async function status(config, checkIntegrity = true) {
   const overdue = Boolean(archiveError) || ageHours === null || ageHours >= 26 || !locallyAvailable;
   if (overdue) await notify(config, 'No hay un respaldo completo disponible de las últimas 26 horas.');
   const verificationSuspended = Boolean(state.suspendedForVerification && state.suspendedForVerification === config.reviewedPreflightSha256);
-  return { lastSuccess: functional ? state.lastSuccess : null, verification: functional ? state.verification : null, hasVerifiedBackup: functional && locallyAvailable && !archiveError, archiveIntegrityVerified, ageHours, overdue, locallyAvailable, bytes: state.bytes ?? null, lastError: archiveError ?? state.lastError ?? null, retentionError: state.lastRetentionError ?? null, suspended: Boolean(state.suspendedForApproval && state.suspendedForApproval === config.reviewedPreflightSha256) || verificationSuspended, verificationSuspended, verificationFailure: verificationSuspended ? state.verificationFailure ?? null : null, readBudgetDate: state.readBudgetDate ?? null, reservedReads: state.reservedReads ?? 0, usage: state.usage ?? null, cloudAvailability: 'not-verified', locked: await exists(path.join(config.home, 'run.lock')) };
+  const approvalSuspended = Boolean(state.suspendedForApproval && state.suspendedForApproval === config.reviewedPreflightSha256);
+  const captureError = state.lastError ?? null;
+  const verificationFailure = verificationSuspended ? state.verificationFailure ?? null : null;
+  const suspensionReason = verificationSuspended
+    ? verificationFailure ?? 'VERIFICATION_REVIEW_REQUIRED'
+    : approvalSuspended ? state.approvalFailure ?? captureError ?? 'PREFLIGHT_REVIEW_REQUIRED' : null;
+  return {
+    lastSuccess: functional ? state.lastSuccess : null,
+    lastFailure: state.lastFailure ?? null,
+    verification: functional ? state.verification : null,
+    hasVerifiedBackup: functional && locallyAvailable && !archiveError,
+    archiveIntegrityVerified, ageHours, overdue, locallyAvailable, bytes: state.bytes ?? null,
+    archiveError, captureError, lastError: archiveError ?? captureError,
+    retentionError: state.lastRetentionError ?? null,
+    suspended: approvalSuspended || verificationSuspended,
+    verificationSuspended, verificationFailure, suspensionReason,
+    lastScheduledDate, scheduleDue: !lastScheduledDate || lastDueDate > lastScheduledDate,
+    nextScheduled: { date: nextDate, time: '21:00', timeZone: ZONE },
+    readBudgetDate: state.readBudgetDate ?? null, reservedReads: state.reservedReads ?? 0,
+    usage: state.usage ?? null, cloudAvailability: 'not-verified',
+    locked: await exists(path.join(config.home, 'run.lock')),
+  };
 }
 export async function main(args = process.argv.slice(2)) {
   process.umask(0o077);

@@ -15,7 +15,7 @@ test('complete encrypted backup restores raw Firestore, orphan descendants, Auth
   Object.assign(process.env, EMULATORS);
   const root = await mkdtemp(path.join(os.tmpdir(), 'store-os-backup-roundtrip-'));
   t.after(() => trash(root));
-  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home: path.join(root, 'home'), destination: path.join(root, 'cloud'), firebase: execFileSync('/usr/bin/which', ['firebase'], { encoding: 'utf8' }).trim(), age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), maxFirestoreReads: 2000, maxDailyFirestoreReads: 4000, maxStorageBytes: 100000, preserveArchives: true, notifications: false };
+  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home: path.join(root, 'home'), destination: path.join(root, 'cloud'), firebase: execFileSync('/usr/bin/which', ['firebase'], { encoding: 'utf8' }).trim(), age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), maxFirestoreReads: 2000, maxDailyFirestoreReads: 4000, maxStorageBytes: 100000, notifications: false };
   validateTarget(config, true); await mkdir(config.home);
   const client = await connect(config); let ownsFixtures = false;
   t.after(async () => {

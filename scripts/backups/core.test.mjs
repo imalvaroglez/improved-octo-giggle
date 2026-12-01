@@ -139,6 +139,24 @@ test('Firestore rejects an unexpected skipped result instead of certifying an in
   await assert.rejects(client.documents({ maxReads: 50 }), /INVALID_FIRESTORE_PAGE/);
 });
 
+test('Firestore accepts a terminal marker following a document with a read timestamp', async t => {
+  const previous = Object.fromEntries(Object.keys(EMULATORS).map(key => [key, process.env[key]]));
+  Object.assign(process.env, EMULATORS);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const client = await connect({ projectId: DEV, bucket: `${DEV}.firebasestorage.app` });
+  t.after(() => client.close());
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify([
+    { readTime: '2026-12-01T12:00:00Z', document: { name: `${client.root}/fixture/doc`, fields: {} } },
+    { done: true },
+  ])));
+  assert.deepEqual(await client.documents({ maxReads: 50 }), [{ path: 'fixture/doc', fields: {} }]);
+});
+
 test('Firestore runs its quota guard before dispatching the request', async t => {
   const previous = Object.fromEntries(Object.keys(EMULATORS).map(key => [key, process.env[key]]));
   Object.assign(process.env, EMULATORS);
@@ -187,6 +205,29 @@ test('status distinguishes a failed permission check from an archive hash mismat
     assert.equal(result.archiveIntegrityVerified, null);
     assert.equal(result.hasVerifiedBackup, false);
   } finally { await chmod(archive, 0o600); }
+});
+
+test('status shows both archive and capture incidents and distinguishes a manual copy from a due schedule', async t => {
+  const home = await workspace(t);
+  const destination = path.join(home, 'icloud');
+  await mkdir(destination, { mode: 0o700 });
+  const lastSuccess = '2026-12-02T04:30:00Z';
+  const lastArchive = name(new Date(lastSuccess));
+  await writeFile(path.join(destination, lastArchive), 'broken ciphertext');
+  await json(path.join(home, 'state.json'), {
+    lastArchive, lastSuccess, sha256: 'expected', lastRunKind: 'manual', lastScheduledDate: '2026-11-30',
+    lastError: 'FIRESTORE_READ_LIMIT_EXCEEDED', suspendedForApproval: 'approved',
+    verification: { version: 1, archive: lastArchive, archiveSha256: 'expected', verifiedAt: lastSuccess,
+      restoreVerified: true, encryptedArchiveVerified: true, recoveryRecipientVerified: true, sourceSnapshotVerified: true },
+  });
+  const config = { home, destination, reviewedPreflightSha256: 'approved', notifications: false };
+  const view = await status(config, true, new Date('2026-12-02T05:30:00Z'));
+  assert.equal(view.archiveError, 'ARCHIVE_INTEGRITY_FAILED');
+  assert.equal(view.captureError, 'FIRESTORE_READ_LIMIT_EXCEEDED');
+  assert.equal(view.suspensionReason, 'FIRESTORE_READ_LIMIT_EXCEEDED');
+  assert.equal(view.lastScheduledDate, '2026-11-30');
+  assert.equal(view.scheduleDue, true);
+  assert.deepEqual(view.nextScheduled, { date: '2026-12-02', time: '21:00', timeZone: 'America/Mexico_City' });
 });
 
 test('failed capture preserves last successful backup, cleans staging and releases lock', async t => {

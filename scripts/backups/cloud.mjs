@@ -62,7 +62,11 @@ export async function connect(config, restore = false) {
           ...(cursor ? { startAt: { values: [{ referenceValue: cursor }], before: false } } : {}),
         },
       }, 'POST', beforePage);
-      if (!Array.isArray(rows) || rows.length === 0 || rows.some(row => row.error || !row.readTime || (row.skippedResults ?? 0) !== 0)) {
+      if (!Array.isArray(rows) || !rows.some(row => row?.readTime) || rows.some((row, index) => {
+        if (!row || row.error || (row.skippedResults ?? 0) !== 0) return true;
+        const terminal = row.done === true && index === rows.length - 1 && !row.document;
+        return !terminal && !row.readTime;
+      })) {
         throw new Error('INVALID_FIRESTORE_PAGE');
       }
       const documents = rows.flatMap(row => row.document ? [row.document] : []);
