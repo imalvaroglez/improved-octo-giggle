@@ -151,7 +151,9 @@ describe("#129 r2 — devoluciones de revisión", () => {
     createdAt: NOW, updatedAt: NOW, ...extra,
   });
   const paidBeforeDelivery = baseOrder("o_paid", { paymentsReceivedCents: 20000, paymentStatus: "partial" });
-  const pay = (id: string, amount: number) => ({ id, orderId: "o_paid", storeId: "s1", date: "2026-11-05", method: "cash", kind: "payment", amount, createdAt: NOW, createdBy: "u1" });
+  // #636: el cobro cae «durante el mes en curso» que mira la pantalla —
+  // derivado del calendario real para no clavar noviembre.
+  const pay = (id: string, amount: number) => ({ id, orderId: "o_paid", storeId: "s1", date: currentMonthIso(5).slice(0, 10), method: "cash", kind: "payment", amount, createdAt: NOW, createdBy: "u1" });
 
   it("un abono registrado antes de la entrega (sin entregas ni anticipo) SÍ entra en Cobros del mes", async () => {
     mocks.state.orders = [paidBeforeDelivery];
@@ -182,7 +184,7 @@ describe("#129 r2 — devoluciones de revisión", () => {
     const staleLine = baseOrder("o_stale", {
       orderStatus: "delivered",
       items: [],
-      deliveries: [{ id: "d1", orderId: "o_stale", storeId: "s1", deliveredAt: "2026-11-05", recordedAt: NOW, by: "u1", lines: [{ productId: "p1", quantity: 1 }] }],
+      deliveries: [{ id: "d1", orderId: "o_stale", storeId: "s1", deliveredAt: currentMonthIso(5).slice(0, 10), recordedAt: NOW, by: "u1", lines: [{ productId: "p1", quantity: 1 }] }],
     });
     mocks.state.orders = [staleLine];
     mocks.loadOrderPaymentsDocs.mockClear().mockResolvedValue({});
