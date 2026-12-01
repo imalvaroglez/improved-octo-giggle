@@ -165,3 +165,16 @@ test('a short download never creates a cache hit or a storage.json', async t => 
   const uncached = await snapshot(root, 'uncached', [file], async (_, output) => writeFile(output, raw));
   assert.deepEqual(uncached.objects, full.objects);
 });
+
+test('a capture cannot replace files in a prior snapshot directory', async t => {
+  const root = await workspace(t);
+  const first = Buffer.from('old');
+  const file = metadata('fixture', '1', first);
+  const prior = await snapshot(root, 'prior', [file], async (_, output) => writeFile(output, first));
+  const inventory = storageInventory([{ ...file, generation: '2' }], 1024);
+  await assert.rejects(captureStorage(prior.dir, inventory, {
+    download: async (_, output) => writeFile(output, 'new'),
+    recycle: recycleFixture,
+  }), { code: 'EEXIST' });
+  assert.deepEqual(await readFile(path.join(prior.dir, 'objects', sha(file.name))), first);
+});

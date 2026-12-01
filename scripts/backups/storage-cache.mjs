@@ -2,7 +2,7 @@ import { constants, createReadStream, createWriteStream } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readdir, rename, rmdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { fileHash, json, privateDirectory, sha256 } from './core.mjs';
+import { fileHash, json, sha256 } from './core.mjs';
 import { trash } from './trash.mjs';
 
 const hexSha256 = /^[a-f0-9]{64}$/;
@@ -96,7 +96,7 @@ async function pruneCache(directory, live, recycle) {
 
 export async function captureStorage(dir, inventory, { download, cache, recycle = trash }) {
   const objectsDir = path.join(dir, 'objects');
-  await privateDirectory(objectsDir);
+  await mkdir(objectsDir, { mode: 0o700 });
   const directory = cache && await cacheDirectoryIsPrivate(cache.directory) ? cache.directory : null;
   const staging = await mkdtemp(path.join(dir, '.storage-'));
   const temporary = path.join(staging, 'object');
