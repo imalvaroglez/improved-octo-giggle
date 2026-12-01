@@ -394,8 +394,8 @@ export function MonthlyCloseScreen() {
         subtitle={`${monthName} · ${isCurrentMonth ? "Periodo en curso · " : existingClose ? "Cerrado · importes de la versión sellada" : "Vista preliminar"}`}
         action={
           <div className="flex items-center gap-1" aria-label="Cambio de mes">
-            <Button variant="ghost" aria-label="Mes anterior" onClick={() => setOffset((v) => v - 1)}>‹</Button>
-            <Button variant="ghost" aria-label="Mes siguiente" disabled={offset >= 0} onClick={() => setOffset((v) => Math.min(0, v + 1))}>›</Button>
+            <Button variant="ghost" aria-label="Mes anterior" className="min-w-10" onClick={() => setOffset((v) => v - 1)}>‹</Button>
+            <Button variant="ghost" aria-label="Mes siguiente" className="min-w-10" disabled={offset >= 0} onClick={() => setOffset((v) => Math.min(0, v + 1))}>›</Button>
           </div>
         }
         badge={pendings.length > 0 ? <Badge tone="warning">En revisión</Badge> : undefined}
@@ -563,7 +563,7 @@ export function MonthlyCloseScreen() {
               existingClose.totals.operatingResultCents !== close.operatingResultCents && (
                 <p className="text-xs text-warning mt-2">
                   El recálculo actual ({formatMoneyExact(close.operatingResultCents / 100)}) difiere del periodo sellado:
-                  los datos cambiaron tras el cierre. Las correcciones van por una nueva versión (#202), nunca editan ésta.
+                  los datos cambiaron tras el cierre.
                 </p>
               )}
             <p className="text-xs text-on-surface-soft mt-1">

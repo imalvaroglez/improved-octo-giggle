@@ -503,4 +503,22 @@ describe("#458 r2 — sellados y divergencia", () => {
     expect(screen.getByText(/difiere del periodo sellado/)).toBeTruthy();
 
   });
+
+  it("#620 (QA): la regla de la versión sellada se lee UNA sola vez y los botones de mes miden ≥40 px", async () => {
+    mocks.draftOwnerId = "u_owner";
+    mocks.loadLatestClose.mockReset().mockResolvedValue({
+      id: "s1__prev__v1", storeId: "s1", period: "prev", version: 1,
+      authorizedByUid: "u_owner", authorizedAt: "2026-12-02T10:00:00.000Z",
+      totals: { salesCents: 100000, costCents: 40000, expensesCents: 10000, operatingResultCents: 50000, collectionsCents: 0 },
+    });
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    const prev = await screen.findByRole("button", { name: "Mes anterior" });
+    // El control se sirve con objetivo táctil cómodo (ancho mínimo 40 px).
+    expect(prev.className).toContain("min-w-10");
+    fireEvent.click(prev);
+    await waitFor(() => expect(screen.getByText(/Autorizado por/)).toBeTruthy());
+    // La regla «nueva versión (#202), nunca editan ésta» aparece UNA vez (la
+    // advertencia de divergencia ya no la repite).
+    expect(screen.getAllByText(/nunca editan ésta/)).toHaveLength(1);
+  });
 });

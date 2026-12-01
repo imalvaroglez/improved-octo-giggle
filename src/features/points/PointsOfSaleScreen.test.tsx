@@ -1341,7 +1341,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
-    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte (sólo reducir)" }).slice(-1)[0]);
     // Aumento inválido (3 → 5): el aviso se lee y no hay resumen engañoso.
     fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "5" } });
     expect(screen.getByRole("alert").textContent).toMatch(/respeta las cantidades del corte original/);
@@ -1363,6 +1363,47 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(screen.getByRole("button", { name: "Anular corte" })).toBeTruthy();
   });
 
+  it("#620 (UX): la fila del corte anuncia sus piezas con variante y el camino de corrección cuando ya está cobrado", () => {
+    withCorteOf3();
+    const view = mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    // M3: producto y variante leídos en la fila, no sólo el importe.
+    expect(screen.getByText(/3 Café · Cartera de piel/)).toBeTruthy();
+    view.unmount();
+    // Ventas cobradas: el bloqueo dice cómo corregirse.
+    state.pointOperations = [
+      { ...CORTE_3P, status: "cobrado" as const },
+      { id: "cobro_x", storeId: "store_olivia", pointId: POINT.id, kind: "cobro" as const, corteId: "corte_3p", amountCents: 163200, method: "cash" as const, date: "2026-11-27", confirmedBy: "u1", confirmedAt: "2026-11-27T10:00:00.000Z" } as never,
+    ];
+    const cobrado = mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    expect(screen.getByText(/El corte ya tiene su cobro registrado\./)).toBeTruthy();
+    expect(screen.getByText(/Para corregirlo, pide el ajuste desde el cierre de su mes\./)).toBeTruthy();
+    cobrado.unmount();
+  });
+
+  it("#620 (UX): la fila anuncia «sólo reducir» cuando hay movimientos posteriores y el corte corregido conserva su lugar por fecha", () => {
+    withCorteOf3();
+    state.pointOperations = [
+      CORTE_3P,
+      // Movimiento posterior (retiro) al corte → la corrección es de sólo reducción.
+      { id: "reti_post", storeId: "store_olivia", pointId: POINT.id, kind: "retiro" as const, lines: [], entryAllocations: [], units: 1, confirmedBy: "u1", confirmedAt: "2026-11-26T13:00:00.000Z" } as never,
+      // Un corte confirmado DESPUÉS pero con fecha efectiva ANTERIOR queda después en la lista por fecha.
+      { ...CORTE_3P, id: "corte_temprano", effectiveDate: "2026-11-20", confirmedAt: "2026-11-27T09:00:00.000Z", lines: [{ productId: "p2", variantId: "v-negra", markedPriceCents: 68000, soldQty: 1 }] },
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    // La fila lo anuncia antes de abrir el diálogo.
+    expect(screen.getByRole("button", { name: "Corregir corte (sólo reducir)" })).toBeTruthy();
+    // Orden por fecha efectiva: 20 nov (temprano) antes que 26 nov (el corregido).
+    const fechas = screen.getAllByText(/2[06] nov.*2026/).map((node) => node.textContent ?? "");
+    expect(fechas[0]).toMatch(/20 nov/);
+    expect(fechas[1]).toMatch(/26 nov/);
+  });
+
   it("recupera la captura original: cantidad por variante, disponibilidad restaurada y resumen original", () => {
     withCorteOf3();
     mount();
@@ -1376,6 +1417,10 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect((vendidas[0] as HTMLInputElement).value).toBe("3");
     expect((vendidas[1] as HTMLInputElement).value).toBe("");
     expect(screen.getByText(/Original: 3 piezas/)).toBeTruthy();
+    // #620 M3: la variante se lee COMPLETA en la línea (nombre + color), sin truncar.
+    const dialogo = screen.getByRole("dialog", { name: "Corregir corte" });
+    expect(within(dialogo).getAllByText("Cartera de piel").length).toBe(2); // Café y Negra
+    expect(within(dialogo).getAllByText("Café").length).toBeGreaterThan(0);
     // Al abrir, original y corregido coinciden: el efecto se revisa al editar.
     expect(screen.getAllByText(/neto \$1,632/).length).toBe(2);
     // Sin motivo no hay confirmación posible.
@@ -1460,7 +1505,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     // #583 code review (Mayor): el cobro es una vía independiente — un corte
     // por cobrar CON movimientos posteriores conserva su ruta de cobro.
     expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte (sólo reducir)" }));
     expect(screen.getAllByLabelText("Vendidas")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "+ Agregar baja" })).toBeNull();
     // The original had no write-offs and none can be added: no empty Bajas block.
@@ -1606,7 +1651,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     // Only the replacement is still correctable: the original is annulled and the later cut is paid.
-    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte (sólo reducir)" }));
     // The same limit as on its original: the replacement can only be reduced.
     expect(screen.getByText("Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.")).toBeTruthy();
     expect(screen.getByText(/2 en el corte/)).toBeTruthy();

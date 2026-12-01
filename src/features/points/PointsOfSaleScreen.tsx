@@ -5,7 +5,7 @@
 // prices (from the order, exact cents), and the TRUSTED callable does the
 // whole movement in one transaction. Cortes/cobros/anulación and manual
 // Surtir/Retirar arrive in later cuts.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
@@ -81,6 +81,7 @@ import { orderReference } from "../../lib/orders";
 import {
   buildFirstSurtidoFromOrder,
   corteUndoImpediments,
+  cutChain,
   orderConversionImpediments,
   planCorte,
   pointSummaries,
@@ -482,7 +483,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // first, each identified by date, status and net. Undo actions (corregir /
   // anular) live ON the registro, offered only when the shared eligibility
   // (mirror of the server guard) says the transaction will accept it.
-  const pointCortes = useMemo(() => pointOperations.filter((op) => op.kind === "corte"), [pointOperations]);
+  // #620: date order — the list narrates the month as it happened; a corrected
+  // corte keeps the original's place instead of jumping to the top.
+  const pointCortes = useMemo(() => {
+    const positionOf = (corte: (typeof pointOperations)[number]) => cutChain(corte.id, corte, new Map(pointOperations.map((op) => [op.id, op] as const))).positionAt;
+    return pointOperations
+      .filter((op) => op.kind === "corte")
+      .slice()
+      .sort((a, b) => (positionOf(a) || a.confirmedAt || "").localeCompare(positionOf(b) || b.confirmedAt || ""));
+  }, [pointOperations]);
   // #583: the undo motive (anulación o corrección) rides on the evidence op —
   // the registro keeps it consultable next to the corte it rewrote.
   const undoMotiveByCorte = useMemo(() => {
@@ -494,6 +503,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     }
     return map;
   }, [pointOperations]);
+  // #620 M3: cut rows read their pieces — product and variant resolve from the
+  // store's catalog; the point entries carry the fallback label.
+  const catalogById = useMemo(() => new Map(state.products.filter((p) => p.storeId === storeId).map((p) => [p.id, p])), [state.products, storeId]);
+  const productNameOf = useCallback((productId: string) => catalogById.get(productId)?.name
+    ?? pointEntries.find((entry) => entry.productId === productId)?.productName
+    ?? "Pieza", [catalogById, pointEntries]);
+  const variantLabelOf = useCallback((productId: string, variantId: string) => {
+    const product = catalogById.get(productId);
+    const color = product?.variants?.find((v) => v.id === variantId)?.color;
+    if (color) return color;
+    return pointEntries.find((entry) => entry.productId === productId && entry.variantId === variantId)?.variantColor ?? "";
+  }, [catalogById, pointEntries]);
   const correctTarget = pointOperations.find((op) => op.id === correcting) ?? null;
   const correctEligibility = correctTarget && corteUndoImpediments(correctTarget, pointOperations, sealedPeriods);
   const reductionOnly = correctEligibility?.reductionOnly ?? false;
@@ -1500,11 +1521,23 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   // corte keeps its payment path (the server only needs the payment's
                   // own month open — later movements never block charging).
                   const undo = corteUndoImpediments(corte, pointOperations, sealedPeriods);
+                  // #620 M3: the cut's pieces read in the row — product, variant
+                  // and count, the same evidence the correction dialog shows.
+                  const piezas = [...(corte.lines ?? [])]
+                    .filter((line) => line.soldQty > 0)
+                    .map((line) => {
+                      const variant = (corte.lines ?? []).length > 0 && line.variantId
+                        ? variantLabelOf(line.productId, line.variantId)
+                        : "";
+                      return `${line.soldQty} ${variant ? `${variant} · ` : ""}${productNameOf(line.productId)}`;
+                    })
+                    .join(", ");
                   return (
                     <div key={corte.id} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
                       <span className="text-on-surface-soft">
                         {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
                         <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
+                        {piezas ? <span className="block text-xs">{piezas}</span> : null}
                       </span>
                       {corte.status === "pendiente_de_cobro" ? (
                         <Button
@@ -1521,7 +1554,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       {undo.canUndo ? (
                         <span className="flex flex-wrap gap-2">
                           <Button variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
-                            Corregir corte
+                            {undo.reductionOnly ? "Corregir corte (sólo reducir)" : "Corregir corte"}
                           </Button>
                           <Button variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}>
                             Anular corte
@@ -1530,6 +1563,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       ) : (
                         <span className="text-xs text-on-surface-soft">
                           {undo.reasons[0]}
+                          {corte.status === "cobrado"
+                            ? " Para corregirlo, pide el ajuste desde el cierre de su mes."
+                            : ""}
                           {corte.status === "anulado" && undoMotiveByCorte.get(corte.id)
                             ? ` Motivo: ${undoMotiveByCorte.get(corte.id)}`
                             : ""}
@@ -1912,7 +1948,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 .map((row) => (
                   <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
+                      {/* #620 M3: the variant reads in full — a truncated name
+                          confuses pieces of the same design. */}
+                      <p className="text-sm font-medium text-on-surface">{row.entry.productName}</p>
+                      {row.entry.variantColor ? <p className="text-xs text-on-surface-soft">{row.entry.variantColor}</p> : null}
                       <p className="text-xs text-on-surface-soft">
                         {reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} />
                       </p>
