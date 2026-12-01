@@ -1310,6 +1310,48 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     state.pointOperations = [CORTE_3P];
   }
 
+  it("#620 M1: si el corte se cobra en paralelo, el diálogo abierto explica por qué se bloqueó", async () => {
+    withCorteOf3();
+    const view = mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+    // Mientras revisa la corrección, otra sesión cobra el corte.
+    state.pointOperations = [
+      ...state.pointOperations.map((op) => op.id === "corte_3p" ? { ...op, status: "cobrado" as const } : op),
+      { id: "cobro_x", storeId: "store_olivia", pointId: POINT.id, kind: "cobro" as const, corteId: "corte_3p", amountCents: 163200, method: "cash" as const, date: "2026-11-27", confirmedBy: "u1", confirmedAt: "2026-11-27T10:00:00.000Z" } as never,
+    ];
+    view.rerender(
+      <ToastProvider>
+        <RoutedPoints />
+      </ToastProvider>
+    );
+    const dialogo = screen.getByRole("dialog", { name: "Corregir corte" });
+    expect(await within(dialogo).findByText(/ya tiene su cobro registrado/i)).toBeInTheDocument();
+    expect(within(dialogo).getByRole("button", { name: "Corregir corte" })).toBeDisabled();
+  });
+
+  it("#620 M2: una captura inválida no pinta resumen vacío; a cero piezas se explica que el camino es Anular", () => {
+    withCorteOf3();
+    // Un movimiento posterior vuelve esta corrección de sólo reducción.
+    state.pointOperations.push({
+      ...CORTE_3P, id: "corte_post", confirmedAt: "2026-11-26T13:00:00.000Z",
+      lines: [{ productId: "p2", variantId: "v-negra", markedPriceCents: 68000, soldQty: 1 }],
+    } as never);
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+    // Aumento inválido (3 → 5): el aviso se lee y no hay resumen engañoso.
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "5" } });
+    expect(screen.getByRole("alert").textContent).toMatch(/respeta las cantidades del corte original/);
+    expect(screen.queryByText(/Corregido: 0 piezas/)).toBeNull();
+    // Cero piezas: el botón espera y se explica el camino correcto.
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "0" } });
+    expect(screen.getByText(/usa «Anular corte»/i)).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]).toBeDisabled();
+  });
+
   it("la ficha lista el corte concreto con fecha, estado e importe y ofrece corregirlo desde el registro", () => {
     withCorteOf3();
     mount();

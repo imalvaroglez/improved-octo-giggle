@@ -1884,6 +1884,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               en un solo paso: la fecha efectiva y la comisión se conservan, el original queda anulado y vinculado.
             </p>
             {reductionOnly && <p className="text-sm">Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.</p>}
+            {/* #620 M1: the corte changed while the operator reviews this
+                capture (a parallel cobro, an anulación) — the reason reads
+                HERE, not only in the row she can no longer see. */}
+            {!correctEligibility?.canUndo && (
+              <p role="status" className="text-sm text-danger">
+                {(correctEligibility?.reasons ?? ["Este corte ya no se puede corregir."]).join(" ")}{" "}
+                Cierra este diálogo y revisa el corte en Cortes.
+              </p>
+            )}
             {correctError && <p role="alert" className="text-sm text-danger">{correctError}</p>}
             {invalidCorrection && <p role="alert" className="text-sm text-danger">Revisa las cantidades. Usa piezas enteras y respeta las cantidades del corte original cuando haya movimientos posteriores.</p>}
             <TextField
@@ -1956,7 +1965,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 </Button>}
               </div>
             </div>
-            {correctPlan ? (
+            {/* #620 M2: an INVALID capture paints no summary — "Corregido: 0
+                piezas · neto $0.00" over a refused plan is a lie. */}
+            {correctPlan && !invalidCorrection && correctPlan.errors.length === 0 ? (
               <div className="space-y-1 rounded-xl bg-paper p-3 ring-1 ring-edge text-sm">
                 <p className="text-on-surface-soft">
                   Original: {originalPieces} {originalPieces === 1 ? "pieza" : "piezas"}
@@ -1969,11 +1980,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 <p className="text-xs text-on-surface-soft">
                   Quedan {correctPlan.totals.remainingUnits} {correctPlan.totals.remainingUnits === 1 ? "pieza" : "piezas"} en el punto.
                 </p>
-                {correctPlan.errors.length > 0 ? (
-                  <p className="text-xs text-danger">{correctPlan.errors.join(" ")}</p>
-                ) : null}
               </div>
             ) : null}
+            {/* The plan's own refusal always reads — the summary above only
+                paints over a plan that can be confirmed (#620 M2). */}
+            {correctPlan && correctPlan.errors.length > 0 ? (
+              <p className="text-xs text-danger">{correctPlan.errors.join(" ")}</p>
+            ) : null}
+            {/* #620 M2: zero pieces is the annulment's job — say so instead of
+                leaving a disabled button with no way forward. */}
+            {!invalidCorrection && correctedPieces === 0 && correctedBajas === 0 && (
+              <p className="text-xs text-on-surface-soft">Para quitar todas las piezas de este corte usa «Anular corte».</p>
+            )}
             <TextField
               label="Motivo de la corrección"
               placeholder="p. ej. eran 2 piezas, no 3"
