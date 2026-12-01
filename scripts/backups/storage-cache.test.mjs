@@ -17,10 +17,12 @@ async function workspace(t) {
   return root;
 }
 
-async function snapshot(root, name, files, download, cache) {
+const recycleFixture = async file => rm(file, { recursive: true, force: true });
+
+async function snapshot(root, name, files, download, cache, recycle = recycleFixture) {
   const dir = path.join(root, name);
   await mkdir(dir);
-  const result = await captureStorage(dir, storageInventory(files, 1024), { download: (entry, output) => download(entry.metadata, output), cache });
+  const result = await captureStorage(dir, storageInventory(files, 1024), { download: (entry, output) => download(entry.metadata, output), cache, recycle });
   const manifest = JSON.parse(await readFile(path.join(dir, 'storage.json')));
   const objects = await Promise.all(manifest.map(async entry => ({
     ...entry, bytes: await readFile(path.join(dir, 'objects', entry.object)),
@@ -90,16 +92,22 @@ test('interruption preserves earlier entries and completed downloads, and checkp
   await assert.rejects(readFile(path.join(root, 'interrupted', 'storage.json')), { code: 'ENOENT' });
 
   const fetched = [];
+  const recycled = [];
   const warm = await snapshot(root, 'changed', [changed, added, damaged], async (object, output) => {
     fetched.push(object.name);
     await download(object, output);
-  }, cache);
+  }, cache, async file => {
+    if (path.dirname(file) === cacheDir) recycled.push(path.basename(file));
+    await recycleFixture(file);
+  });
   assert.deepEqual(fetched, ['added', 'damaged']);
   assert.equal(warm.result.cacheHits, 1);
   assert.deepEqual(warm.objects.map(object => object.metadata), [changed, added, damaged]);
   assert((await readdir(cacheDir)).includes(entryName(old)));
+  assert.deepEqual(recycled, []);
 
   await warm.result.checkpoint();
+  assert.deepEqual(new Set(recycled), new Set([entryName(old), entryName(deleted)]));
   assert.deepEqual(new Set(await readdir(cacheDir)), new Set([entryName(changed), entryName(added), entryName(damaged), path.basename(foreign), path.basename(foreignLink)]));
   assert.equal(await readFile(foreignLink, 'utf8'), 'foreign');
   assert.deepEqual(await readFile(path.join(cold.dir, 'objects', sha(deleted.name))), raw);

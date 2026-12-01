@@ -1,8 +1,9 @@
 import { constants, createReadStream, createWriteStream } from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, stat, unlink } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readdir, rename, rmdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileHash, json, privateDirectory, sha256 } from './core.mjs';
+import { trash } from './trash.mjs';
 
 const hexSha256 = /^[a-f0-9]{64}$/;
 const signature = 'store-os-storage-v1:';
@@ -32,8 +33,13 @@ export function storageInventory(files, maxStorageBytes = Infinity) {
 }
 
 async function cacheDirectoryIsPrivate(directory) {
-  const info = await lstat(directory);
-  return info.isDirectory() && (info.mode & 0o7777) === 0o700;
+  try {
+    const info = await lstat(directory);
+    return info.isDirectory() && (info.mode & 0o7777) === 0o700;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 export async function openStorageCache(home, bucket) {
@@ -77,25 +83,25 @@ async function writeCacheEntry(output, temporary, name, key, digest) {
   await rename(temporary, name);
 }
 
-async function pruneCache(directory, live) {
+async function pruneCache(directory, live, recycle) {
   if (!await cacheDirectoryIsPrivate(directory)) return;
   for (const key of await readdir(directory)) {
     if (!hexSha256.test(key) || live.has(key)) continue;
     const { handle, name } = await inspectEntry(directory, key);
     if (!handle) continue;
     await handle.close();
-    await unlink(name);
+    await recycle(name);
   }
 }
 
-export async function captureStorage(dir, inventory, { download, cache }) {
+export async function captureStorage(dir, inventory, { download, cache, recycle = trash }) {
   const objectsDir = path.join(dir, 'objects');
   await privateDirectory(objectsDir);
+  const directory = cache && await cacheDirectoryIsPrivate(cache.directory) ? cache.directory : null;
   const staging = await mkdtemp(path.join(dir, '.storage-'));
   const temporary = path.join(staging, 'object');
   const cacheTemp = path.join(staging, 'cache-entry');
   const storageJson = path.join(staging, 'storage.json');
-  const directory = cache ? cache.directory : null;
   const live = new Set();
   const objects = [];
   let cacheHits = 0;
@@ -106,9 +112,10 @@ export async function captureStorage(dir, inventory, { download, cache }) {
       const output = path.join(objectsDir, object);
       const key = directory ? sha256(JSON.stringify([cache.bucket, metadata.name, generation])) : null;
       const cached = key ? await inspectEntry(directory, key) : {};
+      const canReuse = cached.handle && cached.size === size && hexSha256.test(cached.digest);
       let digest;
       try {
-        if (cached.handle && cached.size === size && hexSha256.test(cached.digest)) {
+        if (canReuse) {
           await pipeline(cached.handle.createReadStream({ start: headerSize, autoClose: false }), createWriteStream(temporary, { flags: 'wx', mode: 0o600 }));
           if ((await stat(temporary)).size === size && await fileHash(temporary) === cached.digest) {
             digest = cached.digest;
@@ -118,7 +125,7 @@ export async function captureStorage(dir, inventory, { download, cache }) {
       } finally { await cached.handle?.close(); }
 
       if (!digest) {
-        await rm(temporary, { force: true });
+        if (canReuse) await recycle(temporary);
         await download(entry, temporary);
         if ((await stat(temporary)).size !== size) throw new Error('STORAGE_SIZE_MISMATCH');
         digest = await fileHash(temporary);
@@ -134,13 +141,16 @@ export async function captureStorage(dir, inventory, { download, cache }) {
     await json(storageJson, objects);
     await rename(storageJson, path.join(dir, 'storage.json'));
   } finally {
-    await rm(staging, { recursive: true, force: true });
+    try { await rmdir(staging); }
+    catch (error) {
+      if (error.code !== 'ENOENT') await recycle(staging);
+    }
   }
   return {
     objects: objects.length,
     storageBytes: inventory.bytes,
     cacheHits,
     // The caller may recycle only after publishing and recording a verified archive.
-    checkpoint: async () => { if (directory) await pruneCache(directory, live); },
+    checkpoint: async () => { if (directory) await pruneCache(directory, live, recycle); },
   };
 }
