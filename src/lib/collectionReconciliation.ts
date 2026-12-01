@@ -157,6 +157,9 @@ export type CloseReconciliationDoc = {
   period: string;
   /** Fer's observed statement totals for the period, exact cents. */
   observed?: ObservedByMedium;
+  /** #632: the BUSINESS total of the shared card statement for the period —
+   * the aggregate Fer confirms; the unclassified remainder stays visible. */
+  cardStatement?: { businessCents: number };
   personalCardCharges?: PersonalCardCharge[];
   priorDistributionTransfers?: PriorDistributionTransfer[];
   /** #373 idiom: a save from a stale clone is rejected, never silently won. */

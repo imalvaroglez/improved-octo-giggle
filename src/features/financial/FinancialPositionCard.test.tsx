@@ -14,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   expenses: [] as LooseExpense[],
 }));
 
+vi.mock("../../app/firebase/firestoreData", () => ({
+  loadCloseReconciliations: vi.fn(async () => []),
+}));
+
 vi.mock("../../app/StoreProvider", () => ({
   useStore: () => ({
     state: { purchases: mocks.purchases, expenses: mocks.expenses },
@@ -39,6 +43,21 @@ beforeEach(() => {
   mocks.purchases = [];
   mocks.expenses = [];
   mocks.register.mockClear();
+});
+
+describe("FinancialPositionCard (#632 — ciclos de tarjeta y disponibilidad)", () => {
+  it("compra a tarjeta con pago parcial: el ciclo muestra negocio, pagado y pendiente; la sugerencia de reparto se restringe", async () => {
+    mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 2000, amountCents: 200000, createdAt: "", createdBy: "u" }];
+    mocks.purchases = [purchase({ date: "2026-11-03", totalConfirmed: 1000, paymentMethod: "credit_card" })];
+    mocks.financial = { status: "ready", activatedAt: "2026-11-01T00:00:00.000Z", cardPayments: [{ id: "cp1", storeId: "s1", date: "2026-11-20", amountCents: 30000, createdAt: "", createdBy: "u" }] };
+    render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/Ciclos de la tarjeta/)).toBeTruthy());
+    // Ciclo noviembre: pendiente $700 (negocio $1,000 − pago $300).
+    expect(screen.getByText("pendiente $700.00")).toBeTruthy();
+    // Caja $2,000 − pago tarjeta $300 = $1,700; obligación $700 → sugerido $1,000.
+    expect(screen.getByText(/para repartir se sugiere hasta/)).toBeTruthy();
+    expect(screen.getByText(/Obligación de tarjeta pendiente/)).toBeTruthy();
+  });
 });
 
 describe("FinancialPositionCard (#279 frente 1)", () => {

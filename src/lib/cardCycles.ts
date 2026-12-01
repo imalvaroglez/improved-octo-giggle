@@ -1,0 +1,176 @@
+// #632 — obligaciones de la tarjeta compartida ("Plata") por ciclo NOMINAL
+// y disponibilidad para reparto. Contrato:
+// - La tarjeta es MIXTA: nunca atribuir todo el saldo a la tienda ni llamar
+//   «personal" a la diferencia desconocida.
+// - Compra inventariada ≠ gasto operativo: ambos son CARGOS de negocio del
+//   ciclo de su fecha; el pago real de la tarjeta reduce deuda y caja, JAMÁS
+//   la utilidad ni es un segundo gasto (el costo vive en el inventario).
+// - Las fechas de corte nominales son ESTIMACIONES por mes calendario del
+//   cargo; el estado de cuenta confirmado (importe de negocio agregado que
+//   Fer coteja) prevalece sobre la estimación.
+// - Con estado compartido $2,000 y negocio identificado $800, la diferencia
+//   $1,200 queda SIN CLASIFICAR: no es deuda de la tienda ni gasto personal.
+import type { PurchasePaymentMethod } from "../types";
+
+export type CardChargeInput = {
+  date: string;
+  cents: number;
+  kind: "purchase" | "expense";
+  paymentMethod?: PurchasePaymentMethod;
+};
+
+export type CardPaymentInput = {
+  date: string;
+  cents: number;
+};
+
+export type PersonalChargeInput = {
+  date: string;
+  cents: number;
+};
+
+/** Fer's confirmed BUSINESS total of the shared statement for one period. */
+export type CardStatementConfirmation = {
+  period: string;
+  businessCents: number;
+};
+
+export type CardCycle = {
+  /** Nominal cycle (YYYY-MM of the charges) — an estimation, clearly labeled. */
+  period: string;
+  /** Business charges of the cycle: inventory purchases + operating expenses. */
+  businessChargedCents: number;
+  purchasesCents: number;
+  expensesCents: number;
+  /** Personal charges marked with motive — OUT of the store's expenses. */
+  personalCents: number;
+  /** Real payments applied to this cycle (FIFO, oldest cycle first). */
+  paymentsCents: number;
+  /** businessCharged − payments, clamped at 0. */
+  pendingCents: number;
+  /** Fer's confirmed statement business total, when present. */
+  statementBusinessCents: number | null;
+  /** statement − businessCharged − personal: the UNCLASSIFIED remainder —
+   * never a debt, never personal. Null while unconfirmed. */
+  unclassifiedCents: number | null;
+};
+
+export type CardObligations = {
+  cycles: CardCycle[];
+  /** Σ pending across cycles — the obligation to cover before distributing. */
+  pendingObligationCents: number;
+  /** Σ unclassified remainders — visible, never attributed. */
+  unclassifiedTotalCents: number | null;
+  notes: string[];
+};
+
+function periodOf(date: string): string {
+  return date.slice(0, 7);
+}
+
+/** Pure derivation of nominal card cycles and the pending obligation. */
+export function cardObligations(input: {
+  charges: CardChargeInput[];
+  cardPayments: CardPaymentInput[];
+  personalCharges?: PersonalChargeInput[];
+  statementConfirmations?: CardStatementConfirmation[];
+}): CardObligations {
+  const notes: string[] = [
+    "Ciclos nominales por mes calendario del cargo: estimación. El estado de cuenta confirmado prevalece.",
+  ];
+  const byPeriod = new Map<string, { purchases: number; expenses: number; personal: number }>();
+  const bump = (period: string, key: "purchases" | "expenses" | "personal", cents: number) => {
+    const bucket = byPeriod.get(period) ?? { purchases: 0, expenses: 0, personal: 0 };
+    bucket[key] += cents;
+    byPeriod.set(period, bucket);
+  };
+  for (const charge of input.charges) {
+    if (charge.paymentMethod !== "credit_card") continue;
+    bump(periodOf(charge.date), charge.kind === "purchase" ? "purchases" : "expenses", charge.cents);
+  }
+  for (const personal of input.personalCharges ?? []) {
+    bump(periodOf(personal.date), "personal", personal.cents);
+  }
+
+  const confirmations = new Map((input.statementConfirmations ?? []).map((confirmation) => [confirmation.period, confirmation]));
+
+  // FIFO payments: the oldest cycle's debt is paid first (a December payment
+  // covers October's charge before November's).
+  const sortedPayments = [...input.cardPayments].sort((a, b) => (a.date < b.date ? -1 : 1));
+  let paymentIndex = 0;
+  let paymentRemaining = sortedPayments[0]?.cents ?? 0;
+  const cycles: CardCycle[] = [...byPeriod.entries()]
+    .map(([period, bucket]) => ({ period, ...bucket }))
+    .sort((a, b) => (a.period < b.period ? -1 : 1))
+    .map((bucket) => {
+      const businessCharged = bucket.purchases + bucket.expenses;
+      let applied = 0;
+      let need = businessCharged;
+      while (need > 0 && paymentIndex < sortedPayments.length) {
+        const take = Math.min(need, paymentRemaining);
+        applied += take;
+        need -= take;
+        paymentRemaining -= take;
+        if (paymentRemaining === 0) {
+          paymentIndex += 1;
+          paymentRemaining = sortedPayments[paymentIndex]?.cents ?? 0;
+        }
+      }
+      const confirmation = confirmations.get(bucket.period);
+      const statement = typeof confirmation?.businessCents === "number" ? confirmation.businessCents : null;
+      return {
+        period: bucket.period,
+        businessChargedCents: businessCharged,
+        purchasesCents: bucket.purchases,
+        expensesCents: bucket.expenses,
+        personalCents: bucket.personal,
+        paymentsCents: applied,
+        pendingCents: Math.max(0, businessCharged - applied),
+        statementBusinessCents: statement,
+        unclassifiedCents: statement === null ? null : Math.max(0, statement - businessCharged - bucket.personal),
+      };
+    });
+
+  const pendingObligationCents = cycles.reduce((sum, cycle) => sum + cycle.pendingCents, 0);
+  const unclassifiedTotalCents = cycles.every((cycle) => cycle.unclassifiedCents === null)
+    ? null
+    : cycles.reduce((sum, cycle) => sum + (cycle.unclassifiedCents ?? 0), 0);
+  if (unclassifiedTotalCents !== null && unclassifiedTotalCents > 0) {
+    notes.push("La diferencia sin clasificar del estado compartido no es deuda de la tienda ni gasto personal: queda visible para revisión.");
+  }
+  if (pendingObligationCents > 0) {
+    notes.push("La prioridad del negocio es cubrir las obligaciones pendientes antes de autorizar un reparto.");
+  }
+
+  return { cycles, pendingObligationCents, unclassifiedTotalCents, notes };
+}
+
+/** #632: the distribution-availability view — confirmed cash vs obligations.
+ * The split percentages/losses gates live in #459; this only makes the
+ * RESTRICTION explicit: pending card obligation + funds already committed
+ * reduce what may be authorized, never silently. */
+export function distributionAvailability(input: {
+  registeredCashCents: number;
+  pendingCardObligationCents: number;
+  pendingDistributionCents?: number;
+}): {
+  availableBeforeObligationsCents: number;
+  suggestedMaxDistributionCents: number;
+  restrictions: string[];
+} {
+  const restrictions: string[] = [];
+  let suggested = input.registeredCashCents;
+  if (input.pendingCardObligationCents > 0) {
+    suggested -= input.pendingCardObligationCents;
+    restrictions.push(`Obligación de tarjeta pendiente: se sugiere cubrirla antes de repartir.`);
+  }
+  if ((input.pendingDistributionCents ?? 0) > 0) {
+    suggested -= input.pendingDistributionCents ?? 0;
+    restrictions.push("Hay fondos ya comprometidos en repartos pendientes de pagar.");
+  }
+  return {
+    availableBeforeObligationsCents: input.registeredCashCents,
+    suggestedMaxDistributionCents: Math.max(0, suggested),
+    restrictions,
+  };
+}

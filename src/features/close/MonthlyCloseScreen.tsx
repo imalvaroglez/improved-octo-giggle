@@ -398,6 +398,8 @@ export function MonthlyCloseScreen() {
   const [priorTransfers, setPriorTransfers] = useState<PriorDistributionTransfer[]>([]);
   const [savingRecon, setSavingRecon] = useState(false);
   const [reconSaveError, setReconSaveError] = useState<string | null>(null);
+  // #632: the BUSINESS total of the shared card statement Fer confirms.
+  const [cardStatementText, setCardStatementText] = useState("");
   useEffect(() => {
     let alive = true;
     if (!activeStoreId) return;
@@ -410,6 +412,7 @@ export function MonthlyCloseScreen() {
         setObservedTransferText(typeof doc_?.observed?.transferCents === "number" ? String(doc_.observed.transferCents / 100) : "");
         setPersonalCharges(doc_?.personalCardCharges ?? []);
         setPriorTransfers(doc_?.priorDistributionTransfers ?? []);
+        setCardStatementText(typeof doc_?.cardStatement?.businessCents === "number" ? String(doc_.cardStatement.businessCents / 100) : "");
       })
       .catch(() => { if (alive) setReconError(true); });
     return () => { alive = false; };
@@ -531,6 +534,7 @@ export function MonthlyCloseScreen() {
           : {}),
         ...(personalCharges.length > 0 ? { personalCardCharges: personalCharges } : {}),
         ...(priorTransfers.length > 0 ? { priorDistributionTransfers: priorTransfers } : {}),
+        ...(parseAmount(cardStatementText) != null ? { cardStatement: { businessCents: Math.round((parseAmount(cardStatementText) ?? 0) * 100) } } : {}),
         revision: reconciliation?.revision ?? 0,
         updatedBy: draftOwnerId ?? "",
         updatedAt: new Date().toISOString(),
@@ -714,6 +718,20 @@ export function MonthlyCloseScreen() {
                     Total personal: <span className="tnum">{formatMoneyExact(reconciliationView.personalCardChargesCents / 100)}</span>
                   </p>
                 )}
+
+                <p className="pt-2 text-sm font-semibold text-ink">Estado de la tarjeta compartida</p>
+                <p className="text-xs text-on-surface-soft">
+                  Confirma el importe de NEGOCIO del estado del periodo. La diferencia con lo registrado y lo personal queda «sin clasificar»: no es deuda de la tienda.
+                </p>
+                <div className="max-w-xs">
+                  <TextField
+                    label="Negocio en el estado (opcional)"
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={cardStatementText}
+                    onChange={(event) => setCardStatementText(event.target.value)}
+                  />
+                </div>
 
                 <p className="pt-2 text-sm font-semibold text-ink">Transferencia de reparto previo</p>
                 <PriorTransferForm onAdd={(transfer) => setPriorTransfers((prev) => [...prev, transfer])} />

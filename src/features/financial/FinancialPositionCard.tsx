@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import { Button, Card, Dialog, Money, StatRow, TextField, useToast } from "../../design-system";
 import { useStore } from "../../app/StoreProvider";
 import { positionOfStore, PURCHASE_PAYMENT_METHOD_LABEL } from "./position";
+import { cardObligations, distributionAvailability } from "../../lib/cardCycles";
+import { loadCloseReconciliations } from "../../app/firebase/firestoreData";
+import type { CloseReconciliationDoc } from "../../lib/collectionReconciliation";
 import { todayIso } from "../../lib/dates";
 import { parseAmount } from "../../lib/money";
 import { formatMoneyExact } from "../../lib/money";
@@ -22,6 +25,9 @@ export function FinancialPositionCard() {
   const { state, activeStore, payments, financial, loadFinancialPosition, registerCardPayment } = useStore();
   const toast = useToast();
   const [payOpen, setPayOpen] = useState(false);
+  // #632: reconciliations feed the card cycles (personal charges + the
+  // confirmed business statement per period).
+  const [reconciliations, setReconciliations] = useState<CloseReconciliationDoc[] | null>(null);
   const [amountText, setAmountText] = useState("");
   const [date, setDate] = useState(todayIso());
   const [note, setNote] = useState("");
@@ -34,6 +40,15 @@ export function FinancialPositionCard() {
     if (activeStore && financial.status === "idle") void loadFinancialPosition();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeStore?.id, financial.status]);
+
+  useEffect(() => {
+    let alive = true;
+    if (!activeStore) return;
+    loadCloseReconciliations(activeStore.id)
+      .then((docs) => { if (alive) setReconciliations(docs); })
+      .catch(() => { if (alive) setReconciliations([]); });
+    return () => { alive = false; };
+  }, [activeStore?.id]);
 
   useEffect(() => {
     if (!isOverpay) setArmedOverpay(false);
@@ -53,6 +68,33 @@ export function FinancialPositionCard() {
         // #524 M3: point-of-sale collections are money IN for the registered
         // cash box, on their real date.
         pointOperations: state.pointOperations ?? [],
+      })
+    : null;
+
+  // #632: nominal card cycles from the SAME registered evidence — purchases
+  // and expenses charged to the card, real payments FIFO, personal charges and
+  // the confirmed statement business total from the reconciliations.
+  const storePurchases = state.purchases.filter((purchase) => purchase.storeId === activeStore.id);
+  const storeExpenses = state.expenses.filter((expense) => expense.storeId === activeStore.id);
+  // #279 discipline: the pre-activation world never enters — cycles track the
+  // card obligations the store has registered SINCE the financial activation.
+  const activatedDay = financial.activatedAt?.slice(0, 10) ?? "";
+  const onOrAfterActivation = (date: string) => !activatedDay || date.slice(0, 10) >= activatedDay;
+  const cycles = cardObligations({
+    charges: [
+      ...storePurchases.filter((purchase) => onOrAfterActivation(purchase.date)).map((purchase) => ({ date: purchase.date, cents: Math.round(purchase.totalConfirmed * 100), kind: "purchase" as const, paymentMethod: purchase.paymentMethod })),
+      ...storeExpenses.filter((expense) => onOrAfterActivation(expense.date)).map((expense) => ({ date: expense.date, cents: Math.round(expense.amount * 100), kind: "expense" as const, paymentMethod: expense.paymentMethod })),
+    ],
+    cardPayments: financial.cardPayments.filter((payment) => onOrAfterActivation(payment.date)).map((payment) => ({ date: payment.date, cents: payment.amountCents })),
+    personalCharges: (reconciliations ?? []).flatMap((doc_) => (doc_.personalCardCharges ?? []).filter((charge) => onOrAfterActivation(charge.date)).map((charge) => ({ date: charge.date, cents: charge.amountCents }))),
+    statementConfirmations: (reconciliations ?? [])
+      .filter((doc_) => typeof doc_.cardStatement?.businessCents === "number")
+      .map((doc_) => ({ period: doc_.period, businessCents: doc_.cardStatement!.businessCents })),
+  });
+  const availability = position
+    ? distributionAvailability({
+        registeredCashCents: position.registeredCashCents,
+        pendingCardObligationCents: cycles.pendingObligationCents,
       })
     : null;
 
@@ -134,6 +176,41 @@ export function FinancialPositionCard() {
             ))}
           </ul>
         </>
+      )}
+      {/* #632: nominal card cycles and the distribution-availability view.
+          Estimated cycle dates are labeled; the confirmed statement prevails. */}
+      {position && cycles.cycles.length > 0 && (
+        <div className="mt-3">
+          <p className="text-xs font-semibold text-ink">Ciclos de la tarjeta (estimados)</p>
+          <div className="mt-1 space-y-1">
+            {cycles.cycles.map((cycle) => (
+              <div key={cycle.period} className="flex flex-wrap items-baseline justify-between gap-2 text-xs border-b border-rule/60 pb-1 last:border-0">
+                <span className="text-on-surface-soft">
+                  {cycle.period}
+                  {cycle.personalCents > 0 ? ` · personal ${formatMoneyExact(cycle.personalCents / 100)}` : ""}
+                  {cycle.statementBusinessCents !== null ? ` · estado confirmado ${formatMoneyExact(cycle.statementBusinessCents / 100)}` : ""}
+                </span>
+                <span className="tnum text-on-surface-soft">
+                  negocio {formatMoneyExact(cycle.businessChargedCents / 100)} · pagado {formatMoneyExact(cycle.paymentsCents / 100)} ·{" "}
+                  <span className={cycle.pendingCents > 0 ? "text-danger" : ""}>pendiente {formatMoneyExact(cycle.pendingCents / 100)}</span>
+                  {cycle.unclassifiedCents !== null && cycle.unclassifiedCents > 0 ? ` · sin clasificar ${formatMoneyExact(cycle.unclassifiedCents / 100)}` : ""}
+                </span>
+              </div>
+            ))}
+          </div>
+          {availability && (
+            <p className="mt-2 text-xs text-on-surface-soft">
+              Caja registrada {formatMoneyExact(availability.availableBeforeObligationsCents / 100)} · para repartir se sugiere hasta{" "}
+              <span className="font-semibold text-ink">{formatMoneyExact(availability.suggestedMaxDistributionCents / 100)}</span>
+              {availability.restrictions.length > 0 ? ` — ${availability.restrictions.join(" ")}` : ""}
+            </p>
+          )}
+          <ul className="mt-1 space-y-0.5">
+            {cycles.notes.map((noteText) => (
+              <li key={noteText} className="text-[11px] text-on-surface-soft">{noteText}</li>
+            ))}
+          </ul>
+        </div>
       )}
       {payOpen && (
         <Dialog open onClose={() => setPayOpen(false)} title="Pago de tarjeta">

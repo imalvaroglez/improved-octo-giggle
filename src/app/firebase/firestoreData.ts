@@ -3504,3 +3504,15 @@ export async function saveCloseReconciliation(
   });
   return saved as CloseReconciliationDoc;
 }
+
+/** #632: every reconciliation of the store (for the card-cycle view: personal
+ * charges and statement confirmations across periods). */
+export async function loadCloseReconciliations(
+  storeId: string
+): Promise<Array<CloseReconciliationDoc>> {
+  const { db } = getFirebase();
+  const snap = await getDocs(
+    query(collection(db, "closeReconciliations"), where("storeId", "==", storeId))
+  );
+  return snap.docs.map((d) => ({ ...(d.data() as CloseReconciliationDoc), id: d.id }));
+}
