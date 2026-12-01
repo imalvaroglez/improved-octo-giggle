@@ -5,7 +5,7 @@ import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { acquireLock, assertRecipient, atomicJson,  command, DEFAULT_DESTINATION, DEFAULT_HOME, DEV, PROD, ZONE, decryptArchive, encryptDirectory, exists, fileHash, dueDate, localDate, manifest, privateDirectory, prune, publish, readJson, sha256 } from './core.mjs';
+import { acquireLock, assertRecipient, atomicJson,  command, DEFAULT_DESTINATION, DEFAULT_HOME, DEV, LOCAL_DESTINATION, PROD, ZONE, decryptArchive, encryptDirectory, exists, fileHash, dueDate, localDate, manifest, privateDirectory, prune, publish, readJson, sha256 } from './core.mjs';
 import { cleanupStaleWorkspaces, startSupervisor, stopSupervisor, supervisedCommand } from './supervisor.mjs';
 import { checkRecoveryIdentity, recoveryKeyProof, checkVerificationRuntime, hasVerifiedBackup, temporaryIdentity, verifyCandidate } from './verification.mjs';
 import { capture, connect, restore, validateTarget } from './cloud.mjs';
@@ -46,7 +46,9 @@ export async function loadConfig(file) {
   if (config.projectId === PROD) {
     assertRecipient(config.recipient);
     if (config.home !== DEFAULT_HOME || canonicalHome !== DEFAULT_HOME) throw new Error('INVALID_LOCAL_HOME');
-    if (config.destination !== DEFAULT_DESTINATION) throw new Error('INVALID_DESTINATION');
+    if (config.destination !== DEFAULT_DESTINATION && config.destination !== LOCAL_DESTINATION) throw new Error('INVALID_DESTINATION');
+    if (config.destination === LOCAL_DESTINATION && await canonicalFuturePath(config.destination) !== LOCAL_DESTINATION) throw new Error('INVALID_DESTINATION');
+    config.storageMode = config.destination === LOCAL_DESTINATION ? 'local' : 'icloud';
 
   }
   return config;
@@ -265,7 +267,7 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
       });
       verification.archive = name;
       verification.recoveryRecipient = recoveryProof.recipient; verification.recoveryRecipientVerified = true;
-      const next = { ...clearVerificationFailure(state), lastSuccess: new Date().toISOString(), lastScheduledDate: manual ? lastScheduledDate : dueDate(now), lastRunKind: manual ? 'manual' : 'scheduled', lastArchive: name, bytes: encryptedBytes, sha256: encryptedSha256, cloudAvailability: 'not-verified', verification, usage: details.usage, ownedArchives: [...new Set([...state.ownedArchives, name])], lastError: null, suspendedForApproval: null, approvalFailure: null,
+      const next = { ...clearVerificationFailure(state), lastSuccess: new Date().toISOString(), lastScheduledDate: manual ? lastScheduledDate : dueDate(now), lastRunKind: manual ? 'manual' : 'scheduled', lastArchive: name, bytes: encryptedBytes, sha256: encryptedSha256, cloudAvailability: config.storageMode === 'local' ? 'local-only' : 'not-verified', verification, usage: details.usage, ownedArchives: [...new Set([...state.ownedArchives, name])], lastError: null, suspendedForApproval: null, approvalFailure: null,
         ...(storageAttempt && { lastStorageAttempt: { ...storageAttempt, completed: true } }),
       };
       await atomicJson(stateFile, next); // Commit success before retention; failures cannot erase the previous backup.
@@ -279,7 +281,7 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
       next.ownedArchives = retention.ownedNames; next.lastRetentionError = retention.retentionError;
       await atomicJson(stateFile, next);
       outcome = 'completed';
-      return { completed: true, mode: next.lastRunKind, lastScheduledDate: next.lastScheduledDate, archive: name, bytes: next.bytes, verification, cloudAvailability: next.cloudAvailability, usage: next.usage, storageCacheCleanupError: next.storageCacheCleanupError, retentionError: retention.retentionError };
+      return { completed: true, mode: next.lastRunKind, storageMode: config.storageMode, lastScheduledDate: next.lastScheduledDate, archive: name, bytes: next.bytes, verification, cloudAvailability: next.cloudAvailability, usage: next.usage, storageCacheCleanupError: next.storageCacheCleanupError, retentionError: retention.retentionError };
     } finally { await trash(encrypted); }
   } catch (error) {
     const state = await stateFor(config.home);
@@ -375,7 +377,8 @@ export async function status(config, checkIntegrity = true, now = new Date()) {
     lastScheduledDate, scheduleDue: !lastScheduledDate || lastDueDate > lastScheduledDate,
     nextScheduled: { date: nextDate, time: '21:00', timeZone: ZONE },
     readBudgetDate: state.readBudgetDate ?? null, reservedReads: state.reservedReads ?? 0,
-    usage: state.usage ?? null, cloudAvailability: 'not-verified',
+    usage: state.usage ?? null, storageMode: config.storageMode ?? 'icloud',
+    cloudAvailability: config.storageMode === 'local' ? 'local-only' : 'not-verified',
     locked: await exists(path.join(config.home, 'run.lock')),
   };
 }

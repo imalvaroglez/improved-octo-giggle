@@ -38,6 +38,21 @@ test('hashes real synthetic bytes and rejects a modified archive even when Found
   assert.deepEqual(await inspectArchive(archive, checkpoint.sha256, uploaded), { integrity: 'corrupt', cloud: 'uploaded' });
 });
 
+test('local-only health check verifies the local archive without querying iCloud', async t => {
+  const { config, checkpoint } = await workspace(t);
+  let probeCalls = 0;
+  const state = await monitor({ ...config, storageMode: 'local' }, {
+    now,
+    probe: async () => { probeCalls += 1; throw new Error('must not query iCloud'); },
+    send: async () => {},
+  });
+  assert.equal(probeCalls, 0);
+  assert.equal(state.summary.integrity, 'verified');
+  assert.equal(state.summary.cloud, 'local-only');
+  assert.equal(state.summary.health, 'degraded');
+  assert.equal(state.heartbeat.storage, 'local');
+});
+
 test('rejects symlinks and detects replacement while corroborating upload', async t => {
   const { archive, checkpoint, data } = await workspace(t);
   const evidence = await inspectArchive(archive, checkpoint.sha256, async () => {

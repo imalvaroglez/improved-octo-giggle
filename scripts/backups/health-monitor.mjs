@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { atomicJson, DEFAULT_DESTINATION, DEFAULT_HOME, prune, readJson } from './core.mjs';
+import { atomicJson, DEFAULT_DESTINATION, DEFAULT_HOME, LOCAL_DESTINATION, PROD, prune, readJson } from './core.mjs';
 import { ATTEMPT_FILE, captureActivity } from './capture-attempt.mjs';
 import { captureEvidence, evaluateHealth, recordDelivery } from './health-state.mjs';
 
@@ -21,7 +21,7 @@ const INCIDENT_MESSAGES = {
   ARCHIVE_MISSING: 'Falta el archivo del último respaldo.',
   ARCHIVE_PERMISSION: 'macOS negó el acceso al archivo del respaldo.',
   ARCHIVE_UNCONFIRMED: 'No se pudo comprobar la integridad del archivo del respaldo.',
-  BACKUP_OVERDUE: 'El respaldo válido o confirmado en iCloud alcanzó 26 horas de antigüedad.',
+  BACKUP_OVERDUE: 'El último respaldo íntegro alcanzó 26 horas de antigüedad.',
   BUDGET_PRESSURE: 'El consumo se acerca a un límite. Consulta las lecturas y los bytes en el estado del respaldo.',
   CAPTURE_FAILED: 'Falló la captura del respaldo.',
   CAPTURE_INTERRUPTED: 'La captura del respaldo se interrumpió.',
@@ -31,6 +31,7 @@ const INCIDENT_MESSAGES = {
   ICLOUD_PERMISSION: 'macOS negó el acceso al estado de iCloud.',
   ICLOUD_UNCONFIRMED: 'La subida del respaldo a iCloud sigue sin confirmarse.',
   ICLOUD_UPLOAD_FAILED: 'iCloud reportó un problema con la subida del respaldo.',
+  LOCAL_ONLY_DESTINATION: 'El respaldo está guardado solo en esta Mac; no hay copia externa confirmada.',
   READ_BUDGET: 'El presupuesto de lecturas impide capturar el respaldo. Consulta el consumo y la causa.',
   STORAGE_BUDGET: 'El tamaño de Storage impide capturar el respaldo. Revisa el límite y el último consumo.',
   SCHEDULE_MISSED: 'La corrida programada del respaldo quedó pendiente.',
@@ -125,8 +126,10 @@ export async function monitor(config, { now = new Date(), probe = probeUpload, s
   const attempt = await readObject(path.join(config.home, ATTEMPT_FILE), null).catch(() => null);
   const activity = captureActivity(attempt);
   const capturedAt = captureEvidence(checkpoint, now);
+  const storageMode = config.storageMode ?? (config.destination === LOCAL_DESTINATION ? 'local' : 'icloud');
+  const localProbe = async () => ({ cloud: 'local-only', locallyCurrent: true });
   const archive = capturedAt
-    ? await inspectArchive(path.join(config.destination, checkpoint.lastArchive), checkpoint.sha256, probe)
+    ? await inspectArchive(path.join(config.destination, checkpoint.lastArchive), checkpoint.sha256, storageMode === 'local' ? localProbe : probe)
     : undefined;
   let state = evaluateHealth({ now, checkpoint, config, archive, attempt, activity, previous });
   state.notification = { ...state.notification, enabled: config.notifications !== false };
@@ -169,6 +172,12 @@ async function main(args) {
   const cloudHome = path.join(homedir(), 'Library/Mobile Documents');
   if (canonicalHome === cloudHome || canonicalHome.startsWith(cloudHome + '/') || canonicalHome === path.resolve(destination)) {
     throw new Error('INVALID_HEALTH_DIRECTORY');
+  }
+  if (config.projectId === PROD && destination !== DEFAULT_DESTINATION && destination !== LOCAL_DESTINATION) throw new Error('INVALID_HEALTH_DIRECTORY');
+  config.storageMode = config.projectId === PROD && destination === LOCAL_DESTINATION ? 'local' : 'icloud';
+  if (config.storageMode === 'local') {
+    try { if ((await lstat(destination)).isSymbolicLink()) throw new Error('INVALID_HEALTH_DIRECTORY'); }
+    catch (error) { if (error.message === 'INVALID_HEALTH_DIRECTORY' || !['EACCES', 'EPERM', 'ENOENT'].includes(error.code)) throw error; }
   }
   if (action === 'status') {
     const state = await readObject(path.join(canonicalHome, HEALTH_FILE), null);

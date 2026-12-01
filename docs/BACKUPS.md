@@ -1,10 +1,12 @@
-# Respaldos de producción: Mac → iCloud
+# Respaldos de producción: Mac → destino local
 
 Herramienta interna para Firestore, Firebase Auth y Storage. No cambia la app ni
 instala tareas al hacer merge. Refs #182. Su aceptación operativa requiere una
 copia real restaurada por el propio script y una ejecución programada. El
-supervisor de #649 añade comprobación de subida y un ensayo mensual de
-recuperación desde iCloud.
+destino local aprobado es `/Users/imalvaroglez/olivia/backups`. El estado marca
+la operación como `local-only` y degradada porque no hay una copia externa
+confirmada. El antiguo destino de iCloud se conserva para consultar copias
+históricas; el runtime no las mueve ni las elimina.
 
 ## Papelera y alcance de aceptación
 
@@ -15,13 +17,16 @@ no se vacía automáticamente. La custodia y el vaciado quedan bajo control huma
 La retención limita archivos en la carpeta activa, no el espacio total de la Papelera.
 Mantener FileVault y acceso protegido también para este material.
 
-`cloudAvailability` en la CLI de captura conserva su valor histórico
-`not-verified`. Consultar la evidencia de subida en el estado del supervisor.
+`cloudAvailability` vale `not-verified` para una publicación en iCloud pendiente
+de corroboración. En el destino local vale `local-only`; el estado del supervisor
+muestra `degraded` y mantiene una advertencia de falta de copia externa.
 
 ## Decisiones y límites
 
-- Destino autorizado: `/Users/imalvaroglez/Library/Mobile Documents/com~apple~CloudDocs/Olivia/cio/backups`.
-  Las barras invertidas del comando de terminal no forman parte de este nombre.
+- Destino de producción autorizado: `/Users/imalvaroglez/olivia/backups`, con
+  permisos privados 0700. La carpeta está en el disco local y no cuenta como
+  copia externa. iCloud queda disponible solo para las copias históricas en el
+  destino anterior; no se considera confirmación de respaldo para la nueva ruta.
 - Todos los días a las 21:00 `America/Mexico_City`; 30 últimas copias diarias
   y la última copia disponible de cada una de las 12 últimas semanas (lunes–domingo).
   Una misma copia puede satisfacer ambas retenciones. No se fabrican días omitidos.
@@ -59,10 +64,9 @@ Mantener FileVault y acceso protegido también para este material.
   SCRYPT. No incluye sesiones activas, credenciales OAuth de proveedores ni
   configuración de infraestructura externa. Configurar proveedores/dominios de
   Auth e IAM sigue siendo una tarea humana en una recuperación real.
-- iCloud sincroniza también borrados. El supervisor consulta los indicadores
-  públicos de Foundation para confirmar la subida. La descarga desde otro
-  dispositivo comprueba que la copia se puede recuperar fuera de la Mac.
-  [Indicadores de iCloud en Foundation](https://developer.apple.com/documentation/foundation/urlresourcevalues/ubiquitousitemisuploaded).
+- El destino anterior de iCloud sincroniza también borrados. Esa sincronización
+  y los indicadores de Foundation sólo aplican a las copias históricas de esa
+  carpeta; no acreditan las copias del nuevo destino local.
 - Sólo se restaura en emuladores locales vacíos. No existe comando para restaurar
   producción. No usar datos reales para pruebas en dev remoto ni publicarlos en Git.
 
@@ -76,7 +80,7 @@ Mantener FileVault y acceso protegido también para este material.
 | Point-in-Time Recovery | Permite recuperar un punto reciente dentro de siete días | Cobra almacenamiento de PITR por GiB-mes desde que se habilita. Lecturas, exportaciones y restauración tienen cargos propios. |
 
 Los servicios administrados cubren Firestore. Auth, los archivos de Storage,
-el cifrado para iCloud y la verificación siguen requiriendo su propio proceso.
+el cifrado de archivos y la verificación siguen requiriendo su propio proceso.
 Para este sistema se adopta la consulta paginada dentro del presupuesto vigente.
 La decisión se revisa cuando el consumo proyectado se acerque al límite.
 [Precios de Firestore](https://cloud.google.com/firestore/pricing)
@@ -86,9 +90,9 @@ y [exportación administrada](https://cloud.google.com/firestore/native/docs/man
 
 1. Actualizar `main` y verificar el commit aprobado. Instalar Node 22+, Firebase CLI,
    Java 21 y `age` desde sus distribuidores oficiales (`brew install age`). Comprobar
-   que iCloud Drive funciona y que queda espacio local suficiente para datos,
-   archivo comprimido y copia cifrada. El temporal vive fuera de iCloud con modo 0700.
-   Activar FileVault: borrar temporales no garantiza borrado físico en APFS/SSD.
+   que `/Users/imalvaroglez/olivia/backups` tenga espacio suficiente para la copia
+   cifrada y que FileVault esté activo. El temporal y el destino usan permisos 0700;
+   borrar temporales no garantiza borrado físico en APFS/SSD.
 2. En Firebase/Google Cloud, verificar el nombre real del bucket de producción,
    consumo compartido y configuración de backups/PITR desde la consola. El
    ejemplo usa `firebasestorage.app`. También se admite `appspot.com` para el
@@ -241,8 +245,10 @@ Cada `run` exige completar este ciclo antes de anunciar éxito:
 1. Capturar Firestore, Auth y archivos con manifiesto y hashes.
 2. Generar una identidad de verificación descartable y cifrar **un solo archivo**
    para el destinatario permanente y el temporal.
-3. Copiarlo a iCloud como `.partial`; releer y descifrar esa copia exacta, validar
-   archivos/hashes y compararla con el manifiesto original de la captura.
+3. Escribirlo como `.partial` en el destino configurado; releer y descifrar esa
+   copia exacta, validar archivos/hashes y compararla con el manifiesto original.
+   En modo iCloud se confirma además la subida; en modo local se registra
+   `local-only` sin afirmar que exista copia externa.
 4. Restaurar Firestore, Auth y Storage en emuladores propios, vacíos y temporales,
    con proyecto `store-os-dev`. Comparar documentos/tipos, cuentas/perfiles/fechas,
    proveedores/claims, hashes y sales de contraseña productivos, y contenido y
@@ -275,7 +281,10 @@ envían a la Papelera al siguiente arranque antes de preflight, presupuesto y ru
 sigue siendo necesario mientras el equipo está apagado. El borrado físico de temporales
 no está garantizado en SSD/APFS: mantener FileVault y acceso al equipo protegido.
 
-Sólo el cifrado pasa por iCloud; el archivo `.partial` nunca cuenta como éxito.
+Sólo el cifrado se publica en el destino configurado; el archivo `.partial`
+nunca cuenta como éxito. En modo local, el sistema avisa que no hay copia
+externa confirmada y el estado queda `degraded`, aunque la copia local sea
+íntegra y restaurable.
 Con la retención activada, sólo se envían a la Papelera nombres registrados por esta instalación, después de
 crear una copia nueva restaurada correctamente. Archivos ajenos nunca se podan.
 No borrar `state.json`: contiene el inventario y el comprobante de la última copia.
@@ -321,13 +330,12 @@ el presupuesto y las demás incidencias de captura aun si `run` termina con erro
 
 ## Recuperación comprobable
 
-1. Cada mes, y antes de cambios de esquema importantes, descargar un archivo
-   `.age` desde iCloud web o un segundo dispositivo. Comparar su SHA-256 con el
-   hash esperado del comprobante privado de la Mac. Guardar el resultado y la
-   fecha del ensayo en un registro local privado. Mantener nombre del archivo,
-   ruta, hash y tamaño fuera de registros públicos. Si falla la descarga o la
-   comparación, dejar la corroboración externa como fallida y revisar la subida.
-   El heartbeat de Foundation nunca sustituye este ensayo.
+1. Cada mes, y antes de cambios de esquema importantes, ejecutar `verify` sobre
+   el `.age` local y restaurarlo en emuladores vacíos. Comparar SHA-256 y el
+   comprobante privado de la Mac; guardar el resultado y la fecha en un registro
+   local privado. Esta prueba acredita restaurabilidad desde esta Mac. No acredita
+   una copia externa; la nueva decisión de almacenamiento local deja ese punto
+   pendiente hasta configurar otro destino externo.
 2. Recuperar la identidad privada del gestor en un temporal protegido **fuera de
    iCloud y Git**. Crear configuración de prueba local separada con proyecto
    `store-os-dev`, bucket `store-os-dev.firebasestorage.app`, `home` temporal,
@@ -407,7 +415,9 @@ El supervisor revisa cada cinco minutos y al abrir la sesión. Avisa en la
 primera observación de una falla y al resolverla. Una corrida nocturna se
 considera omitida a partir de las 21:30 de Ciudad de México si sigue pendiente
 y el intento programado no está en curso. Al llegar a 26 horas desde la última
-copia válida o desde la última confirmada en iCloud, se abre otra incidencia.
+copia válida se abre otra incidencia a las 26 horas. En modo local, el estado
+permanece degradado con una incidencia persistente que informa que no hay copia
+externa.
 El estado avisa a partir del 80% de lecturas por intento o del 90% del límite
 de bytes de la captura de Storage. Esos porcentajes permiten revisar el
 crecimiento con anticipación y conservan los límites autorizados. Los permisos denegados y errores explícitos de subida
@@ -415,13 +425,15 @@ abren incidencias de inmediato. La falta de corroboración que persiste una
 hora desde el fin de la captura también abre una incidencia.
 
 `health.json` registra la última revisión, el intento más reciente, las fechas
-de captura de la última copia válida y de la última confirmada en iCloud, la
+de captura de la última copia válida y, si aplica, de la última confirmada en iCloud, la
 antigüedad, el comprobante resumido, la próxima cita, el uso, las incidencias
 activas y la última resolución de cada tipo.
 El heartbeat queda en ese mismo archivo y sólo avanza con restauración
-comprobada, archivo final accesible con SHA-256 correcto y subida positiva
-según Foundation. `pending`, `permission`, `inconclusive` y `failed` permiten
-distinguir la evidencia de subida. La revisión relee el cifrado disponible y
+comprobada y archivo final accesible con SHA-256 correcto. En modo iCloud exige
+además subida positiva según Foundation; en modo local identifica el heartbeat
+como `storage: local`, mantiene nula la fecha externa y avisa de la falta de copia
+externa. `pending`, `permission`, `inconclusive` y `failed` permiten distinguir
+la evidencia de subida en modo iCloud. La revisión relee el cifrado disponible y
 evita descargar marcadores que Foundation identifica como no actuales. Una
 confirmación anterior es histórica. Revisar el estado actual y `checkedAt`
 para saber si el agente sigue observando la copia.
@@ -458,14 +470,17 @@ un ping sin contenido después de confirmar el heartbeat y correo al
 propietario. Queda pendiente configurar el canal y comprobar su recepción.
 [Plan gratuito de Healthchecks.io](https://healthchecks.io/pricing/).
 
-`status` muestra antigüedad, tamaño, bloqueo, comprobante y error sanitizado.
+`status` muestra modo de almacenamiento (`icloud` o `local`), disponibilidad
+externa, antigüedad, tamaño, bloqueo, comprobante y error sanitizado. En modo
+local, `cloudAvailability: local-only` y `storageMode: local` expresan que la
+copia solo reside en esta Mac; no equivalen a respaldo externo.
 `archiveError`, `captureError` y `suspensionReason` mantienen visibles
 incidencias simultáneas. `lastScheduledDate`, `scheduleDue` y
 `nextScheduled` permiten verificar el ciclo de las 21:00 después de un
 respaldo manual. Comprueba que el archivo conserva el SHA-256 que se restauró. El código
 `ARCHIVE_INTEGRITY_FAILED` indica una discrepancia comprobada.
 `ARCHIVE_ACCESS_DENIED` indica permisos de lectura o publicación. Prueba desde la
-sesión de `launchd` y revisa el acceso a la carpeta iCloud Drive en macOS.
+sesión de `launchd` y revisa el acceso a la carpeta configurada.
 `ARCHIVE_NOT_FOUND` indica que el archivo ya no está en la ruta esperada.
 
 Tras una interrupción, el puerto se libera automáticamente y la siguiente ejecución recupera el trabajo.

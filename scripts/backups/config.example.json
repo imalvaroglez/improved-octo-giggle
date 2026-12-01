@@ -2,7 +2,7 @@
   "projectId": "store-os-f7cf8",
   "bucket": "store-os-f7cf8.firebasestorage.app",
   "home": "/Users/imalvaroglez/Library/Application Support/Store OS Backups",
-  "destination": "/Users/imalvaroglez/Library/Mobile Documents/com~apple~CloudDocs/Olivia/cio/backups",
+  "destination": "/Users/imalvaroglez/olivia/backups",
   "credentials": "/Users/imalvaroglez/Library/Application Support/Store OS Backups/credentials.json",
   "recipient": "REEMPLAZAR_POR_CLAVE_PUBLICA_AGE",
   "firebase": "/opt/homebrew/bin/firebase",

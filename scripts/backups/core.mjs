@@ -12,6 +12,7 @@ export const PROD = 'store-os-f7cf8';
 export const DEV = 'store-os-dev';
 export const ZONE = 'America/Mexico_City';
 export const DEFAULT_DESTINATION = path.join(homedir(), 'Library/Mobile Documents/com~apple~CloudDocs/Olivia/cio/backups');
+export const LOCAL_DESTINATION = path.join(homedir(), 'olivia/backups');
 export const DEFAULT_HOME = path.join(homedir(), 'Library/Application Support/Store OS Backups');
 export const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 export async function fileHash(file) {
@@ -85,7 +86,7 @@ export async function command(executable, args, options = {}) {
 export function assertRecipient(recipient) { if (!/^age1[0-9a-z]{58}$/.test(recipient ?? '')) throw new Error('INVALID_RECIPIENT'); }
 export async function encryptDirectory(dir, output, recipient, age = 'age', run = command) {
   if (!Array.isArray(recipient)) assertRecipient(recipient);
-  // No shell interpolation, and neither archive nor plaintext is published to iCloud.
+  // No shell interpolation; only the encrypted archive can be published later.
   const archive = `${dir}.tar.gz`;
   try {
     await run('/usr/bin/tar', ['-czf', archive, '-C', dir, '.']);
@@ -161,7 +162,7 @@ export async function publish(encrypted, destination, name, verify) {
   } finally { await trash(partial); }
 }
 export async function prune(destination, ownedNames) {
-  // Local ledger of this installation prevents deletion of unrelated or unowned iCloud files.
+  // Local ledger of this installation prevents deletion of unrelated destination files.
   const available = [];
   // The ledger already identifies our files; iCloud may deny directory listing.
   for (const name of new Set(ownedNames)) {

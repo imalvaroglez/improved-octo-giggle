@@ -36,6 +36,26 @@ test('heartbeat records capture time only after matching restore, local hash and
   ]) assert.equal(evaluate(options).heartbeat, null);
 });
 
+test('local-only destination records a verified local heartbeat and a persistent degraded warning', () => {
+  const result = evaluate({
+    config: { ...config, storageMode: 'local' },
+    archive: { integrity: 'verified', cloud: 'local-only' },
+  });
+  assert.equal(result.heartbeat.storage, 'local');
+  assert.equal(result.summary.lastConfirmedInCloudAt, null);
+  assert.equal(result.summary.cloud, 'local-only');
+  assert.equal(result.summary.health, 'degraded');
+  assert.ok(result.incidents.LOCAL_ONLY_DESTINATION);
+  assert.equal(result.outbox[0].incident, 'LOCAL_ONLY_DESTINATION');
+});
+
+test('local-only warning remains visible when the capture checkpoint is unavailable', () => {
+  const result = evaluate({ checkpoint: null, config: { ...config, storageMode: 'local' } });
+  assert.ok(result.incidents.CHECKPOINT_UNAVAILABLE);
+  assert.ok(result.incidents.LOCAL_ONLY_DESTINATION);
+  assert.equal(result.summary.storageMode, 'local');
+});
+
 test('a corrupt or pending newer copy keeps the historical heartbeat without claiming current confirmation', () => {
   const previous = evaluate();
   const name = 'backup-2026-12-03T03-00-00-000Z.tar.gz.age';

@@ -67,14 +67,15 @@ export function evaluateHealth({ now, checkpoint, config, archive = {}, attempt,
   const integrity = capturedAt ? archive.integrity ?? 'inconclusive' : 'unverified';
   const cloud = capturedAt ? archive.cloud ?? 'inconclusive' : 'unverified';
   const valid = integrity === 'verified';
-  const confirmed = valid && cloud === 'uploaded';
+  const localOnly = config.storageMode === 'local' || cloud === 'local-only';
+  const confirmed = valid && (cloud === 'uploaded' || cloud === 'local-only');
   const heartbeat = confirmed && (!previous.heartbeat || capturedAt > previous.heartbeat.capturedAt)
-    ? { capturedAt, confirmedAt: at }
+    ? { capturedAt, confirmedAt: at, storage: localOnly ? 'local' : 'icloud' }
     : previous.heartbeat ?? null;
   const lastValidAt = valid && (!previous.summary?.lastValidAt || capturedAt > previous.summary.lastValidAt)
     ? capturedAt : previous.summary?.lastValidAt ?? null;
   const ageHours = lastValidAt ? (now - Date.parse(lastValidAt)) / HOUR : null;
-  const cloudAgeHours = heartbeat ? (now - Date.parse(heartbeat.capturedAt)) / HOUR : null;
+  const cloudAgeHours = heartbeat && heartbeat.storage !== 'local' ? (now - Date.parse(heartbeat.capturedAt)) / HOUR : null;
   const requiredCycle = dueDate(new Date(now.getTime() - SCHEDULE_GRACE));
   const scheduled = state.lastScheduledDate ?? (completed && state.lastRunKind !== 'manual' ? dueDate(new Date(completed)) : null);
   const currentAttempt = attempt?.outcome === 'running' && Date.parse(attempt.startAt) > (completed ?? 0);
@@ -96,6 +97,7 @@ export function evaluateHealth({ now, checkpoint, config, archive = {}, attempt,
   const active = new Set();
   const keep = (...ids) => { for (const id of ids) if (previous.incidents?.[id]) active.add(id); };
 
+  if (localOnly) active.add('LOCAL_ONLY_DESTINATION');
   if (checkpoint === null) {
     active.add('CHECKPOINT_UNAVAILABLE');
     for (const id of Object.keys(previous.incidents ?? {})) active.add(id);
@@ -133,8 +135,8 @@ export function evaluateHealth({ now, checkpoint, config, archive = {}, attempt,
   return {
     heartbeat, incidents, lastResolved, outbox, notification: previous.notification ?? {},
     summary: {
-      checkedAt: at, lastRun: checkpoint === null ? previous.summary?.lastRun ?? null : lastRun(state, attempt, completed, activity),
-      lastValidAt, lastConfirmedInCloudAt: heartbeat?.capturedAt ?? null, ageHours, cloudAgeHours,
+      checkedAt: at, storageMode: localOnly ? 'local' : 'icloud', lastRun: checkpoint === null ? previous.summary?.lastRun ?? null : lastRun(state, attempt, completed, activity),
+      lastValidAt, lastConfirmedInCloudAt: heartbeat?.storage === 'local' ? null : heartbeat?.capturedAt ?? null, ageHours, cloudAgeHours,
       restore: capturedAt ? { verifiedAt: state.verification.verifiedAt, durationMs: count(state.verification.durationMs) } : null,
       nextScheduledAt: nextScheduledAt(now), scheduledCycle: scheduled, integrity, cloud, captureError: error,
       usage: {
@@ -143,7 +145,7 @@ export function evaluateHealth({ now, checkpoint, config, archive = {}, attempt,
         firestoreReads, storageSnapshotBytes, storageLimit, storageDownloadedObjects: count(state.usage?.storageDownloadedObjects),
         storageDownloadedBytes: count(state.usage?.storageDownloadedBytes),
       },
-      health: active.size ? 'incident' : confirmed ? 'healthy' : 'pending',
+      health: [...active].some(id => id !== 'LOCAL_ONLY_DESTINATION') ? 'incident' : localOnly ? 'degraded' : confirmed ? 'healthy' : 'pending',
     },
   };
 }
