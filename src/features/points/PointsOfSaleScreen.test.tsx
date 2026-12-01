@@ -855,7 +855,7 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     expect(screen.getByLabelText("Seleccionar Reloj Citizen")).toBeChecked();
 
     fireEvent.click(screen.getByRole("button", { name: "Iniciar otro corte" }));
-    expect(screen.getByText(/corte_guardado.*1 pieza.*adicional/i)).toBeInTheDocument();
+    expect(screen.getByText(/corte_guardado ya registró 1 pieza\. La captura editada no se aplicó;.*operación adicional/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
     await screen.findByText(/Corte registrado/i);
     expect(mocks.registerPointCut).toHaveBeenCalledTimes(3);
@@ -899,7 +899,7 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     expect(screen.getByLabelText("Seleccionar Reloj Citizen")).toBeChecked();
 
     fireEvent.click(screen.getByRole("button", { name: "Iniciar otro retiro" }));
-    expect(screen.getByText(/retiro_guardado.*1 pieza.*adicional/i)).toBeInTheDocument();
+    expect(screen.getByText(/retiro_guardado ya registró 1 pieza\. La captura editada no se aplicó;.*operación adicional/i)).toBeInTheDocument();
     mocks.withdrawFromPoint.mockResolvedValueOnce({ withdrawn: true, units: 2 });
     fireEvent.click(screen.getByRole("button", { name: "Confirmar retiro" }));
     await screen.findByText(/Retiro: 2 piezas/i);

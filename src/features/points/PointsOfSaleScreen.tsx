@@ -1954,7 +1954,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         <div className="space-y-3">
           {cutAttempt?.previousOperation && (
             <p role="status" className="text-sm text-on-surface-soft">
-              El corte {cutAttempt.previousOperation.id} ya registró {cutAttempt.previousOperation.units} {cutAttempt.previousOperation.units === 1 ? "pieza" : "piezas"}. La captura anterior no se aplicó; si confirmas esta selección, será una operación adicional. Ajusta las cantidades si querías reemplazarla.
+              El corte {cutAttempt.previousOperation.id} ya registró {cutAttempt.previousOperation.units} {cutAttempt.previousOperation.units === 1 ? "pieza" : "piezas"}. La captura editada no se aplicó; si confirmas esta selección, será una operación adicional. Ajusta las cantidades si querías reemplazarla.
             </p>
           )}
           {cutAttempt?.snapshot && (
@@ -2095,7 +2095,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         <div className="space-y-3">
           {withdrawAttempt?.previousOperation && (
             <p role="status" className="text-sm text-on-surface-soft">
-              El retiro {withdrawAttempt.previousOperation.id} ya registró {withdrawAttempt.previousOperation.units} {withdrawAttempt.previousOperation.units === 1 ? "pieza" : "piezas"}. La captura anterior no se aplicó; si confirmas esta selección, será una operación adicional. Ajusta las cantidades si querías reemplazarla.
+              El retiro {withdrawAttempt.previousOperation.id} ya registró {withdrawAttempt.previousOperation.units} {withdrawAttempt.previousOperation.units === 1 ? "pieza" : "piezas"}. La captura editada no se aplicó; si confirmas esta selección, será una operación adicional. Ajusta las cantidades si querías reemplazarla.
             </p>
           )}
           {withdrawAttempt?.snapshot && (
