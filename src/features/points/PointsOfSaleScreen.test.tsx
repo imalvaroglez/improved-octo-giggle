@@ -820,6 +820,153 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     expect(third[0].intentId).not.toBe(first[0].intentId);
   });
 
+  it("corte: una captura editada no reutiliza el intentId de una respuesta perdida y se conserva", async () => {
+    withPoint();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
+    mocks.registerPointCut.mockRejectedValueOnce(new Error("Network request failed"));
+    mocks.registerPointCut.mockResolvedValueOnce({
+      registered: false,
+      intentMismatch: true,
+      existingOperation: { id: "corte_guardado", units: 1 },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Network request failed/i);
+    fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+
+    const quantity = screen.getAllByLabelText("Piezas de Reloj Citizen")[0] as HTMLInputElement;
+    fireEvent.change(quantity, { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/corte_guardado ya se registró con 1 pieza.*captura actual no se aplicó/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(2);
+    const [first, second] = mocks.registerPointCut.mock.calls;
+    expect(second[0].intentId).toBe(first[0].intentId);
+    expect(second[0].lines).toMatchObject([{ soldQty: 2 }]);
+    expect(alert.textContent).toMatch(/corte_guardado|1 pieza/i);
+    expect(screen.getByRole("button", { name: "Iniciar otro corte" })).toBeEnabled();
+    expect(quantity.value).toBe("2");
+    expect(screen.getByLabelText("Seleccionar Reloj Citizen")).toBeChecked();
+
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar otro corte" }));
+    expect(screen.getByText(/corte_guardado.*1 pieza.*adicional/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(3);
+    expect(mocks.registerPointCut.mock.calls[2][0].intentId).not.toBe(first[0].intentId);
+    expect(mocks.registerPointCut.mock.calls[2][0].lines).toMatchObject([{ soldQty: 2 }]);
+    expect(screen.getByLabelText("Seleccionar Reloj Citizen")).not.toBeChecked();
+  });
+
+  it("retiro: una captura editada no reutiliza el intentId de una respuesta perdida y se conserva", async () => {
+    withPoint();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
+    mocks.withdrawFromPoint.mockRejectedValueOnce(new Error("Network request failed"));
+    mocks.withdrawFromPoint.mockResolvedValueOnce({
+      withdrawn: false,
+      intentMismatch: true,
+      existingOperation: { id: "retiro_guardado", units: 1 },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar retiro" }));
+    await screen.findByText(/Network request failed/i);
+    fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+
+    const quantity = screen.getAllByLabelText("Piezas de Reloj Citizen")[0] as HTMLInputElement;
+    fireEvent.change(quantity, { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar retiro" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/retiro_guardado ya se registró con 1 pieza.*captura actual no se aplicó/i);
+    expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(2);
+    const [first, second] = mocks.withdrawFromPoint.mock.calls;
+    expect(second[0].intentId).toBe(first[0].intentId);
+    expect(second[0].lines).toMatchObject([{ qty: 2 }]);
+    expect(alert.textContent).toMatch(/retiro_guardado|1 pieza/i);
+    expect(screen.getByRole("button", { name: "Iniciar otro retiro" })).toBeEnabled();
+    expect(quantity.value).toBe("2");
+    expect(screen.getByLabelText("Seleccionar Reloj Citizen")).toBeChecked();
+
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar otro retiro" }));
+    expect(screen.getByText(/retiro_guardado.*1 pieza.*adicional/i)).toBeInTheDocument();
+    mocks.withdrawFromPoint.mockResolvedValueOnce({ withdrawn: true, units: 2 });
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar retiro" }));
+    await screen.findByText(/Retiro: 2 piezas/i);
+    expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(3);
+    expect(mocks.withdrawFromPoint.mock.calls[2][0].intentId).not.toBe(first[0].intentId);
+    expect(mocks.withdrawFromPoint.mock.calls[2][0].lines).toMatchObject([{ qty: 2 }]);
+    expect(screen.getByLabelText("Seleccionar Reloj Citizen")).not.toBeChecked();
+  });
+
+  it.each(["corte", "retiro"] as const)("%s: una captura con conflicto sigue visible si el inventario retira la selección", async (kind) => {
+    withPoint();
+    state.pointEntries.push({
+      ...ISSUE_ENTRY,
+      id: "pe-cartera",
+      productId: "p2",
+      productName: "Cartera",
+      variantId: "v-cafe",
+      variantColor: "Café",
+      quantity: 3,
+      markedPriceCents: 68000,
+    });
+    const isCut = kind === "corte";
+    const operation = isCut ? mocks.registerPointCut : mocks.withdrawFromPoint;
+    const previousId = isCut ? "corte_guardado" : "retiro_guardado";
+    operation.mockRejectedValueOnce(new Error("Network request failed"));
+    operation.mockResolvedValueOnce(isCut
+      ? { registered: false, intentMismatch: true, existingOperation: { id: previousId, units: 1 } }
+      : { withdrawn: false, intentMismatch: true, existingOperation: { id: previousId, units: 1 } });
+
+    const view = mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: isCut ? "Registrar corte" : "Retirar al almacén" }));
+    fireEvent.click(screen.getByRole("button", { name: isCut ? "Confirmar corte" : "Confirmar retiro" }));
+    await screen.findByText(/Network request failed/i);
+    fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: isCut ? "Registrar corte" : "Retirar al almacén" }));
+    fireEvent.click(screen.getByRole("button", { name: isCut ? "Confirmar corte" : "Confirmar retiro" }));
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+
+    state.pointEntries[0] = { ...ISSUE_ENTRY, consumedQty: ISSUE_ENTRY.quantity };
+    state.pointEntries = [...state.pointEntries];
+    view.rerender(
+      <ToastProvider>
+        <RoutedPoints />
+      </ToastProvider>
+    );
+    expect(await screen.findByText(new RegExp(`${previousId} ya se registró; la captura nueva no se aplicó`))).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Seleccionar Cartera · Café"));
+    fireEvent.click(screen.getByRole("button", { name: isCut ? "Registrar corte" : "Retirar al almacén" }));
+    const confirm = screen.getByRole("button", { name: isCut ? "Confirmar corte" : "Confirmar retiro" });
+    expect(confirm).toBeDisabled();
+    expect(operation).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: isCut ? "Iniciar otro corte" : "Iniciar otro retiro" }));
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    await screen.findByText(isCut ? /Corte registrado/i : /Retiro: 1 piezas/i);
+    expect(operation).toHaveBeenCalledTimes(3);
+    expect(operation.mock.calls[2][0].intentId).not.toBe(operation.mock.calls[0][0].intentId);
+  });
+
   it("cobro: el reintento lleva el MISMO intentId", async () => {
     withPoint();
     state.pointOperations = [

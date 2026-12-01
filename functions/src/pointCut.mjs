@@ -64,6 +64,35 @@ function validExpectedGroups(groups) {
       typeof allocation?.entryId === "string" && Number.isSafeInteger(allocation.quantity) && allocation.quantity > 0));
 }
 
+function cutIntentPayload({ effectiveDate, commissionRate, observations, lines, writeOffs, expectedSaleAllocations, expectedWriteOffAllocations }) {
+  const lineKey = (line) => [line.productId, line.variantId ?? "", line.markedPriceCents, line.soldQty];
+  const writeOffKey = (line) => [line.productId, line.variantId ?? "", line.qty, line.reason];
+  const allocationGroupsKey = (groups) => groups.map((group) => [
+    group.lineIndex, group.allocations.map(({ entryId, quantity }) => [entryId, quantity]),
+  ]);
+  return JSON.stringify({
+    effectiveDate,
+    commissionRate,
+    observations: observations?.trim() ?? "",
+    lines: lines.map(lineKey),
+    writeOffs: writeOffs.map(writeOffKey),
+    expectedSaleAllocations: allocationGroupsKey(expectedSaleAllocations),
+    expectedWriteOffAllocations: allocationGroupsKey(expectedWriteOffAllocations),
+  });
+}
+
+function savedCutIntentPayload(saved) {
+  return saved.get("intentPayload") ?? cutIntentPayload({
+    effectiveDate: saved.get("effectiveDate"),
+    commissionRate: saved.get("commissionRate"),
+    observations: saved.get("observations") ?? "",
+    lines: saved.get("lines") ?? [],
+    writeOffs: saved.get("writeOffs") ?? [],
+    expectedSaleAllocations: saved.get("saleAllocations") ?? [],
+    expectedWriteOffAllocations: saved.get("writeOffAllocations") ?? [],
+  });
+}
+
 function validateLines(lines, writeOffs) {
   for (const line of lines ?? []) {
     if (typeof line?.productId !== "string" || !line.productId) {
@@ -138,6 +167,12 @@ export const registerPointCut = onCall(
       throw new HttpsError("invalid-argument", "Las observaciones admiten hasta 500 caracteres.");
     }
     validateLines(lines, writeOffs);
+    if (!validExpectedGroups(expectedSaleAllocations) || !validExpectedGroups(expectedWriteOffAllocations)) {
+      throw new HttpsError("invalid-argument", "Revisa las entradas seleccionadas.");
+    }
+    const intentPayload = cutIntentPayload({
+      effectiveDate, commissionRate, observations, lines, writeOffs, expectedSaleAllocations, expectedWriteOffAllocations,
+    });
 
     const db = getFirestore();
     await requireOperator(db, storeId, req.auth);
@@ -149,6 +184,16 @@ export const registerPointCut = onCall(
       const saved = await tx.get(opRef);
       if (saved.exists) {
         checkIntent(saved, storeId, pointId);
+        if (savedCutIntentPayload(saved) !== intentPayload) {
+          const units = (saved.get("lines") ?? []).reduce((sum, line) => sum + line.soldQty, 0) +
+            (saved.get("writeOffs") ?? []).reduce((sum, writeOff) => sum + writeOff.qty, 0);
+          return {
+            registered: false,
+            alreadyRegistered: false,
+            intentMismatch: true,
+            existingOperation: { id: opId, units },
+          };
+        }
         return { registered: false, alreadyRegistered: true, corteId: opId, totals: saved.get("totals") };
       }
       // #524 QA r2/M1: idempotency runs BEFORE the sealed-month guard — a
@@ -169,10 +214,6 @@ export const registerPointCut = onCall(
       for (const [expectedGroups, groups] of [
         [expectedSaleAllocations, plan.saleAllocations], [expectedWriteOffAllocations, plan.writeOffAllocations],
       ]) {
-        if (expectedGroups === undefined) continue;
-        if (!validExpectedGroups(expectedGroups)) {
-          throw new HttpsError("invalid-argument", "Revisa las entradas seleccionadas.");
-        }
         const allocationKeys = (groups) => groups.map((group) => [
           group.lineIndex, group.allocations.map(({ entryId, quantity }) => [entryId, quantity]),
         ]);
@@ -210,6 +251,7 @@ export const registerPointCut = onCall(
         commissionRate,
         lines,
         writeOffs,
+        intentPayload,
         saleAllocations: plan.saleAllocations,
         writeOffAllocations: plan.writeOffAllocations,
         totals,

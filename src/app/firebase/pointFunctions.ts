@@ -83,8 +83,8 @@ export interface RegisterPointCutParams {
   effectiveDate: string;
   commissionRate: number;
   observations?: string;
-  expectedWriteOffAllocations?: Array<{ lineIndex: number; allocations: ExpectedPointAllocation[] }>;
-  expectedSaleAllocations?: Array<{ lineIndex: number; allocations: ExpectedPointAllocation[] }>;
+  expectedWriteOffAllocations: Array<{ lineIndex: number; allocations: ExpectedPointAllocation[] }>;
+  expectedSaleAllocations: Array<{ lineIndex: number; allocations: ExpectedPointAllocation[] }>;
   lines: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>;
   writeOffs: Array<{ productId: string; variantId?: string; qty: number; reason: string }>;
 }
@@ -92,6 +92,8 @@ export interface RegisterPointCutParams {
 export interface RegisterPointCutResult {
   registered: boolean;
   alreadyRegistered?: boolean;
+  intentMismatch?: boolean;
+  existingOperation?: { id: string; units: number };
   corteId?: string;
   totals?: RegisterPointCutParams extends never ? never : Record<string, unknown>;
 }
@@ -203,6 +205,8 @@ export interface WithdrawLine {
 export interface WithdrawResult {
   withdrawn: boolean;
   alreadyWithdrawn?: boolean;
+  intentMismatch?: boolean;
+  existingOperation?: { id: string; units: number };
   units?: number;
 }
 
@@ -211,7 +215,7 @@ export async function withdrawFromPointTrusted(params: {
   pointId: string;
   intentId: string;
   lines: WithdrawLine[];
-  expectedAllocations?: ExpectedPointAllocation[];
+  expectedAllocations: ExpectedPointAllocation[];
 }): Promise<WithdrawResult> {
   const call = httpsCallable<Parameters<typeof withdrawFromPointTrusted>[0], WithdrawResult>(functionsInstance(), "withdrawFromPoint");
   const res = await call(params);

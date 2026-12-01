@@ -50,6 +50,19 @@ async function readPoint(tx, db, storeId, pointId) {
   return snap;
 }
 
+function withdrawIntentPayload(lines, expectedAllocations) {
+  return JSON.stringify({
+    lines: lines.map((line) => [line.productId, line.variantId ?? "", line.qty]),
+    expectedAllocations: expectedAllocations.map(({ entryId, quantity }) => [entryId, quantity]),
+  });
+}
+
+function savedWithdrawIntentPayload(saved) {
+  return saved.get("intentPayload") ?? withdrawIntentPayload(
+    saved.get("lines") ?? [], saved.get("entryAllocations") ?? [],
+  );
+}
+
 /** The sellable shelf this line draws from: the variant's own or the
  * product-level quantity, mirroring how order reservations decrement. */
 function shelfOf(productData, variantId) {
@@ -105,7 +118,6 @@ export const stockPointFromWarehouse = onCall(
         throw new HttpsError("invalid-argument", "El costo unitario no es válido.");
       }
     }
-
     const db = getFirestore();
     await requireOperator(db, storeId, req.auth);
 
@@ -254,6 +266,11 @@ export const withdrawFromPoint = onCall(
         throw new HttpsError("invalid-argument", "Cada línea necesita una cantidad mayor a cero.");
       }
     }
+    if (!Array.isArray(expectedAllocations) || expectedAllocations.some((allocation) =>
+      typeof allocation?.entryId !== "string" || !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0)) {
+      throw new HttpsError("invalid-argument", "Revisa las piezas seleccionadas.");
+    }
+    const intentPayload = withdrawIntentPayload(lines, expectedAllocations);
 
     const db = getFirestore();
     await requireOperator(db, storeId, req.auth);
@@ -263,6 +280,17 @@ export const withdrawFromPoint = onCall(
       const opRef = db.collection("pointOperations").doc(opId);
       const saved = await tx.get(opRef);
       if (saved.exists) {
+        if (saved.get("storeId") !== storeId || saved.get("pointId") !== pointId) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
+        if (savedWithdrawIntentPayload(saved) !== intentPayload) {
+          return {
+            withdrawn: false,
+            alreadyWithdrawn: false,
+            intentMismatch: true,
+            existingOperation: { id: opId, units: saved.get("units") },
+          };
+        }
         return { withdrawn: false, alreadyWithdrawn: true, units: saved.get("units") };
       }
       await readPoint(tx, db, storeId, pointId);
@@ -344,20 +372,13 @@ export const withdrawFromPoint = onCall(
         restores.set(restoreKey, (restores.get(restoreKey) ?? 0) + line.qty);
         units += line.qty;
       }
-      if (expectedAllocations !== undefined) {
-        // #598: the preview travels as the allocations the operator reviewed. A
-        // malformed expectation is refused as an argument, never read as a match.
-        if (!Array.isArray(expectedAllocations) || expectedAllocations.some((allocation) =>
-          typeof allocation?.entryId !== "string" || !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0)) {
-          throw new HttpsError("invalid-argument", "Revisa las piezas seleccionadas.");
-        }
-        // Same entries as the FIFO computed (no repeated or missing one: the
-        // distinct ids must cover the whole consumption), each with the
-        // quantity the operator reviewed.
-        if (new Set(expectedAllocations.map((allocation) => allocation.entryId)).size !== consumption.size ||
-          expectedAllocations.some((allocation) => consumption.get(allocation.entryId) !== allocation.quantity)) {
-          throw new HttpsError("failed-precondition", "Cambiaron las entradas del retiro. Vuelve a la selección y revisa las piezas.");
-        }
+      // #598: the preview travels as the allocations the operator reviewed.
+      // Same entries as the FIFO computed (no repeated or missing one: the
+      // distinct ids must cover the whole consumption), each with the
+      // quantity the operator reviewed.
+      if (new Set(expectedAllocations.map((allocation) => allocation.entryId)).size !== consumption.size ||
+        expectedAllocations.some((allocation) => consumption.get(allocation.entryId) !== allocation.quantity)) {
+        throw new HttpsError("failed-precondition", "Cambiaron las entradas del retiro. Vuelve a la selección y revisa las piezas.");
       }
       const restoredDocs = new Set();
       for (const [restoreKey] of restores) {
@@ -389,6 +410,7 @@ export const withdrawFromPoint = onCall(
         kind: "retiro",
         intentionId: intentId,
         lines,
+        intentPayload,
         entryAllocations: [...consumption.entries()].map(([entryId, quantity]) => ({ entryId, quantity })),
         units,
         confirmedBy: by,

@@ -113,6 +113,8 @@ const LIST_SEARCH_ID = "points-list-search";
 type OperationAttempt = {
   intentId: string;
   snapshot: PointEntry[] | null;
+  previousOperation?: { id: string; units: number };
+  reconciliationRequired?: true;
   /** #598: the selection this attempt was born from ran out of pieces by
    * itself. The attempt stays reviewable, but the next capture is another
    * operation (fresh intent, stock as it is now). */
@@ -815,16 +817,30 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
    * sends that intention again, so the server answers about it (already
    * registered, or a stated refusal) instead of writing a second time. */
   function reviewCutAttempt() {
-    if (!cutAttempt?.snapshot) return;
-    setConfirmEntries(cutAttempt.snapshot);
+    if (!cutAttempt || (!cutAttempt.snapshot && !cutAttempt.reconciliationRequired)) return;
+    setConfirmEntries(cutAttempt.snapshot ?? pointEntries);
     setCutError(null);
     setCutOpen(true);
   }
   function reviewWithdrawAttempt() {
-    if (!withdrawAttempt?.snapshot) return;
-    setConfirmEntries(withdrawAttempt.snapshot);
+    if (!withdrawAttempt || (!withdrawAttempt.snapshot && !withdrawAttempt.reconciliationRequired)) return;
+    setConfirmEntries(withdrawAttempt.snapshot ?? pointEntries);
     setWithdrawError(null);
     setWithdrawing(true);
+  }
+
+  function startNewCutAfterMismatch() {
+    if (!cutAttempt?.reconciliationRequired || !cutAttempt.previousOperation) return;
+    setCutAttempt({ intentId: uid(), snapshot: null, previousOperation: cutAttempt.previousOperation });
+    setConfirmEntries(pointEntries);
+    setCutError(null);
+  }
+
+  function startNewWithdrawAfterMismatch() {
+    if (!withdrawAttempt?.reconciliationRequired || !withdrawAttempt.previousOperation) return;
+    setWithdrawAttempt({ intentId: uid(), snapshot: null, previousOperation: withdrawAttempt.previousOperation });
+    setConfirmEntries(pointEntries);
+    setWithdrawError(null);
   }
 
   /** #598: the attempts without an answer, once their dialogs are closed. */
@@ -833,6 +849,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       <>
         {cutAttempt?.snapshot && !cutOpen && <PendingAttemptNotice what="corte" onReview={reviewCutAttempt} />}
         {withdrawAttempt?.snapshot && !withdrawing && <PendingAttemptNotice what="retiro" onReview={reviewWithdrawAttempt} />}
+        {cutAttempt?.reconciliationRequired && !cutOpen && (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-on-surface">
+            <p role="status" className="min-w-0 flex-1">El corte {cutAttempt.previousOperation?.id} ya se registró; la captura nueva no se aplicó.</p>
+            <Button size="sm" variant="secondary" onClick={reviewCutAttempt}>Revisar captura</Button>
+          </div>
+        )}
+        {withdrawAttempt?.reconciliationRequired && !withdrawing && (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-on-surface">
+            <p role="status" className="min-w-0 flex-1">El retiro {withdrawAttempt.previousOperation?.id} ya se registró; la captura nueva no se aplicó.</p>
+            <Button size="sm" variant="secondary" onClick={reviewWithdrawAttempt}>Revisar captura</Button>
+          </div>
+        )}
       </>
     );
   }
@@ -853,6 +881,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         ...(cutObservations.trim() ? { observations: cutObservations.trim() } : {}),
         expectedSaleAllocations: cutPlan.saleAllocations,
       });
+      if (result.intentMismatch && result.existingOperation) {
+        const existingOperation = result.existingOperation;
+        setCutAttempt((attempt) => attempt ? {
+          ...attempt,
+          snapshot: null,
+          previousOperation: existingOperation,
+          reconciliationRequired: true,
+        } : attempt);
+        setCutError(
+          `El corte ${existingOperation.id} ya se registró con ${existingOperation.units} ${existingOperation.units === 1 ? "pieza" : "piezas"}. La captura actual no se aplicó; revisa las cantidades antes de iniciar otro corte.`
+        );
+        return;
+      }
       const net = result.totals?.netCents;
       toast.success(
         result.registered
@@ -917,6 +958,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         storeId, pointId: openPoint.id, intentId: withdrawAttempt?.intentId ?? "", lines,
         expectedAllocations: withdrawal.flatMap(({ allocations }) => allocations),
       });
+      if (result.intentMismatch && result.existingOperation) {
+        const existingOperation = result.existingOperation;
+        setWithdrawAttempt((attempt) => attempt ? {
+          ...attempt,
+          snapshot: null,
+          previousOperation: existingOperation,
+          reconciliationRequired: true,
+        } : attempt);
+        setWithdrawError(
+          `El retiro ${existingOperation.id} ya se registró con ${existingOperation.units} ${existingOperation.units === 1 ? "pieza" : "piezas"}. La captura actual no se aplicó; revisa las cantidades antes de iniciar otro retiro.`
+        );
+        return;
+      }
       toast.success(
         result.withdrawn
           ? `Retiro: ${result.units} piezas de vuelta al almacén.`
@@ -1270,6 +1324,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         // server, which states the refusal — an empty
                         // intention would only earn an argument error (#598).
                         const lose = (attempt: OperationAttempt | null, dialogOpen: boolean): OperationAttempt | null => {
+                          // The server already identified the earlier movement.
+                          // Losing the edited selection cannot clear that
+                          // reconciliation warning; only an explicit discard
+                          // or «Iniciar otro» can move on with a new intent.
+                          if (attempt?.reconciliationRequired) return attempt;
                           if (attempt?.snapshot) return { ...attempt, detached: true };
                           // Its own dialog is still open: the confirm must reach the
                           // server with its intention. What is captured afterwards
@@ -1870,9 +1929,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             >
               Cancelar operación
             </Button>
+            {cutAttempt?.reconciliationRequired && (
+              <Button variant="secondary" onClick={startNewCutAfterMismatch}>
+                Iniciar otro corte
+              </Button>
+            )}
             <Button
               disabled={
                 busy ||
+                cutAttempt?.reconciliationRequired === true ||
                 commissionInvalid ||
                 (!cutLines.length && !selection?.writeOffs?.length) ||
                 !isRealDate(cutDate) ||
@@ -1887,6 +1952,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         }
       >
         <div className="space-y-3">
+          {cutAttempt?.previousOperation && (
+            <p role="status" className="text-sm text-on-surface-soft">
+              El corte {cutAttempt.previousOperation.id} ya registró {cutAttempt.previousOperation.units} {cutAttempt.previousOperation.units === 1 ? "pieza" : "piezas"}. La captura anterior no se aplicó; si confirmas esta selección, será una operación adicional. Ajusta las cantidades si querías reemplazarla.
+            </p>
+          )}
           {cutAttempt?.snapshot && (
             <p className="text-sm text-on-surface-soft">
               No llegó la respuesta del intento anterior. Si ya se había registrado, confirmar de nuevo no lo duplica.
@@ -2008,8 +2078,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             >
               Cancelar operación
             </Button>
+            {withdrawAttempt?.reconciliationRequired && (
+              <Button variant="secondary" onClick={startNewWithdrawAfterMismatch}>
+                Iniciar otro retiro
+              </Button>
+            )}
             <Button
-              disabled={busy || !withdrawal.length || withdrawal.some((row) => row.shortUnits > 0)}
+              disabled={busy || withdrawAttempt?.reconciliationRequired === true || !withdrawal.length || withdrawal.some((row) => row.shortUnits > 0)}
               onClick={() => void confirmWithdraw()}
             >
               Confirmar retiro
@@ -2018,6 +2093,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         }
       >
         <div className="space-y-3">
+          {withdrawAttempt?.previousOperation && (
+            <p role="status" className="text-sm text-on-surface-soft">
+              El retiro {withdrawAttempt.previousOperation.id} ya registró {withdrawAttempt.previousOperation.units} {withdrawAttempt.previousOperation.units === 1 ? "pieza" : "piezas"}. La captura anterior no se aplicó; si confirmas esta selección, será una operación adicional. Ajusta las cantidades si querías reemplazarla.
+            </p>
+          )}
           {withdrawAttempt?.snapshot && (
             <p className="text-sm text-on-surface-soft">
               No llegó la respuesta del intento anterior. Si ya se había aplicado, confirmar de nuevo no lo duplica.

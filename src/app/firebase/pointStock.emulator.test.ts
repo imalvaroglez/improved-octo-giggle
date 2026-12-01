@@ -135,6 +135,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
     const res = await callStock(operator.app, "withdrawFromPoint", {
       storeId: "pt-store", pointId: PT, intentId: "ret-1",
       lines: [{ productId: "p1", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-prev", quantity: 2 }],
     });
     expect(res.data).toMatchObject({ withdrawn: true, units: 2 });
     // La entrada previa (más antigua) se consume primero.
@@ -153,6 +154,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
     await expect(callStock(operator.app, "withdrawFromPoint", {
       storeId: "pt-store", pointId: PT, intentId: "ret-2",
       lines: [{ productId: "p2", variantId: "v-cafe", qty: 5 }],
+      expectedAllocations: [{ entryId: "pe_sur-1_1", quantity: 1 }],
     })).rejects.toThrow(/retirar/i);
     const cartera = (await getDoc(doc(holder.db, "products/p2"))).data()!;
     expect(cartera.variants[0].quantityOnHand).toBe(3);
@@ -222,6 +224,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
         { productId: "p3", variantId: "v-cafe", qty: 1 },
         { productId: "p3", variantId: "v-negra", qty: 1 },
       ],
+      expectedAllocations: [
+        { entryId: "pe_sur-multi_0", quantity: 1 },
+        { entryId: "pe_sur-multi_1", quantity: 1 },
+      ],
     });
     expect(res.data).toMatchObject({ withdrawn: true, units: 2 });
     const p3 = (await getDoc(doc(holder.db, "products/p3"))).data()!;
@@ -248,6 +254,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
     await expect(callStock(operator.app, "withdrawFromPoint", {
       storeId: "pt-store", pointId: PT, intentId: "wd-conv", physicalDate: "2026-11-22",
       lines: [{ productId: "p2", variantId: "v-cafe", qty: 3 }],
+      expectedAllocations: [{ entryId: "pe_sur-conv_0", quantity: 3 }],
     })).rejects.toThrow(/dej[oó] de venderse por color|variante/i);
     // NOTHING changed: the shelf stays as the conversion left it, the point
     // entry is intact and no operation was registered.
@@ -270,6 +277,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
       lines: [
         { productId: "p1", qty: 1 }, // válida: consume de pe-prev
         { productId: "p2", variantId: "v-cafe", qty: 1 }, // incompatible
+      ],
+      expectedAllocations: [
+        { entryId: "pe-prev", quantity: 1 },
+        { entryId: "pe_sur-conv_0", quantity: 1 },
       ],
     })).rejects.toThrow(/dej[oó] de venderse por color|variante/i);
     // The VALID line was not applied either: entry, shelf and op unchanged.
@@ -302,6 +313,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
         { productId: "p4", variantId: "v-roja", qty: 2 },
         { productId: "p4", variantId: "v-roja", qty: 3 },
       ],
+      expectedAllocations: [{ entryId: "pe-m2", quantity: 5 }],
     });
     expect(res.data).toMatchObject({ withdrawn: true, units: 5 });
     const p4 = (await getDoc(doc(holder.db, "products/p4"))).data()!;
@@ -314,11 +326,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
     await expect(callStock(outsider.app, "stockPointFromWarehouse", {
       storeId: "pt-store", pointId: PT, intentId: "sur-x", physicalDate: "2026-11-22",
       lines: [{ productId: "p1", qty: 1, markedPriceCents: 95000 }],
-    })).rejects.toThrow();
+    })).rejects.toMatchObject({ code: "functions/permission-denied" });
     await expect(callStock(outsider.app, "withdrawFromPoint", {
       storeId: "pt-store", pointId: PT, intentId: "ret-x",
       lines: [{ productId: "p1", qty: 1 }],
-    })).rejects.toThrow();
+      expectedAllocations: [{ entryId: "pe-prev", quantity: 1 }],
+    })).rejects.toMatchObject({ code: "functions/permission-denied" });
   });
 });
 
@@ -330,6 +343,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
   let env2: RulesTestEnvironment;
   let reader: Firestore;
   let operator: { app: FirebaseApp; uid: string };
+  let concurrentOperator: { app: FirebaseApp; uid: string };
   const STORE = "rw-store";
   const RW = "rw-store__mostrador";
   const LOTS = ["pe-rw-a", "pe-rw-b"];
@@ -347,12 +361,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
       firestore: { rules: readFileSync("firestore.rules", "utf8") },
     });
     operator = await emulatedClientApp(`rw-op-${Date.now()}`);
+    concurrentOperator = await emulatedClientApp(`rw-op-concurrent-${Date.now()}`);
     // The test environment's client carries its own Firestore types.
     reader = env2.authenticatedContext("rw-user").firestore() as unknown as Firestore;
     await env2.withSecurityRulesDisabled(async (ctx) => {
       const fs = ctx.firestore();
       await setDoc(doc(fs, "users/rw-user"), { role: "member" });
-      await setDoc(doc(fs, `adminStores/${STORE}`), { ownerUid: "rw-user", memberUids: ["rw-user", operator.uid] });
+      await setDoc(doc(fs, `adminStores/${STORE}`), { ownerUid: "rw-user", memberUids: ["rw-user", operator.uid, concurrentOperator.uid] });
       await setDoc(doc(fs, `points/${RW}`), {
         id: RW, storeId: STORE, name: "Mostrador", active: true,
         priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
@@ -433,5 +448,57 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
     expect(resData(res)).toMatchObject({ withdrawn: false, alreadyWithdrawn: true, units: 3 });
     expect(await consumed()).toEqual([3, 0]);
     expect(await onHand()).toBe(13);
+  });
+
+  it("si otra sesión agota la entrega revisada, omitir asignaciones no retira de la siguiente", async () => {
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/rw-p2"), {
+        storeId: STORE, name: "Anillo", sku: "RW2", category: "joyería", isPublic: true,
+        cost: 400, prices: { t_retail: 100 }, quantityOnHand: 10, createdAt: NOW, updatedAt: NOW,
+      });
+      for (const [id, entryDate] of [["pe-rw-c", "2026-11-01"], ["pe-rw-d", "2026-11-05"]]) {
+        await setDoc(doc(fs, `pointEntries/${id}`), {
+          id, storeId: STORE, pointId: RW, productId: "rw-p2", productName: "Anillo", entryDate,
+          quantity: 2, consumedQty: 0, markedPriceCents: 10000, unitCostCents: 40000, createdAt: NOW, updatedAt: NOW,
+        });
+      }
+    });
+    await callStock(concurrentOperator.app, "withdrawFromPoint", {
+      storeId: STORE, pointId: RW, intentId: "rw-concurrent-a", lines: [{ productId: "rw-p2", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-rw-c", quantity: 2 }],
+    });
+
+    await expect(withdraw({ intentId: "rw-omitted", lines: [{ productId: "rw-p2", qty: 2 }] }))
+      .rejects.toThrow(/asignaciones|piezas seleccionadas|revisa/i);
+    expect(await getDoc(doc(reader, "pointEntries/pe-rw-c")).then((snap) => snap.data()!.consumedQty)).toBe(2);
+    expect(await getDoc(doc(reader, "pointEntries/pe-rw-d")).then((snap) => snap.data()!.consumedQty)).toBe(0);
+    expect((await getDoc(doc(reader, "products/rw-p2"))).data()!.quantityOnHand).toBe(12);
+    expect(await retiroDoc("reti_rw-omitted")).toBeUndefined();
+  });
+
+  it("una intención de retiro existente rechaza cantidades distintas", async () => {
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/rw-p3"), {
+        storeId: STORE, name: "Pulsera", sku: "RW3", category: "joyería", isPublic: true,
+        cost: 400, prices: { t_retail: 100 }, quantityOnHand: 10, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-rw-e"), {
+        id: "pe-rw-e", storeId: STORE, pointId: RW, productId: "rw-p3", productName: "Pulsera", entryDate: "2026-11-01",
+        quantity: 4, consumedQty: 0, markedPriceCents: 10000, unitCostCents: 40000, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    const request = (qty: number) => ({
+      intentId: "rw-payload", lines: [{ productId: "rw-p3", qty }],
+      expectedAllocations: [{ entryId: "pe-rw-e", quantity: qty }],
+    });
+    await withdraw(request(1));
+    await expect(withdraw(request(2))).resolves.toMatchObject({
+      data: { withdrawn: false, alreadyWithdrawn: false, intentMismatch: true, existingOperation: { id: "reti_rw-payload", units: 1 } },
+    });
+    expect(await getDoc(doc(reader, "pointEntries/pe-rw-e")).then((snap) => snap.data()!.consumedQty)).toBe(1);
+    expect((await getDoc(doc(reader, "products/rw-p3"))).data()!.quantityOnHand).toBe(11);
+    expect((await retiroDoc("reti_rw-payload"))!.lines).toEqual(request(1).lines);
   });
 });
