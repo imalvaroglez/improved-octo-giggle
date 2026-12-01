@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   user: null as AppUser | null,
   state: null as ReturnType<typeof fixtureState> | null,
   updateStore: vi.fn(),
+  republishCatalog: vi.fn(),
 }));
 
 vi.mock("../../app/firebase/AuthProvider", () => ({
@@ -34,7 +35,7 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
       inviteMember: vi.fn(),
       removeMember: vi.fn(),
       transferStoreOwnership: vi.fn(),
-      republishCatalog: vi.fn(),
+      republishCatalog: mocks.republishCatalog,
       setActiveStore: vi.fn(),
     }),
   };
@@ -48,6 +49,8 @@ beforeEach(() => {
   mocks.state = fixtureState();
   mocks.updateStore.mockReset();
   mocks.updateStore.mockResolvedValue(undefined);
+  mocks.republishCatalog.mockReset();
+  mocks.republishCatalog.mockResolvedValue(undefined);
 });
 
 describe("mínimos de nivel: captura de decimales (#188)", () => {
@@ -125,5 +128,46 @@ describe("mínimos de nivel: captura de decimales (#188)", () => {
     await waitFor(() => expect(mocks.updateStore).toHaveBeenCalled());
     const tiers = mocks.updateStore.mock.calls[0][0].priceTiers;
     expect(tiers[0].minAmount).toBeUndefined();
+  });
+});
+
+
+// #547 — la republicación narra su etapa y cada clase de fallo dice SU causa.
+describe("Republicar catálogo: progreso y errores por causa (#547)", () => {
+  it("muestra la etapa con conteo mientras publica y confirma al terminar", async () => {
+    let reportProgress!: (stage: string, processed: number, total: number) => void;
+    mocks.republishCatalog.mockImplementation(
+      (_storeId: string, onProgress?: (stage: string, processed: number, total: number) => void) =>
+        new Promise<void>((resolve) => {
+          reportProgress = (stage: string, processed: number, total: number) => onProgress?.(stage, processed, total);
+          setTimeout(resolve, 50);
+        })
+    );
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Republicar catálogo" }));
+    reportProgress("detalles", 120, 300);
+    expect(await screen.findByText(/Escribiendo fichas \(120\/300\)/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(/Catálogo publicado/)).toBeTruthy());
+  });
+
+  it("una ficha sobredimensionada dice cuál y que la versión anterior sigue publicada", async () => {
+    const { PublicCatalogPieceTooLargeError } = await import("../../lib/publicCatalogSegments");
+    mocks.republishCatalog.mockRejectedValue(new PublicCatalogPieceTooLargeError("aro-gigante", 1200000, 900000));
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Republicar catálogo" }));
+    expect(await screen.findByText(/aro-gigante.*La versión anterior sigue publicada/i)).toBeTruthy();
+  });
+
+  it("un conflicto de origen y una verificación fallida se distinguen del error genérico", async () => {
+    const { PublicCatalogConflictError, PublicCatalogVerifyError } = await import("../../lib/publicCatalogSegments");
+    mocks.republishCatalog.mockRejectedValueOnce(new PublicCatalogConflictError(["pieza-1"]));
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Republicar catálogo" }));
+    expect(await screen.findByText(/cambió mientras se publicaba.*nadie activó datos viejos/i)).toBeTruthy();
+
+    mocks.republishCatalog.mockRejectedValueOnce(new PublicCatalogVerifyError("falta el segmento 2"));
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    fireEvent.click(screen.getAllByRole("button", { name: "Republicar catálogo" }).slice(-1)[0]);
+    expect(await screen.findByText(/La verificación de la publicación falló/i)).toBeTruthy();
   });
 });

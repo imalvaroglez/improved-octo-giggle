@@ -28,6 +28,19 @@ import { getFirebase } from "./config";
 import { reservationDeltasForOrderChange, variantReservationDeltasForOrderChange } from "../../lib/inventory";
 import { applyVariantDelta, isVariantProduct, totalStock } from "../../lib/variants";
 import { mergeProductOperational } from "../../lib/productMerge";
+// #547: re-exported so UI consumers read one module.
+export { PublicCatalogConflictError, PublicCatalogPieceTooLargeError, PublicCatalogVerifyError } from "../../lib/publicCatalogSegments";
+import {
+  DEFAULT_SEGMENT_LIMITS,
+  PublicCatalogConflictError,
+  buildCatalogManifest,
+  originFingerprint,
+  packCatalogSegments,
+  segmentDocId,
+  verifySegmentReadback,
+  type CatalogManifest,
+  type SegmentLimits,
+} from "../../lib/publicCatalogSegments";
 import { purchaseExpenseAdjustment, purchaseInventoryUpdates } from "../../lib/purchases";
 import { linkDocId, normalizeSupplierCode, type SupplierProductLink } from "../../lib/supplierLinks";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
@@ -2379,12 +2392,42 @@ export async function republishStockSignals(
   if (failed) throw failed.reason;
 }
 
+/** #547: stage labels for the publication progress the UI narrates. */
+export type PublicationStage = "origen" | "detalles" | "segmentos" | "verificación" | "activación" | "limpieza";
+export type PublicationProgress = (stage: PublicationStage, processed: number, total: number) => void;
+
+export type PublicationOptions = {
+  onProgress?: PublicationProgress;
+  /** Tighter budgets for tests — the emulator does NOT enforce Firestore's
+   * real limits, so the guards here are the ones that must fail closed. */
+  limits?: SegmentLimits;
+  /** #547 AC: inject a mid-publication failure to prove the previous version
+   * keeps serving and a retry of the same execution converges. */
+  injectFaults?: { failAt?: "details" | "segments" | "activation" };
+  /** Retry of a lost-response run: the SAME version id rewrites the same
+   * deterministic doc ids (idempotent batches). */
+  versionId?: string;
+};
+
+/** #547 — segmented, versioned publication with ATOMIC activation.
+ *
+ * Phases (each bounded by the injected limits): read the canonical origin →
+ * pack summaries into byte-budgeted segments (an oversized piece fails BEFORE
+ * any write) → write details and candidate segments in batched sets → verify
+ * the readback (counts, tenant, sizes) → flip the manifest pointer in ONE
+ * transaction → clean the previous version and stale details afterwards. A
+ * failure at ANY point before activation leaves the active version serving;
+ * the candidates stay inert (rules deny anonymous reads of non-active
+ * versions) until the next successful run reuses or replaces them. */
 export async function projectPublicForStore(
   store: Store,
   products: Product[],
-  categories: Category[]
+  categories: Category[],
+  options: PublicationOptions = {}
 ): Promise<void> {
   const { db } = getFirebase();
+  const limits = options.limits ?? DEFAULT_SEGMENT_LIMITS;
+  const onProgress = options.onProgress ?? (() => {});
 
   // 0. #374 r2: the projection create rules demand the store's OWN slug
   // reservation. Claiming is idempotent (one extra read when it exists) and
@@ -2397,48 +2440,137 @@ export async function projectPublicForStore(
   // the phone stale if it fails or is denied.
   await setDoc(doc(db, "publicStores", store.slug), projectPublicStore(store));
 
-  // 2-4. Catalog, per-product details and pruning in ONE transaction, all
-  // projected from the CANONICAL product docs re-read inside it (#353): a full
-  // republish from a stale in-memory snapshot must never regress availability
-  // that a reception on another device already published. The in-memory list
-  // only nominates candidates; canonical decides existence, route and stock.
+  // 2. ORIGIN: canonical product docs decide existence, route and stock (#353)
+  // — the in-memory list only nominates candidates.
   const published = products.filter((p) => p.storeId === store.id && isPublished(p));
-  // Prune candidates are read BEFORE the transaction; inside it we only delete
-  // docs we actually saw, so a concurrent publish created after the read
-  // survives untouched.
+  onProgress("origen", 0, published.length);
+  const snaps = await Promise.all(published.map((p) => getDoc(doc(db, "products", p.id))));
+  const current = published
+    .map((p, index) => {
+      const snap = snaps[index];
+      if (!snap.exists()) return null;
+      const candidate = { ...snap.data(), id: p.id } as Product;
+      // A canonical rename/unpublish since the snapshot must not resurrect
+      // the remembered route; that product's own save republishes it.
+      return candidate.storeId === store.id && candidate.slug === p.slug && isPublished(candidate)
+        ? candidate
+        : null;
+    })
+    .filter((p): p is Product => p !== null);
+  const fingerprint = originFingerprint(current, categories);
+  const version = options.versionId ?? `v${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`;
+
+  // 3. PACK: byte-budgeted segments; an oversized piece aborts BEFORE writing.
+  const summaries = current.map((p) => projectPublicProductSummary(p, store.slug, store) as Record<string, unknown>);
+  const segments = packCatalogSegments(summaries, limits);
+  const manifest = buildCatalogManifest({
+    storeSlug: store.slug,
+    storeId: store.id,
+    version,
+    categories: categories
+      .filter((c) => c.storeId === store.id && c.active)
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((c) => ({ id: c.id, name: c.name, slug: c.slug, description: c.description ?? null, imageUrl: c.imageUrl ?? null, sortOrder: c.sortOrder })),
+    segments,
+    fingerprint,
+    publishedAt: new Date().toISOString(),
+  });
+
+  // The pointer's expected predecessor: captured BEFORE writing candidates so
+  // a concurrent publication that activates in between loses nobody silently.
+  const priorSnap = await getDoc(doc(db, "publicCatalogs", store.slug));
+  const priorVersion = typeof priorSnap.get("version") === "string" ? (priorSnap.get("version") as string) : null;
+  const priorSegmentIds = Array.isArray(priorSnap.get("segments"))
+    ? (priorSnap.get("segments") as Array<{ id: string }>).map((meta) => meta.id)
+    : [];
+
+  // 4. DETAILS in bounded batches (idempotent sets: retrying the same version
+  // rewrites the same docs).
+  const keepIds = new Set<string>();
+  for (let start = 0; start < current.length; start += limits.maxBatchWrites) {
+    const batch = writeBatch(db);
+    for (const p of current.slice(start, start + limits.maxBatchWrites)) {
+      const id = publicProductId(store.id, p.slug!); // isPublished guarantees a slug
+      keepIds.add(id);
+      batch.set(doc(db, "publicProducts", id), projectPublicProductDetail(p, store.slug, categories, store));
+    }
+    await batch.commit();
+    onProgress("detalles", Math.min(start + limits.maxBatchWrites, current.length), current.length);
+    if (options.injectFaults?.failAt === "details" && start === 0 && current.length > limits.maxBatchWrites) {
+      throw new Error("FALLO INYECTADO (#547): detalles a mitad de publicación.");
+    }
+  }
+
+  // 5. CANDIDATE SEGMENTS (versioned ids, inert until activation).
+  for (let start = 0; start < segments.length; start += limits.maxBatchWrites) {
+    const batch = writeBatch(db);
+    for (const segment of segments.slice(start, start + limits.maxBatchWrites)) {
+      batch.set(doc(db, "publicCatalogSegments", segmentDocId(store.slug, version, segment.index)), {
+        index: segment.index,
+        storeId: store.id,
+        storeSlug: store.slug,
+        version,
+        products: segment.products,
+      });
+    }
+    await batch.commit();
+    onProgress("segmentos", Math.min(start + limits.maxBatchWrites, segments.length), segments.length);
+    if (options.injectFaults?.failAt === "segments" && start === 0 && segments.length > 1) {
+      throw new Error("FALLO INYECTADO (#547): segmentos a mitad de publicación.");
+    }
+  }
+
+  // 6. VERIFY the readback before touching the pointer.
+  onProgress("verificación", 0, segments.length);
+  const readSegments = await Promise.all(
+    manifest.segments.map(async (meta) => {
+      const snap = await getDoc(doc(db, "publicCatalogSegments", meta.id));
+      return { id: meta.id, data: (snap.data() ?? {}) as Record<string, unknown> };
+    })
+  );
+  verifySegmentReadback(manifest, readSegments, limits);
+
+  // 7. ACTIVATE in ONE transaction: the pointer flips only if the prior
+  // version is still the one this publication started from.
+  if (options.injectFaults?.failAt === "activation") {
+    throw new Error("FALLO INYECTADO (#547): justo antes de activar.");
+  }
+  onProgress("activación", 0, 1);
+  await runTransaction(db, async (tx) => {
+    const live = await tx.get(doc(db, "publicCatalogs", store.slug));
+    const liveVersion = typeof live.get("version") === "string" ? (live.get("version") as string) : null;
+    if (liveVersion !== priorVersion) {
+      throw new PublicCatalogConflictError([]);
+    }
+    tx.set(doc(db, "publicCatalogs", store.slug), manifest as unknown as Record<string, unknown>);
+  });
+
+  // 8. CLEANUP after activation: previous version's segments and stale detail
+  // docs. Idempotent — a retry that already cleaned simply finds nothing.
+  onProgress("limpieza", 0, priorSegmentIds.length);
+  const deletes: Promise<unknown>[] = [];
+  for (const id of priorSegmentIds) {
+    if (!manifest.segments.some((meta) => meta.id === id)) {
+      deletes.push(deleteDoc(doc(db, "publicCatalogSegments", id)).catch(() => {}));
+    }
+  }
   const staleSnap = await getDocs(
     query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug))
   );
-  const seenDetailIds = staleSnap.docs.map((d) => d.id);
-  await runTransaction(db, async (tx) => {
-    const snaps = await Promise.all(published.map((p) => tx.get(doc(db, "products", p.id))));
-    const current = published
-      .map((p, index) => {
-        const snap = snaps[index];
-        if (!snap.exists()) return null;
-        const candidate = { ...snap.data(), id: p.id } as Product;
-        // A canonical rename/unpublish since the snapshot must not resurrect
-        // the remembered route; that product's own save republishes it.
-        return candidate.storeId === store.id && candidate.slug === p.slug && isPublished(candidate)
-          ? candidate
-          : null;
-      })
-      .filter((p): p is Product => p !== null);
+  for (const d of staleSnap.docs) {
+    if (!keepIds.has(d.id)) deletes.push(deleteDoc(d.ref).catch(() => {}));
+  }
+  await Promise.all(deletes);
+  onProgress("limpieza", priorSegmentIds.length, priorSegmentIds.length);
+}
 
-    tx.set(doc(db, "publicCatalogs", store.slug), buildPublicCatalogDoc(store, current, categories));
-
-    const keepIds = new Set<string>();
-    for (const p of current) {
-      const id = publicProductId(store.id, p.slug!); // isPublished already guarantees a slug
-      keepIds.add(id);
-      tx.set(doc(db, "publicProducts", id), projectPublicProductDetail(p, store.slug, categories, store));
-    }
-
-    // Prune stale detail docs: any publicProducts/{storeId}__* not in keepIds.
-    for (const id of seenDetailIds) {
-      if (!keepIds.has(id)) tx.delete(doc(db, "publicProducts", id));
-    }
-  });
+/** #547: read the active manifest (null when the store never published or the
+ * doc is legacy — callers fall back to the legacy in-doc products array). */
+export async function readActiveCatalogManifest(storeSlug: string): Promise<CatalogManifest | null> {
+  const { db } = getFirebase();
+  const snap = await getDoc(doc(db, "publicCatalogs", storeSlug));
+  if (!snap.exists() || !Array.isArray(snap.get("segments"))) return null;
+  return { ...(snap.data() as CatalogManifest), storeSlug };
 }
 
 /** Remove a store's entire public projection (storefront + catalog + products + slug). */

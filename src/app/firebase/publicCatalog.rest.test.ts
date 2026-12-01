@@ -69,6 +69,61 @@ const CATALOG_DOC = restDoc({
   ],
 });
 
+// #547 — the segmented manifest reader: legacy docs keep working, segmented
+// manifests concatenate their ACTIVE version's docs in index order, and a
+// segment from another tenant reads as absent (never served).
+describe("loadPublicCatalog (esquema segmentado #547)", () => {
+  const SEGMENT_BASE = "publicCatalogSegments/olivia__v1__";
+  const manifestDoc = restDoc({
+    storeId: "store_olivia",
+    version: "v1",
+    categories: [{ id: "c1", name: "Aretes", slug: "aretes", sortOrder: 1 }],
+    segments: [
+      { id: "olivia__v1__000", index: 0, count: 1, bytes: 900 },
+      { id: "olivia__v1__001", index: 1, count: 1, bytes: 800 },
+    ],
+    segmentOf: { "anillo-luna": 0, "aro-sol": 1 },
+    fingerprint: "fp_1_1",
+    publishedAt: "2026-12-01T00:00:00.000Z",
+  });
+  const seg = (slug: string, storeId = "store_olivia") =>
+    restDoc({ index: slug === "anillo-luna" ? 0 : 1, storeId, storeSlug: "olivia", version: "v1", products: [
+      { storeId, productSlug: slug, storeSlug: "olivia", name: slug, imageUrl: "https://example.test/x.jpg", stockSignal: "disponible" },
+    ] });
+
+  it("el manifiesto segmentado concatena sus segmentos EN ORDEN de índice", async () => {
+    vi.stubGlobal("fetch", stubFetchByUrl({
+      "publicStores/olivia": jsonResponse(200, STORE_DOC),
+      "publicCatalogs/olivia": jsonResponse(200, manifestDoc),
+      [`${SEGMENT_BASE}000`]: jsonResponse(200, seg("anillo-luna")),
+      [`${SEGMENT_BASE}001`]: jsonResponse(200, seg("aro-sol")),
+    }));
+    const { store, catalog } = await loadPublicCatalog("olivia");
+    expect(store.storeId).toBe("store_olivia");
+    expect(catalog.products.map((p) => p.productSlug)).toEqual(["anillo-luna", "aro-sol"]);
+  });
+
+  it("un segmento de OTRA tienda lee como ausente: nunca se sirve contenido ajeno", async () => {
+    vi.stubGlobal("fetch", stubFetchByUrl({
+      "publicStores/olivia": jsonResponse(200, STORE_DOC),
+      "publicCatalogs/olivia": jsonResponse(200, manifestDoc),
+      [`${SEGMENT_BASE}000`]: jsonResponse(200, seg("anillo-luna")),
+      [`${SEGMENT_BASE}001`]: jsonResponse(200, seg("aro-sol", "store_ajena")),
+    }));
+    await expect(loadPublicCatalog("olivia")).rejects.toBeInstanceOf(PublicCatalogNotFoundError);
+  });
+
+  it("un segmento referenciado que ya no existe (versión vieja limpiada) lee como no publicado", async () => {
+    vi.stubGlobal("fetch", stubFetchByUrl({
+      "publicStores/olivia": jsonResponse(200, STORE_DOC),
+      "publicCatalogs/olivia": jsonResponse(200, manifestDoc),
+      [`${SEGMENT_BASE}000`]: jsonResponse(200, seg("anillo-luna")),
+      [`${SEGMENT_BASE}001`]: jsonResponse(404, {}),
+    }));
+    await expect(loadPublicCatalog("olivia")).rejects.toBeInstanceOf(PublicCatalogUnpublishedError);
+  });
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

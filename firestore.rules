@@ -882,6 +882,24 @@ service cloud.firestore {
       allow delete: if canOperateStore(resource.data.storeId);
     }
 
+    // #547: publicCatalogSegments/{id} — the ACTIVE version's summary
+    // segments (id = {slug}__{version}__{index}). Anonymous read requires the
+    // segment's version to BE the manifest's active version: staging segments
+    // of the next publication never serve. The manifest read this rule costs
+    // is counted in the visit budget. Incremental edits rewrite a segment
+    // UNDER ITS OWN version (never flipping the pointer here).
+    match /publicCatalogSegments/{id} {
+      allow get: if resource.data.version is string
+        && get(/databases/$(database)/documents/publicCatalogs/$(resource.data.storeSlug)).data.version == resource.data.version;
+      allow list: if isSignedIn();
+      allow create: if canOperateStore(request.resource.data.storeId)
+        && ownsStoreSlug(request.resource.data.storeId, request.resource.data.storeSlug);
+      allow update: if canOperateStore(resource.data.storeId)
+        && resource.data.storeId == request.resource.data.storeId
+        && resource.data.version == request.resource.data.version;
+      allow delete: if canOperateStore(resource.data.storeId);
+    }
+
     // publicProducts/{id} — public-only product detail (id = storeId__slug).
     // Anonymous read.
     match /publicProducts/{id} {

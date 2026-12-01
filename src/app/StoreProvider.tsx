@@ -112,6 +112,9 @@ import {
   applyProductPrices as applyProductPricesBatch,
   recordRuleChangeEvent,
   projectPublicForStore,
+  PublicCatalogPieceTooLargeError,
+  PublicCatalogConflictError,
+  PublicCatalogVerifyError,
   deleteEntity,
   retainStoreEvidence,
   claimSlug,
@@ -424,7 +427,7 @@ type StoreContextValue = {
     revisionMotive?: string;
   }) => Promise<void>;
   /** Republish a store's public catalog projection (backfill / repair). */
-  republishCatalog: (storeId: string) => Promise<void>;
+  republishCatalog: (storeId: string, onProgress?: (stage: string, processed: number, total: number) => void) => Promise<void>;
   setActiveStore: (storeId: string | null) => void;
   upsertProduct: (product: Product, baseline?: Product) => Promise<Product>;
   deleteProduct: (productId: string) => Promise<void>;
@@ -1139,7 +1142,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const updated = { ...store, ...patch, updatedAt: nowIso() };
       dispatch({ type: "UPDATE_STORE", store: updated });
     },
-    republishCatalog: async (storeId) => {
+    republishCatalog: async (storeId, onProgress) => {
       requireAuthenticatedUser();
       const store = state.stores.find((s) => s.id === storeId);
       if (!store) return;
@@ -1148,9 +1151,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         await projectPublicForStore(
           store,
           state.products.filter((p) => p.storeId === storeId),
-          state.categories.filter((c) => c.storeId === storeId)
+          state.categories.filter((c) => c.storeId === storeId),
+          { onProgress }
         );
       } catch (error) {
+        // The typed #547 failures carry their own operator-facing cause —
+        // wrapping them would erase WHICH gate failed.
+        if (
+          error instanceof PublicCatalogPieceTooLargeError ||
+          error instanceof PublicCatalogConflictError ||
+          error instanceof PublicCatalogVerifyError
+        ) {
+          throw error;
+        }
         throw new PublicCatalogProjectionError(error);
       }
     },

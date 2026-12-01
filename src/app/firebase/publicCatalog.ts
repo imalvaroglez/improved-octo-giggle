@@ -90,6 +90,16 @@ export type PublicCatalog = {
   products: PublicProductSummary[];
 };
 
+/** #547: the catalog doc became a MANIFEST — categories plus references to
+ * versioned segment docs carrying the summaries. Legacy docs keep the inline
+ * `products` array; the loader accepts both during the migration window. */
+export type PublicCatalogSegmentRef = {
+  id: string;
+  index: number;
+  count: number;
+  bytes?: number;
+};
+
 export type PublicProductDetail = {
   storeId: string;
   storeSlug: string;
@@ -253,7 +263,30 @@ async function loadPublicCatalogDoc(slug: string): Promise<{ catalog: PublicCata
     storeId?: string;
     categories?: PublicCategory[];
     products?: PublicProductSummary[];
+    segments?: PublicCatalogSegmentRef[];
   };
+  // #547 segmented manifest: fetch the ACTIVE version's segment docs and
+  // concatenate them in index order. Every segment must name the SAME store as
+  // the manifest — a planted or stale doc from another tenant reads as absent
+  // (same defense as the store/catalog identity check below).
+  if (Array.isArray(data.segments) && data.segments.length > 0) {
+    const refs = [...data.segments].sort((a, b) => a.index - b.index);
+    const segmentDocs = await Promise.all(
+      refs.map((ref) => getDocRest(`publicCatalogSegments/${ref.id}`))
+    );
+    const products: PublicProductSummary[] = [];
+    segmentDocs.forEach((segmentSnap) => {
+      if (!segmentSnap.exists) {
+        throw new PublicCatalogUnpublishedError(slug);
+      }
+      const segment = segmentSnap.data as { storeId?: string; products?: PublicProductSummary[] };
+      if (data.storeId && segment.storeId && segment.storeId !== data.storeId) {
+        throw new PublicCatalogNotFoundError(slug);
+      }
+      products.push(...(segment.products ?? []));
+    });
+    return { catalog: { categories: data.categories ?? [], products }, storeId: data.storeId };
+  }
   return {
     catalog: { categories: data.categories ?? [], products: data.products ?? [] },
     storeId: data.storeId,
