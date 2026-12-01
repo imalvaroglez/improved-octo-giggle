@@ -450,3 +450,98 @@ Referencias: [tipos y documentos REST](https://firebase.google.com/docs/firestor
 [configuración de hash](https://docs.cloud.google.com/identity-platform/docs/reference/rest/v2/Config),
 [cuotas](https://firebase.google.com/docs/firestore/quotas),
 [programación macOS](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/ScheduledJobs.html).
+
+## Caché local de Storage (#648)
+
+El respaldo enumera los objetos activos de GCS por páginas, con sus metadatos,
+una sola vez por intento de captura. El volumen completo enumerado sigue sujeto a
+`maxStorageBytes` antes de descargar, incluso si todo puede salir de la caché.
+Cada GET solicita la generación exacta y verifica tamaño y CRC32C contra lo
+enumerado. Conserva los bytes almacenados, incluido gzip. Si GCS ya no sirve
+esa generación, ese intento falla y las copias anteriores siguen disponibles.
+Si el objeto se elimina, un listado posterior lo excluye de la siguiente copia.
+Los cambios de metadatos se reflejan siempre a partir del listado actual.
+[API JSON de GCS](https://docs.cloud.google.com/storage/docs/json_api/v1/objects/get)
+y [manejo de gzip](https://docs.cloud.google.com/storage/docs/transcoding).
+
+La caché guarda bytes sin cifrar en el directorio privado del respaldo local,
+fuera de iCloud. Usa permisos 0700 para el directorio y 0600 para las entradas.
+La clave deriva de bucket, nombre exacto y generación. Antes de reutilizar bytes
+se comprueban tamaño y SHA-256. Las entradas se publican con renombrado atómico
+y las copias capturadas contienen sus propios archivos regulares. Conservar
+FileVault y prever espacio local adicional para la caché, la captura completa y
+los temporales. Cada restauración usa sólo el archivo de respaldo.
+
+Después de publicar y registrar una copia verificada, se envían a la Papelera
+sólo las entradas obsoletas que la caché reconoce como propias. Los archivos
+desconocidos, enlaces y entradas cuya cabecera de propiedad ya es irreconocible
+se dejan intactos. Una entrada con esa cabecera dañada puede requerir descarga
+cada vez hasta que se retire de forma manual. Un fallo al reciclar se muestra
+como `storageCacheCleanupError`. Los archivos históricos quedan fuera de esta
+operación. Una captura interrumpida puede dejar entradas completas aprovechables
+para el siguiente intento y conserva las generaciones anteriores en la caché.
+
+### Lecturas y bytes observados
+
+En `status`, `lastStorageAttempt` registra los tiempos del tramo de captura y
+los contadores del intento más reciente que llegó a Storage. `listRequests`
+cuenta cada LIST despachado, incluso páginas vacías o fallidas. `getRequests`
+cuenta cada GET de contenido despachado, incluso un 404. La suma da las
+operaciones de Storage iniciadas por el capturador. `downloadedObjects` cuenta
+los GET con tamaño y CRC32C verificados. `downloadedBytes` suma los bytes de
+contenido que la lectura entregó al capturador, incluidos los de una descarga
+parcial. No incluye cuerpos de error, JSON del listado, encabezados, bytes que
+quedaron en tránsito ni operaciones de Auth o Firestore. `cacheHits` se registra
+al completar la captura de Storage. Una terminación abrupta puede perder las
+cifras del intento en curso. La consola de GCS sigue siendo la referencia de
+cuota y facturación.
+
+El capturador hace una solicitud por página y como máximo un GET de contenido
+por objeto del listado. `retries` vale cero dentro del intento. Si falla una
+solicitud, la política existente determina si se inicia otro intento desde un
+listado nuevo. Se conserva el límite aprobado del volumen total y no se añade
+un presupuesto para descargas de Storage. Para dimensionar la cuota, prever
+una carga fría completa, los LIST de cada captura, fallas parciales, nuevas
+generaciones y el tráfico normal del proyecto.
+
+### Prueba sintética sin puertos
+
+```sh
+node --test scripts/backups/storage-*.test.mjs
+```
+
+La prueba de integración enumera dos páginas con hasta cuatro objetos. Mide
+con reloj monotónico desde el primer LIST hasta la captura y la comprobación del
+manifiesto local, o hasta el fallo manejado. El destino de restauración es
+sintético y en memoria. Ejemplo de una ejecución, con tiempos ilustrativos.
+
+| Escenario | LIST | GET | Operaciones | GET verificados | Bytes | Reintentos | ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fría | 2 | 4 | 6 | 4 | 45 | 0 | 17,1 |
+| Caliente, mismos objetos | 2 | 0 | 2 | 0 | 0 | 0 | 8,7 |
+| Caliente, mezcla interrumpida | 2 | 2 | 4 | 1 | 6 | 0 | 4,7 |
+| Mezcla tras reanudar | 2 | 2 | 4 | 2 | 9 | 0 | 11,0 |
+
+La mezcla agrega, modifica y elimina objetos, cambia metadatos de un objeto gzip,
+daña localmente otros bytes e interrumpe un GET después de 2 bytes. Se verifica
+la restauración de ambas capturas completas después de retirar la caché. Tras
+integrar #647, queda por ejecutar la restauración de ambas capturas con
+emuladores vacíos y la verificación real del archivo cifrado.
+
+`gcloud storage rsync` compara y sincroniza contenido. Admite
+`--checksums-only` y `--do-not-decompress`, pero su árbol local no proporciona
+el manifiesto de generaciones y metadatos de estas copias. Mapear nombres GCS
+directamente al sistema de archivos también plantea colisiones para nombres que
+ahí se interpretan como directorios o se normalizan. El módulo usa GET por
+generación y nombres de archivo derivados de SHA-256. La comparación se realizó
+contra la referencia del comando, sin invocarlo.
+[Referencia de gcloud storage rsync](https://docs.cloud.google.com/sdk/gcloud/reference/storage/rsync).
+
+### Integración sobre #647
+
+Conservar el preflight local y el presupuesto de Firestore de #647. Obtener el
+inventario mediante `storageInventory` una vez por intento. Abrir la caché bajo
+el bloqueo existente y pasar el inventario y la caché a `capture`. Registrar
+`client.storage.usage` en lugar de estimar descargas con el número y tamaño de
+objetos listados. Ejecutar `storageCheckpoint` después de que se grabe el estado
+de éxito verificado. Mantener la retención y el destino del runtime integrado.
