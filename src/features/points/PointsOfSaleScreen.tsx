@@ -618,9 +618,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setOnlyChanged(false);
     // #608: the corte intent is scoped to its point server-side
     // (`corte_${intentId}` + checkIntent), so it never travels to the next
-    // point — and neither does a custom effective date.
+    // point — and neither does a custom effective date. The discard guard
+    // closes too: a native-back route change under it would leave the
+    // dialog asking about a capture that no longer exists.
     setCutDate(todayIso());
     setCutIntentId("");
+    setDiscardGuard(false);
     setStocking(false);
     setWithdrawing(false);
     setWithdrawQty({});
