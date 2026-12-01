@@ -61,6 +61,7 @@ export async function temporaryIdentity(config, directory, session) {
   return { identity, recipient };
 }
 export async function verifyCandidate(config, archive, identity, workspace, sourceDirectory, session) {
+  const started = performance.now();
   await privateDirectory(workspace);
   // All emulator state, keys and logs remain outside iCloud and are removed by the caller.
   const temporary = path.join(workspace, 'tmp'); await privateDirectory(temporary);
@@ -100,7 +101,7 @@ export async function verifyCandidate(config, archive, identity, workspace, sour
   });
   if (failure) throw new Error(failure);
   if (await fileHash(archive) !== archiveSha256) throw new Error('VERIFICATION_ARCHIVE_CHANGED');
-  return result;
+  return { ...result, durationMs: Math.round(performance.now() - started) };
 }
 export function hasVerifiedBackup(state) {
   return Boolean(state.lastSuccess && state.verification?.version === VERIFICATION_VERSION && state.verification.restoreVerified === true && state.verification.encryptedArchiveVerified === true && Number.isFinite(Date.parse(state.verification.verifiedAt)) && state.verification.recoveryRecipientVerified === true && state.verification.sourceSnapshotVerified === true && state.verification.archive === state.lastArchive && state.verification.archiveSha256 === state.sha256);
