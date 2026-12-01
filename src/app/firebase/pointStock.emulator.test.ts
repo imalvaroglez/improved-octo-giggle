@@ -111,12 +111,20 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
     expect(op).toMatchObject({ kind: "surtido", units: 3, physicalDate: "2026-11-22" });
   });
 
-  it("reintentar el MISMO intento no duplica nada", async () => {
+  it("reintentar el MISMO intento y la MISMA carga no duplica nada; otra carga con ese intento se rechaza (#617)", async () => {
     const res = await callStock(operator.app, "stockPointFromWarehouse", {
       storeId: "pt-store", pointId: PT, intentId: "sur-1", physicalDate: "2026-11-22",
-      lines: [{ productId: "p1", qty: 2, markedPriceCents: 95000, unitCostCents: 40000 }],
+      lines: [
+        { productId: "p1", qty: 2, markedPriceCents: 95000, unitCostCents: 40000 },
+        { productId: "p2", variantId: "v-cafe", qty: 1, markedPriceCents: 68000 },
+      ],
     });
     expect(res.data).toMatchObject({ stocked: false, alreadyStocked: true, units: 3 });
+    // Una carga distinta bajo el mismo intento no se bendice como «ya aplicado».
+    await expect(callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT, intentId: "sur-1", physicalDate: "2026-11-22",
+      lines: [{ productId: "p1", qty: 2, markedPriceCents: 95000, unitCostCents: 40000 }],
+    })).rejects.toMatchObject({ code: "functions/already-exists" });
     const perfume = (await getDoc(doc(holder.db, "products/p1"))).data()!;
     expect(perfume.quantityOnHand).toBe(4);
   });
@@ -319,5 +327,46 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
       storeId: "pt-store", pointId: PT, intentId: "ret-x",
       lines: [{ productId: "p1", qty: 1 }],
     })).rejects.toThrow();
+  });
+});
+
+// #617 — a repeated surtido intent must carry the same load.
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un surtido comprueba la carga", () => {
+  let env3: RulesTestEnvironment;
+  let operator: { app: FirebaseApp; uid: string };
+  const PT3 = "pt-store__surt17";
+
+  beforeAll(async () => {
+    env3 = await initializeTestEnvironment({
+      projectId: "store-os-dev",
+      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+    });
+    operator = await emulatedClientApp(`sur-op-${Date.now()}`);
+    await env3.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "users/tx-user617s"), { role: "member" });
+      await setDoc(doc(fs, "adminStores/pt-store"), { ownerUid: "tx-user617s", memberUids: ["tx-user617s", operator.uid] });
+      await setDoc(doc(fs, "points/" + PT3), {
+        id: PT3, storeId: "pt-store", name: "Vitrina 617", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+  });
+  afterAll(async () => { await env3?.cleanup(); });
+
+  it("la misma carga responde idempotente; otra carga con el mismo intento se rechaza sin escribir", async () => {
+    const stock = (qty: number, price: number) => callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT3, intentId: "sur-617", physicalDate: "2026-11-22",
+      lines: [{ productId: "p1", qty, markedPriceCents: price }],
+    });
+    expect((await stock(2, 95000)).data).toMatchObject({ stocked: true });
+    expect((await stock(2, 95000)).data).toMatchObject({ stocked: false, alreadyStocked: true });
+    await expect(stock(3, 95000)).rejects.toMatchObject({ code: "functions/already-exists" });
+    // Nada de la carga distinta llegó a escribirse: una sola entrada con 2 piezas.
+    await env3.withSecurityRulesDisabled(async (ctx) => {
+      const entries = await ctx.firestore().collection("pointEntries").where("pointId", "==", PT3).get();
+      expect(entries.size).toBe(1);
+      expect(entries.docs[0].get("quantity")).toBe(2);
+    });
   });
 });

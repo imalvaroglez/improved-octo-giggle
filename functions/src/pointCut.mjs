@@ -216,11 +216,13 @@ export const registerPointCutPayment = onCall(
     await requireOperator(db, storeId, req.auth);
 
     const paymentOpId = `cobro_${intentId}`;
+    const paymentPayload = paymentIntentPayload(corteId, method, date);
     return db.runTransaction(async (tx) => {
       const paymentRef = db.collection("pointOperations").doc(paymentOpId);
       const savedPayment = await tx.get(paymentRef);
       if (savedPayment.exists) {
         checkIntent(savedPayment, storeId, pointId, corteId);
+        assertSamePayload(savedPayment, paymentPayload);
         return { registered: false, alreadyRegistered: true, amountCents: savedPayment.get("amountCents") };
       }
       // #524 QA r2/M1: idempotency first; the sealed guard follows.
@@ -257,6 +259,7 @@ export const registerPointCutPayment = onCall(
         amountCents,
         method,
         date,
+        intentPayload: paymentPayload,
         confirmedBy: by,
         confirmedAt: at,
       });
@@ -377,6 +380,49 @@ function cutLossKey(line) {
   return JSON.stringify([line.productId, line.variantId ?? "", line.reason.trim()]);
 }
 
+// #617: the idempotent answer must match store, point AND payload — a
+// repeated intent carrying a different load is refused (already-exists),
+// never blessed as "already applied". Saved docs from before the payload
+// was stored reconstruct it from their own fields.
+function paymentIntentPayload(corteId, method, date) {
+  return JSON.stringify({ corteId, method, date });
+}
+
+function annulIntentPayload(corteId, motive) {
+  return JSON.stringify({ corteId, motive: motive.trim() });
+}
+
+function correctionIntentPayload(corteId, lines, writeOffs, motive) {
+  return JSON.stringify({
+    corteId,
+    lines: lines.map((line) => [line.productId, line.variantId ?? "", line.markedPriceCents, line.soldQty]),
+    writeOffs: writeOffs.map((line) => [line.productId, line.variantId ?? "", line.qty, line.reason]),
+    motive: motive.trim(),
+  });
+}
+
+function assertSamePayload(saved, intentPayload) {
+  const stored = saved.get("intentPayload") ?? intentPayloadOfSaved(saved);
+  if (stored !== intentPayload) {
+    throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+  }
+}
+
+function intentPayloadOfSaved(saved) {
+  const kind = saved.get("kind");
+  if (kind === "cobro") return paymentIntentPayload(saved.get("corteId"), saved.get("method"), saved.get("date"));
+  if (kind === "anulacion") return annulIntentPayload(saved.get("corteId"), saved.get("motive"));
+  if (kind === "correccion") {
+    const lines = saved.get("lines") ?? [];
+    const writeOffs = saved.get("writeOffs") ?? [];
+    return correctionIntentPayload(saved.get("corteId"),
+      lines.map((line) => ({ ...line, soldQty: line.soldQty ?? line.qty })),
+      writeOffs.map((line) => ({ ...line })),
+      saved.get("motive"));
+  }
+  return "";
+}
+
 function checkIntent(snap, storeId, pointId, corteId) {
   if (snap.get("storeId") !== storeId || snap.get("pointId") !== pointId ||
       (corteId !== undefined && snap.get("corteId") !== corteId)) {
@@ -399,6 +445,7 @@ export const annulPointCut = onCall(
     await requireOperator(db, storeId, req.auth);
 
     const annulmentOpId = `anul_${intentId}`;
+    const annulPayload = annulIntentPayload(corteId, motive);
     return db.runTransaction(async (tx) => {
       // #524 QA (mayor): an authorized close fixed this month's money — its
       // cuts cannot be annulled; the recomposition would stop reconciling
@@ -408,6 +455,7 @@ export const annulPointCut = onCall(
       const savedAnnul = await tx.get(annulRef);
       if (savedAnnul.exists) {
         checkIntent(savedAnnul, storeId, pointId, corteId);
+        assertSamePayload(savedAnnul, annulPayload);
         return { registered: false, alreadyRegistered: true };
       }
       await readPoint(tx, db, storeId, pointId);
@@ -457,6 +505,7 @@ export const annulPointCut = onCall(
         intentionId: intentId,
         corteId,
         motive: motive.trim(),
+        intentPayload: annulPayload,
         restoredAllocations: corteSnap.get("saleAllocations") ?? [],
         restoredWriteOffAllocations: corteSnap.get("writeOffAllocations") ?? [],
         confirmedBy: by,
@@ -523,12 +572,14 @@ export const correctPointCut = onCall(
 
     const corrOpId = `corr_${intentId}`;
     const newCorteId = `corte_corr_${intentId}`;
+    const corrPayload = correctionIntentPayload(corteId, lines, writeOffs, motive);
     return db.runTransaction(async (tx) => {
       // Idempotency first: this exact intent already landed → nothing to do.
       const corrRef = db.collection("pointOperations").doc(corrOpId);
       const savedCorr = await tx.get(corrRef);
       if (savedCorr.exists) {
         checkIntent(savedCorr, storeId, pointId, corteId);
+        assertSamePayload(savedCorr, corrPayload);
         return { corrected: false, alreadyApplied: true, corteId: savedCorr.get("newCorteId") };
       }
       await readPoint(tx, db, storeId, pointId);
@@ -644,6 +695,7 @@ export const correctPointCut = onCall(
         corteId,
         newCorteId,
         motive: motive.trim(),
+        intentPayload: corrPayload,
         restoredAllocations: corteSnap.get("saleAllocations") ?? [],
         restoredWriteOffAllocations: corteSnap.get("writeOffAllocations") ?? [],
         confirmedBy: by,
