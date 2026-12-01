@@ -19,3 +19,16 @@ describe("hasVisibleText", () => {
     expect(looseText("Caja")).toBe("caja");
   });
 });
+
+describe("hasVisibleText (#611: nada legible, ningún carácter invisible)", () => {
+  it("un relleno hangul, un selector de variación o un control no forman un nombre", () => {
+    for (const blank of ["\u3164", "\u3164\u3164", "\uFE00", "A\uFE00".slice(1), "\u0007", "\u0007\u0007", "\u115F", "\uFFA0"]) {
+      expect(hasVisibleText(blank), JSON.stringify(blank)).toBe(false);
+    }
+  });
+
+  it("las letras siguen valiendo aunque acompañen caracteres invisibles", () => {
+    expect(hasVisibleText("Vitrina\u3164norte")).toBe(true);
+    expect(hasVisibleText("Caf\u00E9")).toBe(true);
+  });
+});

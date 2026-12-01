@@ -9,9 +9,19 @@ export function looseText(value: string): string {
     .toLocaleLowerCase("es-MX");
 }
 
-/** #581: whether a value carries anything the operator can read. Formatting
- * characters draw nothing (zero-width spaces, soft hyphen), so a name made
- * only of them is empty — the same rule the point identity callable applies. */
+/**
+ * Characters that draw nothing, whatever their Unicode class: format and
+ * non-whitespace control characters, unassigned/surrogates, variation
+ * selectors and the
+ * Hangul fillers — letters on paper only: a card full of them is a blank
+ * card. NOT the plain space: whitespace keeps its own collapse rule in
+ * comparable names. Shared reading rule with functions/src/pointIdentity.mjs.
+ */
+const INVISIBLE = /[\u0000-\u0008\u000E-\u001F\u007F\u0080-\u009F\p{Cf}\p{Cs}\p{Co}\p{Cn}\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/gu;
+
+/** #581/#611: whether a value carries anything the operator can read. A name
+ * made only of invisible characters (in any Unicode flavour) is empty — the
+ * same rule the point identity callable applies. */
 export function hasVisibleText(value: string): boolean {
-  return value.normalize("NFC").replace(/\p{Cf}/gu, "").trim().length > 0;
+  return value.normalize("NFC").replace(INVISIBLE, "").trim().length > 0;
 }

@@ -16,12 +16,18 @@ const EXPLAINED_REFUSALS = new Set([
   "functions/not-found", "functions/failed-precondition", "functions/invalid-argument",
 ]);
 
-/** The reason to show next to the name: the callable's own when it gave one. */
+/** The reason to show next to the name: the callable's own when it gave one.
+ * #611: the Functions SDK appends the HTTP status to the server's message
+ * ("No tienes acceso… [403]") and, without one, writes the code's own name
+ * ("not-found") — neither belongs on screen. Strip the suffix; a message that
+ * is only the code's name gets the screen's own generic text. */
 export function pointIdentityRefusal(error: unknown, fallback: string): string {
   if (error instanceof PointNameTakenError) return error.message;
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-  return typeof code === "string" && EXPLAINED_REFUSALS.has(code) && typeof message === "string" && message.trim()
-    ? message : fallback;
+  if (typeof code !== "string" || !EXPLAINED_REFUSALS.has(code) || typeof message !== "string") return fallback;
+  const bareCode = code.replace(/^functions\//, "");
+  const reason = message.replace(/\s*\[\d+\]\s*$/, "").trim();
+  return reason && reason !== bareCode ? reason : fallback;
 }
 
 export class PointNameTakenError extends Error {

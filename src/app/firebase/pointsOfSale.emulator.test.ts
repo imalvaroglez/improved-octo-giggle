@@ -259,6 +259,19 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AU
     expect(store.docs.filter((point) => String(point.get("name")).trim().toLowerCase() === name.toLowerCase())).toHaveLength(1);
   }, 30_000);
 
+  it("#611: un nombre formado sólo por caracteres invisibles se rechaza en el servidor", async () => {
+    const id = crypto.randomUUID();
+    // Relleno hangul, selector de variación y un control: nada legible.
+    for (const blank of ["\u3164\u3164", "A\uFE00".slice(1), "\u0007"]) {
+      await expect(createPointTx({ id: `pt-store__${id}-${blank.length}`, storeId: "pt-store", name: blank }))
+        .rejects.toMatchObject({ code: "functions/invalid-argument" });
+    }
+    const owner = env.authenticatedContext("pt-owner").firestore();
+    for (const suffix of ["1", "2"]) {
+      expect((await getDoc(doc(owner, `points/pt-store__${id}-${suffix}`))).exists()).toBe(false);
+    }
+  });
+
   it("el renombre rechaza tiendas ajenas y puntos desactivados", async () => {
     const input = { storeId: "pt-store", pointId: "pt-store__vitrina", expectedName: "Vitrina plaza", name: "Otro nombre" };
     await expect(renamePointTx(input, outsider.app)).rejects.toMatchObject({ code: "functions/permission-denied" });

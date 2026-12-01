@@ -8,10 +8,13 @@ function isDocumentId(id) {
   return typeof id === "string" && id.length > 0 && id !== "." && id !== ".." && !id.includes("/");
 }
 
-// Formatting characters draw nothing (soft hyphen, zero-width spaces and
-// joiners, byte-order mark): they never make two names different, and a name
-// made only of them is no name at all.
-const FORMATTING = /\p{Cf}/gu;
+// Characters that draw nothing, whatever their Unicode class: format and
+// control characters (whitespace excluded: it collapses in comparable names),
+// unassigned/surrogates, variation selectors
+// and the Hangul fillers (letters on paper only — a card full of them is a
+// blank card). They never make two names different, and a name made only of
+// them is no name at all. Mirrors hasVisibleText in src/lib/text.ts (#611).
+const FORMATTING = /[\u0000-\u0008\u000E-\u001F\u007F\u0080-\u009F\p{Cf}\p{Cs}\p{Co}\p{Cn}\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/gu;
 
 // What the operator reads: the letters, without anything invisible.
 function readableName(name) {

@@ -4,6 +4,7 @@
 // «Usar como surtido inicial» preview + trusted conversion call.
 import { useEffect, useState } from "react";
 import { matchRoute } from "../../lib/router";
+import { todayIso } from "../../lib/dates";
 import { resetListRestoreForTests } from "../../lib/listRestore";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, cleanup, within, waitFor } from "@testing-library/react";
@@ -273,6 +274,86 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
       mocks.withdrawPointExhibitors, mocks.convertOrderToFirstSurtido]) {
       expect(movement).not.toHaveBeenCalled();
     }
+  });
+
+  it("#611: al cambiar de punto se reinician la fecha de exhibidores, la marca de apertura y el medio de cobro", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+      { id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.pointOperations = [
+      {
+        id: "corte_previo", storeId: "store_olivia", pointId: "store_olivia__mostrador", kind: "corte" as const,
+        status: "pendiente_de_cobro" as const, effectiveDate: "2026-11-21", confirmedBy: "u1", confirmedAt: NOW,
+        totals: { grossSaleCents: 50000, commissionCents: 10000, netCents: 40000, soldCostCents: 25000, pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 15000, remainingUnits: 4 },
+      },
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    // Captura de exhibidores con fecha y marca propias.
+    fireEvent.click(screen.getByRole("tab", { name: "Exhibidores" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar entrega" }));
+    fireEvent.change(screen.getByLabelText("Fecha de entrega"), { target: { value: "2026-11-15" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /Entrega de apertura/ }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: /entrega/i })).getByRole("button", { name: "Cancelar" }));
+    // Medio de cobro distinto del habitual.
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
+    fireEvent.change(within(screen.getByRole("dialog", { name: "Registrar cobro del corte" })).getByLabelText("Medio"), { target: { value: "transfer" } });
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar cobro del corte" })).getByRole("button", { name: "Cancelar" }));
+
+    // Otro punto y de regreso: las tres capturas vuelven a sus valores por defecto.
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await screen.findByLabelText("Buscar puntos");
+    fireEvent.click(screen.getByText("Vitrina"));
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await screen.findByLabelText("Buscar puntos");
+    fireEvent.click(screen.getByText("Mostrador centro"));
+
+    fireEvent.click(screen.getByRole("tab", { name: "Exhibidores" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar entrega" }));
+    expect(screen.getByLabelText("Fecha de entrega")).toHaveValue(todayIso());
+    expect(screen.getByRole("checkbox", { name: /Entrega de apertura/ })).not.toBeChecked();
+    fireEvent.click(within(screen.getByRole("dialog", { name: /entrega/i })).getByRole("button", { name: "Cancelar" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
+    expect(within(screen.getByRole("dialog", { name: "Registrar cobro del corte" })).getByLabelText("Medio")).toHaveValue("cash");
+  });
+
+  it("#611: un segundo rechazo con el mismo motivo devuelve el foco al nombre", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mocks.renamePoint.mockRejectedValue(new PointNameTakenError());
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    const campo = screen.getByLabelText(/Nombre del punto/);
+    fireEvent.change(campo, { target: { value: "Mostrador principal" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    expect(await screen.findByText(/Ya existe un punto activo con ese nombre/i)).toBeInTheDocument();
+    expect(campo).toHaveFocus();
+    // El guardado deshabilita el campo; al volver, el mismo motivo no deja el foco en el documento.
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    await waitFor(() => expect(mocks.renamePoint).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/Ya existe un punto activo con ese nombre/i)).toBeInTheDocument();
+    expect(campo).toHaveFocus();
+  });
+
+  it("#611: al reabrir «Nuevo punto» no queda un motivo viejo tras crear con éxito", async () => {
+    mount();
+    mocks.savePoint.mockRejectedValueOnce(new Error("network down"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "Mostrador centro" } });
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+    expect(await screen.findByText(/No se pudo crear el punto de venta/i)).toBeInTheDocument();
+    mocks.savePoint.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+    await screen.findByText(/creado/i);
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    const campo = screen.getByLabelText("Nombre del punto");
+    expect(campo).toHaveValue("");
+    expect(screen.queryByText(/No se pudo crear el punto de venta/i)).toBeNull();
+    expect(campo.getAttribute("aria-invalid")).toBeNull();
   });
 
   it("si otra sesión cambió el nombre, no se guarda y se explica qué hacer", async () => {
