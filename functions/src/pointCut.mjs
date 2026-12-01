@@ -10,6 +10,7 @@
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { planCortePort, summarizeCutAllocations } from "./pointCutMath.mjs";
+import { ANNUL_FIXED_WRITES, CORRECTION_FIXED_WRITES, MAX_TRANSACTION_WRITES } from "./firestoreBudget.mjs";
 
 // Mirrors firestore.rules isAllowlistedSuperAdmin (see applyCredit.mjs).
 const PLATFORM_ADMIN_EMAILS = new Set([
@@ -514,6 +515,13 @@ export const annulPointCut = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      // #605 (H2): the restore is ONE transaction — per-entry updates plus
+      // three fixed docs. Refuse in Spanish before staging any write
+      // (creation caps keep this unreachable for new cortes; pre-cap data
+      // still deserves a readable answer, never a mid-flight abort).
+      if (consumption.size + ANNUL_FIXED_WRITES > MAX_TRANSACTION_WRITES) {
+        throw new HttpsError("failed-precondition", "Este corte toca demasiadas entregas para anularlo en un solo paso; repórtalo para conciliarlo.");
+      }
       for (const [entryId, quantity] of consumption) {
         tx.update(db.collection("pointEntries").doc(entryId), {
           consumedQty: FieldValue.increment(-quantity),
@@ -677,6 +685,12 @@ export const correctPointCut = onCall(
         for (const allocation of group.allocations) {
           delta.set(allocation.entryId, (delta.get(allocation.entryId) ?? 0) + allocation.quantity);
         }
+      }
+      // #605 (H2): the whole correction is ONE transaction — per-entry net
+      // delta plus four fixed docs. Refuse in Spanish before staging any
+      // write; the engine's own abort would leave the operator blind.
+      if (delta.size + CORRECTION_FIXED_WRITES > MAX_TRANSACTION_WRITES) {
+        throw new HttpsError("failed-precondition", "Esta corrección toca demasiadas entregas distintas para un solo paso; reduce las piezas de esta corrección.");
       }
       for (const [entryId, quantity] of delta) {
         if (quantity === 0) continue;

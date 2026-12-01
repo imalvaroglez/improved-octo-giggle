@@ -45,3 +45,31 @@ describe("planCorte TS ↔ mjs port lockstep (#524)", () => {
     });
   }
 });
+
+describe("planCorte TS ↔ mjs port lockstep (#605 H2: presupuesto de escrituras)", () => {
+  const NOW = "2026-12-01T12:00:00.000Z";
+  const lots = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `lot${i}`, pointId: "pt1", productId: "p1", productName: "Reloj",
+      entryDate: "2026-11-01", quantity: 1, consumedQty: 0, markedPriceCents: 10000,
+      unitCostCents: 5000, createdAt: NOW,
+    }));
+
+  it("el límite de 500 escrituras se rehúsa igual en ambos lados (497 entregas)", () => {
+    const entries = lots(497);
+    const line = { productId: "p1", markedPriceCents: 10000, soldQty: 497 };
+    const ts = planCorte(entries as never, [line], [], 0.2);
+    const port = planCortePort(entries as never, [line], [], 0.2);
+    expect(port).toEqual(ts);
+    expect(ts.errors[0]).toMatch(/497 entregas distintas/);
+  });
+
+  it("496 entregas caben en ambos lados", () => {
+    const entries = lots(496);
+    const line = { productId: "p1", markedPriceCents: 10000, soldQty: 496 };
+    const ts = planCorte(entries as never, [line], [], 0.2);
+    const port = planCortePort(entries as never, [line], [], 0.2);
+    expect(port).toEqual(ts);
+    expect(ts.errors).toEqual([]);
+  });
+});

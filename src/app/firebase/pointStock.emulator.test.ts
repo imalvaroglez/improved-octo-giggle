@@ -333,6 +333,49 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
       expectedAllocations: [{ entryId: "pe-prev", quantity: 1 }],
     })).rejects.toMatchObject({ code: "functions/permission-denied" });
   });
+
+  // #605 (H2): 250 productos + 250 entradas + la operación = 501 escrituras;
+  // Firestore aborta transacciones de más de 500. El callable lo rehúsa en
+  // español ANTES de escribir nada — la selección se completa en partes.
+  it("#605: un retiro de 250 variedades de una pieza se rehúsa antes de escribir nada", async () => {
+    const MEGA = "pt-store__mega";
+    const lines: Array<{ productId: string; qty: number }> = [];
+    const expectedAllocations: Array<{ entryId: string; quantity: number }> = [];
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "points/" + MEGA), {
+        id: MEGA, storeId: "pt-store", name: "Mega", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      for (let i = 0; i < 250; i++) {
+        const productId = `mega-p${i}`;
+        const entryId = `mega-pe${i}`;
+        lines.push({ productId, qty: 1 });
+        expectedAllocations.push({ entryId, quantity: 1 });
+        await fs.collection("products").doc(productId).set({
+          storeId: "pt-store", name: `Pieza ${i}`, sku: `MEGA${i}`, category: "other", isPublic: true,
+          quantityOnHand: 0, createdAt: NOW, updatedAt: NOW,
+        });
+        await fs.collection("pointEntries").doc(entryId).set({
+          id: entryId, storeId: "pt-store", pointId: MEGA, productId, productName: `Pieza ${i}`,
+          entryDate: "2026-11-01", quantity: 1, consumedQty: 0, markedPriceCents: 5000,
+          unitCostCents: 2000, createdAt: NOW, updatedAt: NOW,
+        });
+      }
+    });
+    await expect(callStock(operator.app, "withdrawFromPoint", {
+      storeId: "pt-store", pointId: MEGA, intentId: "wd-mega-1", lines, expectedAllocations,
+    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      const ops = await fs.collection("pointOperations").where("pointId", "==", MEGA).get();
+      expect(ops.size).toBe(0);
+      const entry = await fs.collection("pointEntries").doc("mega-pe0").get();
+      expect(entry.get("consumedQty") ?? 0).toBe(0);
+      const product = await fs.collection("products").doc("mega-p0").get();
+      expect(product.get("quantityOnHand") ?? 0).toBe(0);
+    });
+  });
 });
 
 // #598 — the server half of «retirar desde el inventario»: the selection

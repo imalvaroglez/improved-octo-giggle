@@ -6,6 +6,7 @@
 // follow-up (best-effort, retryable alone) — never a second money path.
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
+import { withdrawTooLarge } from "./firestoreBudget.mjs";
 
 // Mirrors firestore.rules isAllowlistedSuperAdmin (see applyCredit.mjs).
 const PLATFORM_ADMIN_EMAILS = new Set([
@@ -379,6 +380,16 @@ export const withdrawFromPoint = onCall(
       if (new Set(expectedAllocations.map((allocation) => allocation.entryId)).size !== consumption.size ||
         expectedAllocations.some((allocation) => consumption.get(allocation.entryId) !== allocation.quantity)) {
         throw new HttpsError("failed-precondition", "Cambiaron las entradas del retiro. Vuelve a la selección y revisa las piezas.");
+      }
+      // #605 (H2): the whole retiro is ONE transaction — one write per
+      // distinct product doc, one per consumed entry, the operation doc.
+      // Firestore aborts anything past MAX_TRANSACTION_WRITES; refuse here,
+      // in Spanish, before a single write is staged.
+      if (withdrawTooLarge(new Set([...restores.keys()].map((key) => key.split(":")[0])).size, consumption.size)) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Este retiro toca demasiadas entregas y productos distintos para una sola operación. Retíralo en partes más pequeñas."
+        );
       }
       const restoredDocs = new Set();
       for (const [restoreKey] of restores) {

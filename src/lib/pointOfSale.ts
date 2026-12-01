@@ -393,6 +393,28 @@ export type CortePlan = {
   errors: string[];
 };
 
+/** #605 (H2): Firestore commits at most 500 document writes per
+ * transaction. Every trusted point operation budgets its writes from this
+ * figure; the mjs ports (functions/src/firestoreBudget.mjs and the corte
+ * plan in functions/src/pointCutMath.mjs) keep the same numbers — the port
+ * tests fail if they drift. */
+export const MAX_TRANSACTION_WRITES = 500;
+/** A corte creation writes one update per touched entry, the corte document
+ * and the close-revision counter; its later anulación adds one more fixed
+ * document and a correction up to two more, so creation reserves all four —
+ * the pieces of a corte that exists must always be able to come back. */
+export const CUT_FIXED_WRITES = 4;
+/** A retiro writes one update per distinct product doc, one per consumed
+ * entry and the operation document; it has no revert path of its own. */
+export const WITHDRAW_FIXED_WRITES = 1;
+
+/** #605 (H2): can this retiro commit in ONE transaction? `distinctProducts`
+ * are the product docs its lines restore; `touchedEntries` the entry docs
+ * its FIFO consumption updates. Mirrored by firestoreBudget.mjs. */
+export function withdrawTooLarge(distinctProducts: number, touchedEntries: number): boolean {
+  return distinctProducts + touchedEntries + WITHDRAW_FIXED_WRITES > MAX_TRANSACTION_WRITES;
+}
+
 /**
  * Plan a corte (#524): which entries the SALES consume (FIFO, oldest first,
  * restricted to the chosen marked price), then which entries the WRITE-OFFS
@@ -467,6 +489,19 @@ export function planCorte(
     }
     writeOffAllocations.push({ lineIndex: index, allocations });
   });
+
+  // #605 (H2): one transaction, at most MAX_TRANSACTION_WRITES writes — the
+  // corte itself plus room for its later anulación/corrección (see
+  // CUT_FIXED_WRITES). The mjs port computes the identical refusal;
+  // pointCutMathPort.test keeps both sides in lockstep.
+  const touchedEntries = new Set(
+    [...saleAllocations, ...writeOffAllocations].flatMap((group) => group.allocations.map((allocation) => allocation.entryId))
+  );
+  if (touchedEntries.size > MAX_TRANSACTION_WRITES - CUT_FIXED_WRITES) {
+    errors.push(
+      `Este corte toca ${touchedEntries.size} entregas distintas; el máximo por operación es ${MAX_TRANSACTION_WRITES - CUT_FIXED_WRITES}. Regístralo en partes más pequeñas.`
+    );
+  }
 
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const costOf = (allocations: CorteAllocation[]) => {
