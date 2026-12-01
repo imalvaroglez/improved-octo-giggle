@@ -129,6 +129,22 @@ test('persists the incident and notification failure during network loss and sen
   assert.deepEqual(deliveries, ['opened', 'recovered']);
 });
 
+test('retention runs once and only for a currently confirmed archive with explicit policy', async t => {
+  const { config, checkpoint } = await workspace(t);
+  await atomicJson(path.join(config.home, 'state.json'), { ...checkpoint, ownedArchives: [checkpoint.lastArchive] });
+  const calls = [];
+  const pruneCopies = async (destination, names) => { calls.push({ destination, names }); };
+  const enabled = { ...config, preserveArchives: false, notifications: false };
+  await monitor(enabled, { now, probe: async () => ({ cloud: 'pending', locallyCurrent: true }), pruneCopies });
+  await monitor({ ...enabled, preserveArchives: true }, { now, probe: uploaded, pruneCopies });
+  assert.deepEqual(calls, []);
+  const verified = await monitor(enabled, { now, probe: uploaded, pruneCopies });
+  assert.deepEqual(calls, [{ destination: config.destination, names: [checkpoint.lastArchive] }]);
+  assert.equal(verified.retention.error, null);
+  await monitor(enabled, { now, probe: uploaded, pruneCopies });
+  assert.equal(calls.length, 1);
+});
+
 test('capture journal detects process exit and remains distinct from the checkpoint', async t => {
   const { config, checkpoint } = await workspace(t);
   const attempt = await beginCaptureAttempt(config.home, now, false);

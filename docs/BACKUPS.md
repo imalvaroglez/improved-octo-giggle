@@ -228,9 +228,11 @@ primero mediante `run` normal. Esto mantiene compatibilidad con el runtime
 programado anterior. Omite únicamente la
 comprobación de que el ciclo diario ya se cumplió; conserva presupuesto,
 bloqueo, cifrado, prueba de recuperación y límites. Conserva todas las copias
-durante la ejecución manual. Esta versión conserva todas las copias productivas
-también en el ciclo programado. La poda automática de producción vuelve cuando
-exista comprobación independiente de subida e integridad. Registra la copia
+durante la ejecución manual. El supervisor puede aplicar la retención de
+producción después de comprobar la subida y la integridad de la copia actual.
+Conserva todas las copias durante la recuperación. Cuando quede verificada,
+configura `preserveArchives: false` si deseas reactivar la retención
+programada. El estado del supervisor registra su resultado. Registra la copia
 como manual sin adelantar `lastScheduledDate`: la ejecución nocturna sigue
 pendiente. No borrar el estado ni alterar el reloj para forzar una copia.
 

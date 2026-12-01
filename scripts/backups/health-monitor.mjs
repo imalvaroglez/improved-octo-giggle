@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { atomicJson, DEFAULT_DESTINATION, DEFAULT_HOME, readJson } from './core.mjs';
+import { atomicJson, DEFAULT_DESTINATION, DEFAULT_HOME, prune, readJson } from './core.mjs';
 import { ATTEMPT_FILE, captureActivity } from './capture-attempt.mjs';
 import { captureEvidence, evaluateHealth, recordDelivery } from './health-state.mjs';
 
@@ -118,17 +118,26 @@ function channelCode(error) {
 }
 
 // launchd serializes checks for the label. Only the supervisor writes this file.
-export async function monitor(config, { now = new Date(), probe = probeUpload, send = notifyMac } = {}) {
+export async function monitor(config, { now = new Date(), probe = probeUpload, send = notifyMac, pruneCopies = prune } = {}) {
   const healthFile = path.join(config.home, HEALTH_FILE);
   const previous = await readObject(healthFile, {});
   const checkpoint = await readObject(path.join(config.home, 'state.json'), {}).catch(() => null);
   const attempt = await readObject(path.join(config.home, ATTEMPT_FILE), null).catch(() => null);
   const activity = captureActivity(attempt);
-  const archive = captureEvidence(checkpoint, now)
+  const capturedAt = captureEvidence(checkpoint, now);
+  const archive = capturedAt
     ? await inspectArchive(path.join(config.destination, checkpoint.lastArchive), checkpoint.sha256, probe)
     : undefined;
   let state = evaluateHealth({ now, checkpoint, config, archive, attempt, activity, previous });
   state.notification = { ...state.notification, enabled: config.notifications !== false };
+  state.retention = previous.retention ?? null;
+  if (config.preserveArchives === false && archive?.integrity === 'verified' && archive.cloud === 'uploaded' &&
+      state.retention?.capturedAt !== capturedAt && Array.isArray(checkpoint.ownedArchives)) {
+    let error = null;
+    try { await pruneCopies(config.destination, checkpoint.ownedArchives); }
+    catch (cause) { error = ['TRASH_FAILED', 'UNSAFE_RETENTION_ENTRY'].includes(cause.message) ? cause.message : 'RETENTION_FAILED'; }
+    state.retention = { capturedAt, checkedAt: now.toISOString(), error };
+  }
   await atomicJson(healthFile, state);
   while (state.notification.enabled && state.outbox.length) {
     const event = state.outbox[0];
