@@ -675,3 +675,109 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     expect(close.costCoverage.partialByMissingCost).toBe(true);
   });
 });
+
+// #630 — costos heredados de transición: la mercancía registrada ANTES de la
+// política de costos históricos (#457 regla 4, 1.21.0 · 2026-11-18) acepta su
+// costo de catálogo como base de transición cuando no existe captura
+// histórica; la registrada DESPUÉS conserva la política estricta.
+describe("#630 — base heredada de transición para mercancía previa al hito", () => {
+  const legacyProduct = (overrides: Partial<{ id: string; createdAt: string; cost?: number; variants?: Array<{ id: string; cost?: number }> }> = {}) => ({
+    id: "p_legado",
+    storeId: "s1",
+    createdAt: "2026-10-05T10:00:00.000Z", // ANTES del hito 2026-11-18
+    cost: 80,
+    ...overrides,
+  });
+  const deliveredOrder = (itemCost: number | undefined) => order({
+    id: "o1",
+    orderStatus: "delivered",
+    items: [{ lineId: "l1", productId: "p_legado", productName: "Aro plata", quantity: 1, unitPrice: 150, subtotal: 150, ...(itemCost !== undefined ? { cost: itemCost } : {}) }],
+    deliveries: [{
+      id: "d1", orderId: "o1", storeId: "s1",
+      deliveredAt: "2026-12-10", recordedAt: "2026-12-10T12:00:00.000Z", by: "u1",
+      lines: [{ productId: "p_legado", quantity: 1 }],
+    }],
+  });
+
+  it("pieza anterior al hito sin captura histórica adopta el costo de catálogo ($80) con procedencia visible", () => {
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [deliveredOrder(undefined)],
+      products: [legacyProduct()],
+    }));
+    // Venta $150 − costo $80 = margen $70: el ejemplo del contrato.
+    expect(dic.salesCents).toBe(15000);
+    expect(dic.costCents).toBe(8000);
+    expect(dic.grossMarginCents).toBe(7000);
+    // Ya no es un pendiente: queda como línea con base heredada, visible.
+    expect(dic.coverage.linesWithoutCost).toHaveLength(0);
+    expect(dic.coverage.linesWithInheritedCost).toEqual([
+      expect.objectContaining({ orderId: "o1", productName: "Aro plata", quantity: 1, unitCost: 80 }),
+    ]);
+    // La cobertura sigue completa y la estimación no es «parcial por costo».
+    expect(dic.coverage.complete).toBe(true);
+    expect(dic.costCoverage.partialByMissingCost).toBe(false);
+    // El detalle explica la base adoptada.
+    const costRow = dic.details.costs.find((row) => row.concept.includes("Aro plata"));
+    expect(costRow).toBeDefined();
+    expect(costRow!.concept).toContain("base heredada de transición");
+    expect(costRow!.evidence).toBe("inherited");
+  });
+
+  it("un costo histórico verificable ($75) NUNCA se sustituye por el catálogo", () => {
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [deliveredOrder(75)],
+      products: [legacyProduct()],
+    }));
+    expect(dic.costCents).toBe(7500);
+    expect(dic.coverage.linesWithInheritedCost).toHaveLength(0);
+  });
+
+  it("pieza registrada DESPUÉS del hito con costo desconocido NO adopta el catálogo: queda como incidencia", () => {
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [deliveredOrder(undefined)],
+      products: [legacyProduct({ id: "p_legado", createdAt: "2026-11-25T09:00:00.000Z", cost: 80 })],
+    }));
+    expect(dic.costCents).toBe(0);
+    expect(dic.coverage.linesWithoutCost).toHaveLength(1);
+    expect(dic.coverage.linesWithInheritedCost).toHaveLength(0);
+    expect(dic.costCoverage.partialByMissingCost).toBe(true);
+  });
+
+  it("sin costo de catálogo no hay base que adoptar: el pendiente se conserva (nunca costo cero)", () => {
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [deliveredOrder(undefined)],
+      products: [legacyProduct({ cost: undefined })],
+    }));
+    expect(dic.costCents).toBe(0);
+    expect(dic.coverage.linesWithoutCost).toHaveLength(1);
+  });
+
+  it("el costo de la variante exacta es la base cuando el diseño vende por color", () => {
+    const o = order({
+      id: "o1",
+      orderStatus: "delivered",
+      items: [{ lineId: "l1", productId: "p_variante", variantId: "v_amatel", productName: "Collar amatl", quantity: 2, unitPrice: 150, subtotal: 300 }],
+      deliveries: [{
+        id: "d1", orderId: "o1", storeId: "s1",
+        deliveredAt: "2026-12-10", recordedAt: "2026-12-10T12:00:00.000Z", by: "u1",
+        lines: [{ productId: "p_variante", variantId: "v_amatel", quantity: 2 }],
+      }],
+    });
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [o],
+      products: [{
+        id: "p_variante", storeId: "s1", createdAt: "2026-10-05T10:00:00.000Z",
+        variants: [{ id: "v_amatel", cost: 60 }, { id: "v_jade", cost: 90 }],
+      }],
+    }));
+    expect(dic.costCents).toBe(12000); // 2 × $60 de SU variante
+    expect(dic.coverage.linesWithInheritedCost).toEqual([
+      expect.objectContaining({ productName: "Collar amatl", quantity: 2, unitCost: 60 }),
+    ]);
+  });
+});

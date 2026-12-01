@@ -305,6 +305,9 @@ export function MonthlyCloseScreen() {
     // effective/real dates, with their channel subtotal.
     pointOperations: state.pointOperations,
     points: state.points,
+    // #630: catalog cost + registration date — ONLY to resolve the transition
+    // base of merchandise registered before the historical-cost policy.
+    products: state.products,
   });
 
   // #455: skeleton of stable structure while anything is still loading — a
@@ -364,6 +367,12 @@ export function MonthlyCloseScreen() {
       explanation: "Un dato dañado impide leer este pedido; no se rompe el periodo.",
     });
   }
+  // #630: transition bases are INFORMATIONAL — the merchandise predates the
+  // historical-cost policy, so no captured cost is ever coming. One note with
+  // the count and the reason (NOT a pending: it never blocks the official
+  // close nor lights the «En revisión» badge); the per-line cost detail
+  // carries the adopted base.
+  const inheritedPieces = c.linesWithInheritedCost.reduce((sum, entry) => sum + entry.quantity, 0);
 
   // #458 r2: CDMX date (never the UTC slice — the UTC day rolls 6h early)
   // and the store's activation date: a mid-month activation makes the period
@@ -499,6 +508,14 @@ export function MonthlyCloseScreen() {
           </Card>
         )}
 
+        {/* #630: the transition bases this period adopted — a visible note,
+            never a pending nor a blocked close. */}
+        {inheritedPieces > 0 && (
+          <p className="text-xs text-on-surface-soft">
+            {inheritedPieces} {inheritedPieces === 1 ? "línea usa el costo de catálogo como base heredada de transición" : "líneas usan el costo de catálogo como base heredada de transición"}
+            (piezas registradas antes de la política de costos históricos). El detalle de costos muestra la base adoptada.
+          </p>
+        )}
         {/* Grouped pendings: one row per cause. No empty warning container. */}
         {pendings.length > 0 ? (
           <Card>

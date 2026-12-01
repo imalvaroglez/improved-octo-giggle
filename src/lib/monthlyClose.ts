@@ -32,6 +32,11 @@ export type MonthlyCloseCoverage = {
   /** #524: cortes whose sold (or written-off) pieces carry no known cost —
    * the sale counts, the cost/loss stays pending, never invented. */
   pointCortesWithoutCost: Array<{ corteId: string; pointName?: string; pendingUnits: number }>;
+  /** #630: lines that adopted the catalog cost as a TRANSITION base — the
+   * merchandise was registered before the historical-cost policy existed and
+   * no capture is ever coming. Informational (visible procedence), never a
+   * pending: the PO-approved exception to #457 rule 4. */
+  linesWithInheritedCost: Array<{ orderId: string; reference: string; productName: string; quantity: number; unitCost: number }>;
   /** false = hay vacíos a la vista; NO habilita un cierre oficial. */
   complete: boolean;
 };
@@ -52,7 +57,7 @@ export type CloseContribution = {
   concept: string;
   productName?: string;
   amountCents: number;
-  evidence: "verified" | "pending";
+  evidence: "verified" | "pending" | "inherited";
 };
 
 export type CollectionGroupKey = "anticipos_del_mes" | "liquidaciones_del_mes" | "pagos_de_ventas_previas" | "sin_clasificar" | "reembolsos_posventa" | "cobros_de_puntos";
@@ -116,7 +121,31 @@ export type CloseInputs = {
   /** #524: point-of-sale evidence (cortes/cobros) and point names. */
   pointOperations?: PointOperation[];
   points?: Array<{ id: string; name: string }>;
+  /** #630: the store's catalog — ONLY to resolve the transition cost base of
+   * merchandise registered before the historical-cost policy (createdAt +
+   * current cost). Never a price source, never a substitution for a captured
+   * historical cost. */
+  products?: Array<TransitionCostProduct>;
 };
+
+/** What #630 needs from a product to adopt a transition cost base. */
+export type TransitionCostProduct = {
+  id: string;
+  storeId: string;
+  createdAt?: string;
+  cost?: number;
+  variants?: Array<{ id: string; cost?: number }>;
+};
+
+/** #630 — the strict historical-cost policy (#457 rule 4) shipped with
+ * 1.21.0 on 2026-11-18 (tag ec6e9e6e): from then on, a sold piece without
+ * captured cost stays a pending incidence — never an automatic catalog
+ * substitution. Merchandise REGISTERED before that date predates per-capture
+ * cost evidence entirely: its existing catalog cost is accepted as the
+ * transition base (PO decision, 30-nov-2026). The product's own createdAt is
+ * the registration signal — the sale/delivery date says nothing about when
+ * the stock entered the system. */
+const HISTORICAL_COST_POLICY_SINCE = "2026-11-18";
 
 const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 
@@ -156,6 +185,29 @@ function orderReference(order: Order): string {
   return `#${order.id.replace(/^order_?/, "").slice(0, 6).toUpperCase() || order.id.slice(0, 6)}`;
 }
 
+/** #630: the transition base of a delivered line with no captured cost — the
+ * catalog cost of the EXACT product/variant, only when the merchandise was
+ * registered before the historical-cost policy. Undefined = nothing to adopt
+ * (the pending stands, per #457 rule 4). */
+function transitionCostBaseOf(
+  products: TransitionCostProduct[] | undefined,
+  storeId: string,
+  productId: string | undefined,
+  variantId: string | undefined
+): number | undefined {
+  if (!products || !productId) return undefined;
+  const product = products.find((candidate) => candidate.id === productId && candidate.storeId === storeId);
+  if (!product?.createdAt || product.createdAt.slice(0, 10) >= HISTORICAL_COST_POLICY_SINCE) return undefined;
+  const variants = product.variants ?? [];
+  if (variants.length > 0) {
+    const variant = variantId ? variants.find((candidate) => candidate.id === variantId) : undefined;
+    const cost = variant?.cost;
+    return typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
+  }
+  const cost = product.cost;
+  return typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
+}
+
 /** Read-only monthly close preview. Pure — never writes, never closes. */
 export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   const { storeId, month, orders, paymentsByOrder, expenses } = inputs;
@@ -169,6 +221,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     deliveredWithoutLine: [],
     unreadableData: [],
     pointCortesWithoutCost: [],
+    linesWithInheritedCost: [],
     complete: true,
   };
 
@@ -236,7 +289,35 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
             evidence: "verified",
           });
         } else {
-          coverage.linesWithoutCost.push({ orderId: order.id, reference: orderReference(order), productName: item.productName, quantity: line.quantity });
+          // #630: merchandise registered before the historical-cost policy may
+          // never have had a capturable cost — its EXISTING catalog cost is
+          // the transition base (PO, 30-nov). Post-policy pieces keep rule 4:
+          // a missing cost stays a pending incidence, never catalog-substituted.
+          const transitionCost = transitionCostBaseOf(inputs.products, storeId, line.productId, line.variantId);
+          if (transitionCost !== undefined) {
+            const costAmount = orderAmountCents(transitionCost, line.quantity);
+            costCents += costAmount;
+            coverage.linesWithInheritedCost.push({
+              orderId: order.id,
+              reference: orderReference(order),
+              productName: item.productName,
+              quantity: line.quantity,
+              unitCost: transitionCost,
+            });
+            details.costs.push({
+              date: delivery.deliveredAt.slice(0, 10),
+              kind: "cost",
+              reference: orderReference(order),
+              orderId: order.id,
+              customerName: customerNameOf(order.customerId),
+              concept: `Costo de ${item.productName} · base heredada de transición`,
+              productName: item.productName,
+              amountCents: -costAmount,
+              evidence: "inherited",
+            });
+          } else {
+            coverage.linesWithoutCost.push({ orderId: order.id, reference: orderReference(order), productName: item.productName, quantity: line.quantity });
+          }
         }
       }
     }

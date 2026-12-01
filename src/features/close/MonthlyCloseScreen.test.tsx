@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { MonthlyCloseScreen } from "./MonthlyCloseScreen";
-import type { LooseExpense, Order, OrderPayment, PointOperation, PointOfSale } from "../../types";
+import type { LooseExpense, Order, OrderPayment, PointOperation, PointOfSale, Product } from "../../types";
 
 // #129 stage: the read-only preview renders the monthly close from the store's
 // own data — the $500/$150/$350 contract case must read correctly on screen.
@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
     expenses: [] as LooseExpense[],
     pointOperations: [] as PointOperation[],
     points: [] as PointOfSale[],
+    products: [] as Product[],
   },
   activeStore: { id: "s1", name: "Tienda", type: "inventory_tiered" },
   loadOrderPaymentsDocs: vi.fn(),
@@ -65,6 +66,7 @@ beforeEach(() => {
   mocks.state.expenses = [];
   mocks.state.pointOperations = [];
   mocks.state.points = [];
+  mocks.state.products = [];
   mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue(payments);
   mocks.loadLatestClose.mockReset().mockResolvedValue(null);
   mocks.authorizeMonthlyClose.mockReset().mockResolvedValue({ id: "x", version: 1 });
@@ -485,6 +487,31 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("No se pudo autorizar el cierre. Revisa tu conexión; si persiste, verifica que eres la dueña de la tienda.");
     expect(screen.getByRole("button", { name: "Confirmar cierre" })).toBeEnabled();
+  });
+});
+
+describe("#630 — base heredada de transición en pantalla", () => {
+  it("la línea sin captura de un producto previo al hito adopta el costo de catálogo y NO enciende «En revisión»", async () => {
+    mocks.state.orders = [{
+      ...contractOrder,
+      items: [{ lineId: "l1", productId: "p_legado", productName: "Aro plata", quantity: 1, unitPrice: 150, subtotal: 150 }],
+      deliveries: [{
+        id: "d1", orderId: "o1", storeId: "s1",
+        deliveredAt: currentMonthIso(10), recordedAt: currentMonthIso(10), by: "u1",
+        lines: [{ productId: "p_legado", quantity: 1 }],
+      }],
+    }];
+    mocks.state.products = [{
+      id: "p_legado", storeId: "s1", name: "Aro plata", category: "jewelry", isPublic: true,
+      createdAt: "2026-10-05T10:00:00.000Z", updatedAt: "2026-10-05T10:00:00.000Z", cost: 80,
+    } as Product];
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    // El costo adoptado se lee en el hero del resultado ($150 − $80 = $70).
+    await waitFor(() => expect(screen.getAllByText("$70.00").length).toBeGreaterThanOrEqual(1));
+    // La nota informativa explica la base heredada.
+    expect(screen.getByText(/base heredada de transición/i)).toBeTruthy();
+    // No es un pendiente: la cobertura queda sin «En revisión».
+    expect(screen.queryByText("En revisión")).toBeNull();
   });
 });
 
