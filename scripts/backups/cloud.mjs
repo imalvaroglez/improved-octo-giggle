@@ -21,6 +21,27 @@ export function validateTarget(config, restore = false, env = process.env) {
     if (emulatorKeys.some(k => !(k in EMULATORS) && env[k] !== aliases[k])) throw new Error('UNEXPECTED_EMULATOR');
   }
 }
+function compareDocumentNames(left, right) {
+  const leftSegments = left.split('/');
+  const rightSegments = right.split('/');
+  for (let i = 0; i < Math.min(leftSegments.length, rightSegments.length); i++) {
+    const lhs = leftSegments[i];
+    const rhs = rightSegments[i];
+    if (lhs === rhs) continue;
+    // Imported Datastore numeric IDs sort before text IDs, then by numeric value.
+    const leftId = lhs.match(/^__id(-?\d+)__$/);
+    const rightId = rhs.match(/^__id(-?\d+)__$/);
+    if (leftId && rightId) {
+      const difference = BigInt(leftId[1]) - BigInt(rightId[1]);
+      if (difference !== 0n) return difference < 0n ? -1 : 1;
+      continue;
+    }
+    if (leftId || rightId) return leftId ? -1 : 1;
+    return Buffer.compare(Buffer.from(lhs), Buffer.from(rhs));
+  }
+  return leftSegments.length - rightSegments.length;
+}
+
 export async function connect(config, restore = false) {
   validateTarget(config, restore);
   let credential;
@@ -48,7 +69,6 @@ export async function connect(config, restore = false) {
   // missing ancestors. Sorting and paging by name alone does not bill index reads.
   async function documents({ maxReads = Infinity, onRead = () => {}, beforePage = () => {}, readTime = new Date().toISOString() } = {}) {
     const result = [];
-    const seen = new Set();
     let reads = 0;
     let cursor;
     while (reads < maxReads) {
@@ -63,8 +83,9 @@ export async function connect(config, restore = false) {
         },
       }, 'POST', beforePage);
       if (!Array.isArray(rows) || !rows.some(row => row?.readTime) || rows.some((row, index) => {
-        if (!row || row.error || (row.skippedResults ?? 0) !== 0) return true;
-        const terminal = row.done === true && index === rows.length - 1 && !row.document;
+        if (!row || row.error || (row.skippedResults ?? 0) !== 0 ||
+            (row.done === true && index !== rows.length - 1)) return true;
+        const terminal = row.done === true && !row.document;
         return !terminal && !row.readTime;
       })) {
         throw new Error('INVALID_FIRESTORE_PAGE');
@@ -75,12 +96,12 @@ export async function connect(config, restore = false) {
       reads += used;
       onRead(used);
       for (const document of documents) {
-        if (!document.name?.startsWith(`${root}/`) || seen.has(document.name)) throw new Error('INVALID_FIRESTORE_PAGE');
-        seen.add(document.name);
+        if (typeof document.name !== 'string' || !document.name.startsWith(`${root}/`) ||
+            (cursor && compareDocumentNames(document.name, cursor) <= 0)) throw new Error('INVALID_FIRESTORE_PAGE');
+        cursor = document.name;
         result.push({ path: document.name.slice(root.length + 1), fields: document.fields ?? {} });
       }
       if (documents.length < limit) return result;
-      cursor = documents.at(-1).name;
     }
     // A full final page leaves no budget to verify that the snapshot ended.
     throw new Error('FIRESTORE_READ_LIMIT_EXCEEDED');

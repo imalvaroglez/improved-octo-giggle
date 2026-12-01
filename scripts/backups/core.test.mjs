@@ -192,6 +192,26 @@ test('Firestore accepts a terminal marker following a document with a read times
   assert.deepEqual(await client.documents({ maxReads: 50 }), [{ path: 'fixture/doc', fields: {} }]);
 });
 
+test('Firestore rejects backward pagination and documents after a terminal marker', async t => {
+  const previous = Object.fromEntries(Object.keys(EMULATORS).map(key => [key, process.env[key]]));
+  Object.assign(process.env, EMULATORS);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const client = await connect({ projectId: DEV, bucket: `${DEV}.firebasestorage.app` });
+  t.after(() => client.close());
+  const row = name => ({ readTime: '2026-12-01T12:00:00Z', document: { name: `${client.root}/fixture/${name}` } });
+  const fullPage = Array.from({ length: 500 }, (_, i) => row(`b${String(i).padStart(3, '0')}`));
+  let pages = [fullPage, [row('a')]];
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(pages.shift())));
+  await assert.rejects(client.documents({ maxReads: 1000 }), /INVALID_FIRESTORE_PAGE/);
+  pages = [[{ readTime: '2026-12-01T12:00:00Z', done: true }, row('z')]];
+  await assert.rejects(client.documents({ maxReads: 50 }), /INVALID_FIRESTORE_PAGE/);
+});
+
 test('Firestore runs its quota guard before dispatching the request', async t => {
   const previous = Object.fromEntries(Object.keys(EMULATORS).map(key => [key, process.env[key]]));
   Object.assign(process.env, EMULATORS);
