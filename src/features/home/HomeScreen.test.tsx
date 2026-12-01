@@ -7,6 +7,7 @@ import { fixtureState } from "../../lib/testFixtures";
 import { orderReference } from "../../lib/orders";
 import { StaleOrderError } from "../../app/firebase/firestoreData";
 import { resetReturnOriginForTests, takeReturnOrigin } from "../../lib/returnOrigin";
+import { currentMonth } from "../../lib/resellerRanking";
 import type { AppState, Order, Product } from "../../types";
 
 // Direct useStore mock: synchronous mount, no hydration race (#111 removed
@@ -76,11 +77,20 @@ beforeEach(() => {
 describe("HomeScreen alertas de existencias (FER-09)", () => {
   it("#132: aviso privado cuando el mes pasado tiene ranking sin confirmar; desaparece al confirmar", () => {
     const NOW2 = "2026-11-14T10:00:00.000Z";
+    // #636: «el mes pasado» sigue el calendario real (currentMonth de
+    // producción); el fixture deriva de él para no clavar octubre.
+    const prev = (() => {
+      const now = currentMonth();
+      const zero = now.year * 12 + (now.month - 1) - 1;
+      return { year: Math.floor(zero / 12), month: (zero % 12) + 1 };
+    })();
+    const prevDay = (day: number) => `${prev.year}-${String(prev.month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const prevPeriod = `${prev.year}-${String(prev.month).padStart(2, "0")}`;
     const order = {
       id: "o1", storeId: OLIVIA, customerId: "c_emp",
       items: [{ lineId: "L0", productId: "p1", productName: "Pieza", quantity: 2, unitPrice: 500, subtotal: 1000 }],
       deposit: 0, orderStatus: "delivered", paymentStatus: "paid",
-      deliveries: [{ id: "d1", orderId: "o1", storeId: OLIVIA, deliveredAt: "2026-10-05", recordedAt: NOW2, by: "u1", lines: [{ productId: "p1", quantity: 2 }] }],
+      deliveries: [{ id: "d1", orderId: "o1", storeId: OLIVIA, deliveredAt: prevDay(5), recordedAt: NOW2, by: "u1", lines: [{ productId: "p1", quantity: 2 }] }],
       paymentsReceivedCents: 100000, createdAt: NOW2, updatedAt: NOW2,
     } as never as Order;
     const entrepreneur = { id: "c_emp", storeId: OLIVIA, name: "Ana", segment: "entrepreneur", createdAt: NOW2, updatedAt: NOW2 } as never;
@@ -98,7 +108,7 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
     confirmed.orders = [order];
     confirmed.customers = [entrepreneur];
     confirmed.rankingConfirmations = [{
-      id: `${OLIVIA}__2026-10`, storeId: OLIVIA, year: 2026, month: 10, revision: 1,
+      id: `${OLIVIA}__${prevPeriod}`, storeId: OLIVIA, year: prev.year, month: prev.month, revision: 1,
       entries: [], tieResolutions: [], confirmedBy: "u1", confirmedAt: NOW2,
     } as never];
     const Wrapper2 = withState(confirmed);
