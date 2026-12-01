@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { adminToken, FIRESTORE_REST, ensureStoreActive, gotoClean, loginAsFirstAdmin, writeEmulatorDoc } from "./helpers";
 import { classifyProjectionFailure, projectionProbeMarker } from "../src/lib/projectionProbe";
+import { PUBLIC_PROJECTION_WAIT_BUDGET_MS, waitForPublicProjectionResponse } from "../src/lib/publicProjectionWait";
 
 async function openJourney(page: Page) {
   await gotoClean(page, "/productos/compras");
@@ -115,9 +116,11 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
   // the very first flight instead of joining mid-run (the 22-nov occurrence
   // printed EMPTY with the listener attached after the click).
   const writeProbeLog: string[] = [];
+  const stageProbeLog: string[] = [];
   page.on("console", (msg) => {
     const text = msg.text();
     if (text.includes("#488-PROJ-WRITE")) writeProbeLog.push(text.slice(0, 160));
+    if (text.includes("#488-PROJ-STAGE")) stageProbeLog.push(text.slice(0, 180));
   });
 
   // #488 r2: the channel marker is emitted BY THE SPEC from the same document
@@ -142,57 +145,46 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
   const persisted = await response.json();
   expect(Number(persisted.fields.quantityOnHand.integerValue)).toBe(39);
 
-  // #386: the projection lands in a BACKGROUND write after the receive toast —
-  // the old default 5 s poll lost the race under emulator load. 30 s matches
-  // the receive budget, keeps the full content assertion, and the poll's
-  // actual distinguishes late/absent (null) from wrong content on failure.
-  // #488 instrumentation: the old poll collapsed every read problem into
-  // `null`; the received value now CARRIES the last HTTP status so a failure
-  // diff tells absent (404), denied (403), server error (5xx) or a thrown
-  // fetch apart — the deciding evidence for the flake's root cause.
-  // #488 r3 (corrida 45649527683): la sonda emitió «ESCRITURA EN CURSO
-  // (iniciada hace 31s; presupuesto 30s)» — la escritura ARRANCÓ (start +
-  // heartbeats) y el sondeo venció antes. El presupuesto sube a 60 s para
-  // absorber la cola del emulador; sigue fail-closed.
-  const PROJECTION_POLL_BUDGET = 60_000;
+  // The public projection is intentionally written in the background after
+  // the inventory transaction commits. In run 45649527683 its write was still
+  // in flight after 31 s, so this condition wait allows 60 s for the expected
+  // not-yet-published response (404). Permission/server errors and fetch
+  // exceptions fail immediately instead of being retried as absence.
+  const PROJECTION_POLL_BUDGET = PUBLIC_PROJECTION_WAIT_BUDGET_MS;
   const pollProbe = { status: 0, checks: 0 };
+  let projectionResponse: Response;
   try {
-    await expect.poll(async () => {
-    pollProbe.checks += 1;
-    let response: Response;
-    try {
-      response = await fetch(detailUrl);
-    } catch (error) {
-      pollProbe.status = -1;
-      return `fetch-threw:${String(error)}`;
-    }
-    pollProbe.status = response.status;
-    if (!response.ok) return `status:${response.status}`;
-    const detail = await response.json();
-    return {
-      name: detail.fields.name.stringValue,
-      storeId: detail.fields.storeId.stringValue,
-      stockSignal: detail.fields.stockSignal.stringValue,
-    };
-  }, { timeout: PROJECTION_POLL_BUDGET, message: "La proyección pública de la compra por ticket no llegó (escritura tardía o ausente; el diff muestra el último estado del sondeo)" })
-    .toEqual({ name: "Pieza QA por ticket", storeId: "store_joyeria", stockSignal: "disponible" });
-  void writeProbeLog; // keeps the collector referenced on the happy path
+    projectionResponse = await waitForPublicProjectionResponse(
+      async () => {
+        pollProbe.checks += 1;
+        const response = await fetch(detailUrl);
+        pollProbe.status = response.status;
+        return response;
+      },
+      PROJECTION_POLL_BUDGET
+    );
   } catch (error) {
-    // #488 r3: en 45649527683 el veredicto salió por stdout SEIS MINUTOS
-    // antes del resumen de la corrida — fácil de perder. Ahora viaja PEGADO
-    // a la falla: primera línea del error (visible en el resumen) y adjunto
-    // con la historia completa.
-    const verdict = classifyProjectionFailure(writeProbeLog, pollProbe.status, PROJECTION_POLL_BUDGET, "actualizar la disponibilidad pública");
-    const history = writeProbeLog.join(" | ") || "(sin marcas)";
-    console.log(`#488-PROJ-VERDICT: ${verdict}`);
-    console.log(`#488-PROJ-WRITE-HISTORY: ${history}`);
-    await testInfo.attach("#488 diagnóstico de la proyección", {
-      body: `VEREDICTO: ${verdict}\nHISTORIA: ${history}\nÚLTIMO STATUS: ${pollProbe.status} tras ${pollProbe.checks} lecturas\n`,
-      contentType: "text/plain",
-    });
-    if (error instanceof Error) error.message = `#488-PROJ-VERDICT: ${verdict}\n${error.message}`;
+    if (pollProbe.status === 404) {
+      const verdict = classifyProjectionFailure(writeProbeLog, pollProbe.status, PROJECTION_POLL_BUDGET, "actualizar la disponibilidad pública");
+      const history = writeProbeLog.join(" | ") || "(sin marcas)";
+      const stages = stageProbeLog.join(" | ") || "(sin pasos)";
+      console.log(`#488-PROJ-VERDICT: ${verdict}`);
+      console.log(`#488-PROJ-WRITE-HISTORY: ${history}`);
+      console.log(`#488-PROJ-STAGE-HISTORY: ${stages}`);
+      await testInfo.attach("#488 diagnóstico de la proyección", {
+        body: `VEREDICTO: ${verdict}\nHISTORIA: ${history}\nPASOS: ${stages}\nÚLTIMO STATUS: ${pollProbe.status} tras ${pollProbe.checks} lecturas\n`,
+        contentType: "text/plain",
+      });
+      if (error instanceof Error) error.message = `#488-PROJ-VERDICT: ${verdict}\n${error.message}`;
+    }
     throw error;
   }
+  const detail = await projectionResponse.json();
+  expect({
+    name: detail.fields.name.stringValue,
+    storeId: detail.fields.storeId.stringValue,
+    stockSignal: detail.fields.stockSignal.stringValue,
+  }).toEqual({ name: "Pieza QA por ticket", storeId: "store_joyeria", stockSignal: "disponible" });
 
   await gotoClean(page, "/pedidos/nuevo");
   await ensureStoreActive(page, "Joyería");

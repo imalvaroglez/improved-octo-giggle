@@ -547,7 +547,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // channel of the document IT mounted in — the spec's per-document [channel]
   // marker is the one that discriminates "never fired" from "record lost".
   useEffect(() => {
-    console.info(projectionProbeMarker("heartbeat", "heartbeat"));
+    if (import.meta.env.DEV) console.info(projectionProbeMarker("heartbeat", "heartbeat"));
   }, []);
   const [state, dispatch] = useReducer(reducer, undefined, emptyAppState);
   // Background retries must use this render's catalog, not their old capture.
@@ -601,10 +601,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // terminal marker inside the poll budget) or STUCK (unresolved past it).
     // Markers come from the shared builder — the string contract is pinned by
     // projectionProbe.test.ts, not by convention.
-    console.info(projectionProbeMarker("start", label));
+    if (import.meta.env.DEV) console.info(projectionProbeMarker("start", label));
     const flight = write().then(
-      (value) => { console.info(projectionProbeMarker("ok", label)); return value; },
-      (error) => { console.info(projectionProbeMarker("threw", label, { err: error })); throw error; }
+      (value) => {
+        if (import.meta.env.DEV) console.info(projectionProbeMarker("ok", label));
+        return value;
+      },
+      (error) => {
+        if (import.meta.env.DEV) console.info(projectionProbeMarker("threw", label, { err: error }));
+        throw error;
+      }
     );
     void flight.catch((error) => {
       console.error(`[Firestore] No se pudo ${label}:`, error);

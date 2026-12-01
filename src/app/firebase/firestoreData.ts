@@ -2281,6 +2281,11 @@ export async function republishStockSignals(
   changedProductIds: string[]
 ): Promise<void> {
   const { db } = getFirebase();
+  const trace = (stage: string) => {
+    if (import.meta.env.DEV && import.meta.env.VITE_FIREBASE_EMULATOR === "true") {
+      console.info(`#488-PROJ-STAGE: ${stage} ts=${Date.now()}`);
+    }
+  };
   const changed = new Set(changedProductIds);
   const published = products.filter((p) => p.storeId === store.id && isPublished(p));
   const candidates = published.filter((p) => changed.has(p.id));
@@ -2293,6 +2298,7 @@ export async function republishStockSignals(
     .map((id) => ({ id, storeId: store.id }) as Product);
   const targets = [...candidates, ...orphans];
   if (!targets.length) return;
+  trace(`detail-start targets=${targets.length}`);
 
   async function currentProduct(tx: Transaction, previous: Product): Promise<Product | null> {
     const snapshot = await tx.get(doc(db, "products", previous.id));
@@ -2313,13 +2319,17 @@ export async function republishStockSignals(
   // prevent another product's missing detail from being repaired.
   const details = await Promise.allSettled(targets.map((previous) =>
     runTransaction(db, async (tx) => {
+      trace(`detail-tx-enter product=${previous.id}`);
       const current = await currentProduct(tx, previous);
+      trace(`detail-product-read product=${previous.id} exists=${Boolean(current)}`);
       if (!current?.slug) return;
 
       const detailRef = doc(db, "publicProducts", publicProductId(store.id, current.slug));
       const detail = await tx.get(detailRef);
+      trace(`detail-public-read product=${previous.id} exists=${detail.exists()}`);
       if (!detail.exists()) {
         const activeStore = await currentStore(tx);
+        trace(`detail-store-read product=${previous.id} exists=${Boolean(activeStore)}`);
         if (activeStore) tx.set(detailRef, projectPublicProductDetail(current, activeStore.slug, categories, activeStore));
       } else {
         const patch = publicStockPatch(current, detail.data(), store.type);
@@ -2327,12 +2337,15 @@ export async function republishStockSignals(
       }
     })
   ));
+  trace(`detail-settled statuses=${details.map((detail) => detail.status).join(",")}`);
 
   // Read the current catalog and changed stock in one transaction. A retry
   // must not rewind pricing, categories, or products from a newer publication.
   const catalogRef = doc(db, "publicCatalogs", store.slug);
+  trace("catalog-start");
   await runTransaction(db, async (tx) => {
     const [activeStore, catalog] = await Promise.all([currentStore(tx), tx.get(catalogRef)]);
+    trace(`catalog-base-read store=${Boolean(activeStore)} catalog=${catalog.exists()}`);
     if (!activeStore) return;
     const summaries = catalog.data()?.products as Array<Record<string, unknown>> | undefined;
 
@@ -2345,6 +2358,7 @@ export async function republishStockSignals(
     }
 
     const current = await Promise.all(targets.map((previous) => currentProduct(tx, previous)));
+    trace(`catalog-products-read count=${current.filter(Boolean).length}`);
     const currentBySlug = new Map(current.flatMap((product) => product?.slug ? [[product.slug, product] as const] : []));
     const present = new Set(summaries.map((summary) => summary.productSlug));
     const next = summaries.map((summary) => {
@@ -2372,8 +2386,10 @@ export async function republishStockSignals(
     });
     if (next.length !== summaries.length || next.some((summary, index) => summary !== summaries[index])) {
       tx.update(catalogRef, { products: next });
+      trace(`catalog-update count=${next.length}`);
     }
   });
+  trace("catalog-committed");
 
   const failed = details.find((detail) => detail.status === "rejected");
   if (failed) throw failed.reason;
