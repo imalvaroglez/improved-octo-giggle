@@ -99,6 +99,10 @@ export type MonthlyClose = {
   /** True when pieces were sold with UNKNOWN cost: the operating result is a
    * partial estimate, never presented as final. */
   costCoverage: { partialByMissingCost: boolean };
+  /** #631: the period's dated collections split by MEDIUM — what Fer
+   * reconciles against her observed statement totals. Undated ones stay out
+   * (visible in coverage), never guessed into a medium. */
+  collectionsByMedium: { cashCents: number; transferCents: number; undatedCents: number };
   /** #524: sales split by channel — delivered orders vs physical points —
    * reconciling to salesCents exactly. */
   salesByChannel: Array<{ channel: "pedidos" | "puntos_fisicos"; label: string; totalCents: number }>;
@@ -176,6 +180,10 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   let costCents = 0;
   let collectionsCents = 0;
   let posventaAdjustmentCents = 0;
+  // #631: dated collections per medium, for the guided reconciliation.
+  let cashCollectionsCents = 0;
+  let transferCollectionsCents = 0;
+  let undatedCollectionsCents = 0;
   const details: CloseDetails = { sales: [], costs: [], expenses: [], collections: [], excludedCollections: [] };
   const groupTotals = new Map<CollectionGroupKey, { totalCents: number; count: number }>();
 
@@ -286,6 +294,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         continue;
       }
       if (!payment.date) {
+        undatedCollectionsCents += signedCents(payment.amount);
         coverage.unconfirmedCollections.push({ orderId: order.id, reference: orderReference(order), paymentId: payment.id, amountCents: signedCents(payment.amount) });
         details.excludedCollections.push({ reference: orderReference(order), orderId: order.id, amountCents: signedCents(payment.amount), cause: "sin fecha verificable" });
         continue;
@@ -293,6 +302,8 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       if (monthKeyOf({ year: Number(payment.date.slice(0, 4)), month: Number(payment.date.slice(5, 7)) }) === monthKey) {
         const amount = signedCents(payment.amount);
         collectionsCents += amount;
+        if (payment.method === "transfer") transferCollectionsCents += amount;
+        else if (payment.method === "cash") cashCollectionsCents += amount;
         let group: CollectionGroupKey;
         if (deliveryDates.length === 0) {
           group = "sin_clasificar";
@@ -405,6 +416,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       (paymentsByOrder[order.id] ?? []).some((payment) => payment.id === "inherited_deposit") ||
       order.inheritedDepositMaterialized === true;
     if (order.deposit > 0 && !materializedDeposit) {
+      undatedCollectionsCents += orderAmountCents(order.deposit);
       coverage.unconfirmedCollections.push({
         orderId: order.id,
         reference: orderReference(order),
@@ -494,6 +506,8 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     }
     if (op.kind === "cobro" && op.date && cdmxMonthKey(op.date) === monthKey && typeof op.amountCents === "number") {
       collectionsCents += op.amountCents;
+      if (op.method === "transfer") transferCollectionsCents += op.amountCents;
+      else if (op.method === "cash") cashCollectionsCents += op.amountCents;
       const bucket = groupTotals.get("cobros_de_puntos") ?? { totalCents: 0, count: 0 };
       bucket.totalCents += op.amountCents;
       bucket.count += 1;
@@ -536,6 +550,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       count: bucket.count,
     })),
     costCoverage: { partialByMissingCost: coverage.linesWithoutCost.length > 0 || coverage.pointCortesWithoutCost.length > 0 },
+    collectionsByMedium: { cashCents: cashCollectionsCents, transferCents: transferCollectionsCents, undatedCents: undatedCollectionsCents },
     salesByChannel: [
       { channel: "pedidos", label: "Pedidos entregados", totalCents: salesCents - pointSalesCents },
       { channel: "puntos_fisicos", label: "Puntos de venta", totalCents: pointSalesCents },

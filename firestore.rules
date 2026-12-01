@@ -296,6 +296,24 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // #631: the period's collections reconciliation — Fer's observed totals
+    // per medium plus personal-card-charge and prior-distribution-transfer
+    // annotations. Members read; only the OWNER writes (money evidence), and
+    // the doc is editable while the period lives with client-side
+    // revision-based optimistic concurrency (delete keeps evidence honest:
+    // a reconciliation is superseded by saving, never erased).
+    match /closeReconciliations/{id} {
+      allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
+      allow list: if canOperateStore(resource.data.storeId);
+      allow create: if isOwner(request.resource.data.storeId)
+        && request.resource.data.id == id
+        && request.resource.data.updatedBy == request.auth.uid;
+      allow update: if isOwner(resource.data.storeId)
+        && isOwner(request.resource.data.storeId)
+        && request.resource.data.updatedBy == request.auth.uid;
+      allow delete: if false;
+    }
+
     // #211: confirmed supplier-code → product associations. Store-scoped
     // like every business entity; id encodes store+supplier+code so a member
     // can only ever read/write links inside their own store.

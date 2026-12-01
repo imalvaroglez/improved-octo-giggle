@@ -19,6 +19,7 @@ const baseClose = (over: Partial<MonthlyClose> = {}): MonthlyClose => ({
   },
   details: { sales: [], costs: [], expenses: [], collections: [], excludedCollections: [] },
   collectionGroups: [], costCoverage: { partialByMissingCost: false },
+  collectionsByMedium: { cashCents: 35000, transferCents: 0, undatedCents: 0 },
   salesByChannel: [
     { channel: "pedidos", label: "Pedidos entregados", totalCents: 50000 },
     { channel: "puntos_fisicos", label: "Puntos de venta", totalCents: 0 },

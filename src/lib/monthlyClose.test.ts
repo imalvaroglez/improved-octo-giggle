@@ -675,3 +675,24 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     expect(close.costCoverage.partialByMissingCost).toBe(true);
   });
 });
+
+
+// #631 — cobros del periodo por MEDIO: lo que Fer coteja contra su estado de
+// cuenta. Los «Fecha por confirmar» quedan fuera del cotejo, visibles.
+describe("#631 — cobros por medio para la conciliación", () => {
+  it("efectivo y transferencia separados; sin fecha fuera del cotejo", () => {
+    const o = order({ id: "o1", orderStatus: "delivered", items: [], deliveries: [] });
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [o],
+      paymentsByOrder: {
+        o1: [
+          payment("pay_cash", 300, "2026-12-05"),
+          { ...payment("pay_tr", 600, "2026-12-10"), method: "transfer" },
+          payment("pay_nodate", 170),
+        ],
+      },
+    }));
+    expect(dic.collectionsByMedium).toEqual({ cashCents: 30000, transferCents: 60000, undatedCents: 17000 });
+  });
+});

@@ -1,7 +1,23 @@
 import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Card, Screen, ScreenHeader, Sheet, TextField } from "../../design-system";
 import { navigate } from "../../lib/router";
-import { authorizeMonthlyClose, loadLatestClose, loadOrderPaymentsDocs } from "../../app/firebase/firestoreData";
+import {
+  authorizeMonthlyClose,
+  loadCloseReconciliation,
+  loadLatestClose,
+  loadOrderPaymentsDocs,
+  saveCloseReconciliation,
+} from "../../app/firebase/firestoreData";
+import {
+  closeReconciliationDocId,
+  reconcileCollections,
+  type CloseReconciliationDoc,
+  type PersonalCardCharge,
+  type PriorDistributionTransfer,
+} from "../../lib/collectionReconciliation";
+import { parseAmount } from "../../lib/money";
+import { uid } from "../../lib/ids";
+import { formatDate, todayIso } from "../../lib/dates";
 import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth } from "../../lib/monthlyClose";
 import { pendingQueues, type Queue } from "../../lib/closeQueues";
 import { buildCloseSnapshot, closeStatus, nextCloseVersion, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
@@ -226,6 +242,85 @@ function QueueSheet({
   );
 }
 
+/** #631: one personal card charge — date, amount, motive; stamped on add. */
+function PersonalChargeForm({ onAdd }: { onAdd: (charge: PersonalCardCharge) => void }) {
+  const [date, setDate] = useState(todayIso());
+  const [amountText, setAmountText] = useState("");
+  const [motive, setMotive] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[9rem_8rem_1fr_auto] sm:items-end">
+      <TextField label="Fecha" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+      <TextField label="Importe" inputMode="decimal" placeholder="0.00" value={amountText} onChange={(event) => setAmountText(event.target.value)} />
+      <TextField label="Motivo" placeholder="p. ej. compra personal" value={motive} onChange={(event) => setMotive(event.target.value)} />
+      <Button
+        variant="ghost"
+        onClick={() => {
+          const amount = parseAmount(amountText);
+          if (!date || amount == null || amount <= 0 || !motive.trim()) {
+            setError("Completa fecha, importe y motivo.");
+            return;
+          }
+          setError(null);
+          onAdd({
+            id: `pc_${uid()}`,
+            date,
+            amountCents: Math.round(amount * 100),
+            motive: motive.trim(),
+            confirmedBy: "owner",
+            confirmedAt: new Date().toISOString(),
+          });
+          setAmountText("");
+          setMotive("");
+        }}
+      >
+        Agregar
+      </Button>
+      {error && <p role="alert" className="text-xs text-danger sm:col-span-4">{error}</p>}
+    </div>
+  );
+}
+
+/** #631: one transfer that pays a PRIOR profit distribution. */
+function PriorTransferForm({ onAdd }: { onAdd: (transfer: PriorDistributionTransfer) => void }) {
+  const [date, setDate] = useState(todayIso());
+  const [amountText, setAmountText] = useState("");
+  const [distributionId, setDistributionId] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[9rem_8rem_1fr_auto] sm:items-end">
+      <TextField label="Fecha" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+      <TextField label="Importe" inputMode="decimal" placeholder="0.00" value={amountText} onChange={(event) => setAmountText(event.target.value)} />
+      <TextField label="Reparto enlazado (opcional)" placeholder="id del reparto" value={distributionId} onChange={(event) => setDistributionId(event.target.value)} />
+      <Button
+        variant="ghost"
+        onClick={() => {
+          const amount = parseAmount(amountText);
+          if (!date || amount == null || amount <= 0) {
+            setError("Completa fecha e importe.");
+            return;
+          }
+          setError(null);
+          onAdd({
+            id: `tr_${uid()}`,
+            date,
+            amountCents: Math.round(amount * 100),
+            medium: "transfer",
+            ...(distributionId.trim() ? { distributionId: distributionId.trim() } : {}),
+            confirmedBy: "owner",
+            confirmedAt: new Date().toISOString(),
+          });
+          setAmountText("");
+          setDistributionId("");
+        }}
+      >
+        Agregar
+      </Button>
+      {error && <p role="alert" className="text-xs text-danger sm:col-span-4">{error}</p>}
+    </div>
+  );
+}
+
 export function MonthlyCloseScreen() {
   const { state, activeStore, stateStatus, draftOwnerId } = useStore();
   const [offset, setOffset] = useState(0);
@@ -290,6 +385,33 @@ export function MonthlyCloseScreen() {
     loadLatestClose(activeStoreId, periodKey)
       .then((snapshot) => { if (alive) setExistingClose(snapshot); })
       .catch(() => { if (alive) setExistingClose(null); });
+    return () => { alive = false; };
+  }, [activeStoreId, periodKey]);
+
+  // #631: the period's collections reconciliation — Fer's observed totals per
+  // medium plus personal-card/prior-distribution annotations (owner writes).
+  const [reconciliation, setReconciliation] = useState<CloseReconciliationDoc | null>(null);
+  const [reconError, setReconError] = useState(false);
+  const [observedCashText, setObservedCashText] = useState("");
+  const [observedTransferText, setObservedTransferText] = useState("");
+  const [personalCharges, setPersonalCharges] = useState<PersonalCardCharge[]>([]);
+  const [priorTransfers, setPriorTransfers] = useState<PriorDistributionTransfer[]>([]);
+  const [savingRecon, setSavingRecon] = useState(false);
+  const [reconSaveError, setReconSaveError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    if (!activeStoreId) return;
+    setReconError(false);
+    loadCloseReconciliation(activeStoreId, periodKey)
+      .then((doc_) => {
+        if (!alive) return;
+        setReconciliation(doc_);
+        setObservedCashText(typeof doc_?.observed?.cashCents === "number" ? String(doc_.observed.cashCents / 100) : "");
+        setObservedTransferText(typeof doc_?.observed?.transferCents === "number" ? String(doc_.observed.transferCents / 100) : "");
+        setPersonalCharges(doc_?.personalCardCharges ?? []);
+        setPriorTransfers(doc_?.priorDistributionTransfers ?? []);
+      })
+      .catch(() => { if (alive) setReconError(true); });
     return () => { alive = false; };
   }, [activeStoreId, periodKey]);
 
@@ -379,6 +501,47 @@ export function MonthlyCloseScreen() {
   // Actor display: the owner reads as «la dueña» (platform users are not in
   // the store's state); any other actor keeps its UID (auditable).
   const ownerName = existingClose?.authorizedByUid === activeStore.ownerUid ? "la dueña" : existingClose?.authorizedByUid ?? "";
+
+  // #631: pure derivation over the loaded doc + the drafts in the inputs.
+  const observedCash = parseAmount(observedCashText);
+  const observedTransfer = parseAmount(observedTransferText);
+  const reconciliationView = reconcileCollections({
+    registered: close.collectionsByMedium,
+    observed: {
+      ...(observedCash != null ? { cashCents: Math.round(observedCash * 100) } : {}),
+      ...(observedTransfer != null ? { transferCents: Math.round(observedTransfer * 100) } : {}),
+    },
+    personalCardCharges: personalCharges,
+    priorDistributionTransfers: priorTransfers,
+  });
+
+  async function saveReconciliation() {
+    if (!activeStore || !isOwner) return;
+    setSavingRecon(true);
+    setReconSaveError(null);
+    const cash = parseAmount(observedCashText) ?? null;
+    const transfer = parseAmount(observedTransferText) ?? null;
+    try {
+      const saved = await saveCloseReconciliation({
+        id: closeReconciliationDocId(activeStore.id, periodKey),
+        storeId: activeStore.id,
+        period: periodKey,
+        ...(cash !== null || transfer !== null
+          ? { observed: { ...(cash !== null ? { cashCents: Math.round(cash * 100) } : {}), ...(transfer !== null ? { transferCents: Math.round(transfer * 100) } : {}) } }
+          : {}),
+        ...(personalCharges.length > 0 ? { personalCardCharges: personalCharges } : {}),
+        ...(priorTransfers.length > 0 ? { priorDistributionTransfers: priorTransfers } : {}),
+        revision: reconciliation?.revision ?? 0,
+        updatedBy: draftOwnerId ?? "",
+        updatedAt: new Date().toISOString(),
+      });
+      setReconciliation(saved);
+    } catch (error) {
+      setReconSaveError(error instanceof Error ? error.message : "No se pudo guardar la conciliación.");
+    } finally {
+      setSavingRecon(false);
+    }
+  }
 
   const resultCents = close.operatingResultCents;
   // #455 r2 (revisión): a partial estimate is indeterminate — even a positive
@@ -488,6 +651,94 @@ export function MonthlyCloseScreen() {
             </div>
           )}
         </Card>
+
+        {/* #631: guided collections reconciliation — registered vs observed per
+            medium. A difference STAYS a difference; personal card charges and
+            prior-distribution transfers annotate without inventing moves. */}
+        {!loading && (
+          <Card>
+            <h3 className="text-sm font-semibold text-ink">Conciliación de cobros</h3>
+            <p className="text-xs text-on-surface-soft mt-0.5">
+              Contrasta lo registrado con lo que observaste en tu estado de cuenta o arqueo, por medio. Una diferencia queda pendiente: no se clasifica sola.
+            </p>
+            {reconError && <p role="alert" className="text-sm text-danger mt-2">No se pudo cargar la conciliación del periodo.</p>}
+            <div className="mt-2 space-y-2">
+              {reconciliationView.media.map((row) => (
+                <div key={row.medium} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule/60 pb-2 last:border-0">
+                  <div>
+                    <p className="text-sm text-ink">{row.label}</p>
+                    <p className="text-xs text-on-surface-soft">Registrado: <span className="tnum">{formatMoneyExact(row.registeredCents / 100)}</span></p>
+                  </div>
+                  <div className="flex items-end gap-2">
+                    {isOwner ? (
+                      <div className="w-36">
+                        <TextField
+                          label={`Observado (${row.label.toLowerCase()})`}
+                          inputMode="decimal"
+                          placeholder="0.00"
+                          value={row.medium === "cash" ? observedCashText : observedTransferText}
+                          onChange={(event) => (row.medium === "cash" ? setObservedCashText(event.target.value) : setObservedTransferText(event.target.value))}
+                        />
+                      </div>
+                    ) : (
+                      <p className="text-xs tnum text-on-surface-soft">
+                        Observado: {row.observedCents === null ? "sin cotejar" : formatMoneyExact(row.observedCents / 100)}
+                      </p>
+                    )}
+                    <span className="pb-2 text-xs">
+                      {row.status === "cuadra" && <Badge tone="success">cuadra</Badge>}
+                      {row.status === "diferencia_pendiente" && <Badge tone="warning">diferencia {signedMoney(row.differenceCents ?? 0)}</Badge>}
+                      {row.status === "sin_cotejar" && <Badge>sin cotejar</Badge>}
+                    </span>
+                  </div>
+                </div>
+              ))}
+              {close.collectionsByMedium.undatedCents > 0 && (
+                <p className="text-xs text-on-surface-soft">
+                  Cobros «Fecha por confirmar» por {formatMoneyExact(close.collectionsByMedium.undatedCents / 100)} quedan fuera del cotejo hasta registrar su fecha.
+                </p>
+              )}
+            </div>
+
+            {isOwner && (
+              <div className="mt-3 space-y-2">
+                <p className="text-sm font-semibold text-ink">Cargo personal de la tarjeta</p>
+                <PersonalChargeForm onAdd={(charge) => setPersonalCharges((prev) => [...prev, charge])} />
+                {personalCharges.map((charge) => (
+                  <p key={charge.id} className="text-xs text-on-surface-soft">
+                    {formatDate(charge.date)} · <span className="tnum">{formatMoneyExact(charge.amountCents / 100)}</span> fuera de gastos de tienda — {charge.motive}
+                  </p>
+                ))}
+                {reconciliationView.personalCardChargesCents > 0 && (
+                  <p className="text-xs text-on-surface-soft">
+                    Total personal: <span className="tnum">{formatMoneyExact(reconciliationView.personalCardChargesCents / 100)}</span>
+                  </p>
+                )}
+
+                <p className="pt-2 text-sm font-semibold text-ink">Transferencia de reparto previo</p>
+                <PriorTransferForm onAdd={(transfer) => setPriorTransfers((prev) => [...prev, transfer])} />
+                {priorTransfers.map((transfer) => (
+                  <p key={transfer.id} className="text-xs text-on-surface-soft">
+                    {formatDate(transfer.date)} · <span className="tnum">{formatMoneyExact(transfer.amountCents / 100)}</span> de un reparto previo
+                    {transfer.distributionId ? ` (${transfer.distributionId})` : ""} — no es gasto ni venta de este periodo.
+                  </p>
+                ))}
+              </div>
+            )}
+
+            {isOwner && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="secondary" disabled={savingRecon} onClick={saveReconciliation}>
+                  {savingRecon ? "Guardando…" : "Guardar conciliación"}
+                </Button>
+                {reconSaveError && <p role="alert" className="text-sm text-danger">{reconSaveError}</p>}
+                {!reconSaveError && reconciliation && (
+                  <p className="text-xs text-on-surface-soft">Guardada · revisión {reconciliation.revision}</p>
+                )}
+              </div>
+            )}
+          </Card>
+        )}
 
         {paymentsFailed && (
           <Card className="bg-terracotta-soft/60! ring-terracotta/20">

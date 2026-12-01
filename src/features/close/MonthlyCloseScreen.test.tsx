@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { MonthlyCloseScreen } from "./MonthlyCloseScreen";
 import type { LooseExpense, Order, OrderPayment, PointOperation, PointOfSale } from "../../types";
@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   loadOrderPaymentsDocs: vi.fn(),
   draftOwnerId: undefined as string | undefined,
   loadLatestClose: vi.fn(async () => null as unknown),
+  loadCloseReconciliation: vi.fn(async () => null as unknown),
+  saveCloseReconciliation: vi.fn(async (doc_: unknown) => doc_),
   authorizeMonthlyClose: vi.fn(),
 }));
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ state: mocks.state, activeStore: mocks.activeStore, stateStatus: "ready", draftOwnerId: mocks.draftOwnerId ?? "u_owner" }) }));
@@ -26,6 +28,8 @@ vi.mock("../../app/firebase/firestoreData", () => ({
   loadOrderPaymentsDocs: mocks.loadOrderPaymentsDocs,
   loadLatestClose: mocks.loadLatestClose,
   authorizeMonthlyClose: mocks.authorizeMonthlyClose,
+  loadCloseReconciliation: mocks.loadCloseReconciliation,
+  saveCloseReconciliation: mocks.saveCloseReconciliation,
 }));
 
 // The CURRENT CDMX month is dynamic; fixtures are built relative to it so the
@@ -67,6 +71,8 @@ beforeEach(() => {
   mocks.state.points = [];
   mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue(payments);
   mocks.loadLatestClose.mockReset().mockResolvedValue(null);
+  mocks.loadCloseReconciliation.mockReset().mockResolvedValue(null);
+  mocks.saveCloseReconciliation.mockReset().mockImplementation(async (doc_: unknown) => doc_);
   mocks.authorizeMonthlyClose.mockReset().mockResolvedValue({ id: "x", version: 1 });
 });
 
@@ -485,6 +491,53 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("No se pudo autorizar el cierre. Revisa tu conexión; si persiste, verifica que eres la dueña de la tienda.");
     expect(screen.getByRole("button", { name: "Confirmar cierre" })).toBeEnabled();
+  });
+});
+
+describe("#631 — conciliación de cobros por medio", () => {
+  beforeEach(() => {
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+  });
+  afterEach(() => {
+    delete (mocks.activeStore as { ownerUid?: string }).ownerUid;
+  });
+
+  it("la dueña captura lo observado, ve la diferencia pendiente y guarda la conciliación", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText("Conciliación de cobros")).toBeTruthy());
+    // Los dos medios del cotejo están presentes con su registrado del contrato ($350 efectivo).
+    expect(screen.getByText("Efectivo")).toBeTruthy();
+    expect(screen.getByText("Transferencia")).toBeTruthy();
+    expect(screen.getAllByText("$350.00").length).toBeGreaterThanOrEqual(1);
+    // Captura lo observado en efectivo: $300 → diferencia −$50 pendiente.
+    const efectivo = screen.getByLabelText("Observado (efectivo)");
+    fireEvent.change(efectivo, { target: { value: "300" } });
+    expect(await screen.findByText(/diferencia −\$50\.00/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
+    await waitFor(() => expect(mocks.saveCloseReconciliation).toHaveBeenCalledTimes(1));
+    const saved = mocks.saveCloseReconciliation.mock.calls[0][0] as { observed?: { cashCents?: number }; revision: number };
+    expect(saved.observed).toEqual({ cashCents: 30000 });
+    expect(saved.revision).toBe(0);
+  });
+
+  it("un cargo personal y una transferencia de reparto se anotan y viajan en el guardado", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText("Cargo personal de la tarjeta")).toBeTruthy());
+    fireEvent.change(screen.getAllByLabelText("Importe")[0], { target: { value: "450" } });
+    fireEvent.change(screen.getByLabelText("Motivo"), { target: { value: "Compra personal" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Agregar" })[0]);
+    expect(await screen.findByText(/fuera de gastos de tienda — Compra personal/)).toBeTruthy();
+    fireEvent.change(screen.getAllByLabelText("Importe")[1], { target: { value: "1500" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Agregar" })[1]);
+    expect(await screen.findByText(/de un reparto previo/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
+    await waitFor(() => expect(mocks.saveCloseReconciliation).toHaveBeenCalledTimes(1));
+    const saved = mocks.saveCloseReconciliation.mock.calls[0][0] as {
+      personalCardCharges?: Array<{ amountCents: number; motive: string }>;
+      priorDistributionTransfers?: Array<{ amountCents: number }>;
+    };
+    expect(saved.personalCardCharges).toEqual([expect.objectContaining({ amountCents: 45000, motive: "Compra personal" })]);
+    expect(saved.priorDistributionTransfers).toEqual([expect.objectContaining({ amountCents: 150000 })]);
   });
 });
 

@@ -1,4 +1,5 @@
 import { publicAvailabilitySignal, publicAvailabilityValue } from "../../lib/publicAvailability";
+import { closeReconciliationDocId, type CloseReconciliationDoc } from "../../lib/collectionReconciliation";
 import {
   arrayRemove,
   arrayUnion,
@@ -3471,4 +3472,35 @@ export async function convertOrderToFirstSurtidoTx(params: {
     throw new Error("La fecha física de entrega no es válida.");
   }
   return convertOrderTrusted({ storeId, pointId, orderId, physicalDate, intentId });
+}
+
+/** #631: load the period's reconciliation (null = sin cotejar todavía). */
+export async function loadCloseReconciliation(
+  storeId: string,
+  period: string
+): Promise<CloseReconciliationDoc | null> {
+  const { db } = getFirebase();
+  const snap = await getDoc(doc(db, "closeReconciliations", closeReconciliationDocId(storeId, period)));
+  if (!snap.exists()) return null;
+  return { ...(snap.data() as CloseReconciliationDoc), id: snap.id };
+}
+
+/** #631: save the reconciliation with optimistic concurrency (#373 idiom) —
+ * a save from a stale clone throws a typed conflict instead of silently
+ * winning. Rules enforce owner-only writes for the store. */
+export async function saveCloseReconciliation(
+  doc_: CloseReconciliationDoc
+): Promise<CloseReconciliationDoc> {
+  const { db } = getFirebase();
+  const ref = doc(db, "closeReconciliations", doc_.id);
+  const saved = await runTransaction(db, async (tx) => {
+    const current = await tx.get(ref);
+    if (current.exists() && (current.get("revision") as number) !== doc_.revision) {
+      throw new Error("CONFLICT: la conciliación cambió en otra sesión; recarga y vuelve a intentar.");
+    }
+    const next = { ...doc_, revision: doc_.revision + 1 };
+    tx.set(ref, next as unknown as Record<string, unknown>);
+    return next;
+  });
+  return saved as CloseReconciliationDoc;
 }
