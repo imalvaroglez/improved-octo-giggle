@@ -74,7 +74,28 @@ test('opens distinct incidents for access, suspension, budget, loss of network a
   }
   assert.equal(result.summary.usage.reservedReads, 20);
   assert.equal(result.summary.lastRun.outcome, 'failed');
-  assert.equal(evaluate({ now: time('2026-12-03T05:00:00Z') }).incidents.BACKUP_OVERDUE, undefined);
+  assert.ok(evaluate({ now: time('2026-12-03T05:00:00Z') }).incidents.BACKUP_OVERDUE);
+});
+
+test('warns before an authorized budget is consumed and keeps separate cloud age', () => {
+  const result = evaluate({
+    config: { ...config, maxStorageBytes: 1000 },
+    checkpoint: { ...checkpoint, usage: { firestoreReads: 8 },
+      verification: { ...checkpoint.verification, counts: { storageBytes: 950 } } },
+  });
+  assert.ok(result.incidents.BUDGET_PRESSURE);
+  assert.equal(result.summary.usage.storageSnapshotBytes, 950);
+  const previous = evaluate();
+  const newer = 'backup-2026-12-03T03-00-00-000Z.tar.gz.age';
+  const pending = evaluate({
+    previous, now: time('2026-12-03T05:00:00Z'),
+    checkpoint: { ...checkpoint, lastArchive: newer, lastSuccess: '2026-12-03T03:06:00Z',
+      verification: { ...checkpoint.verification, archive: newer } },
+    archive: { integrity: 'verified', cloud: 'pending' },
+  });
+  assert.equal(pending.summary.ageHours, 2);
+  assert.equal(pending.summary.cloudAgeHours, 26);
+  assert.ok(pending.incidents.BACKUP_OVERDUE);
 });
 
 test('detects an exited capture before a receipt and keeps its incident during a retry', () => {

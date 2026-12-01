@@ -404,8 +404,11 @@ del código se puede probar con las pruebas sintéticas sin cargar agentes.
 El supervisor revisa cada cinco minutos y al abrir la sesión. Avisa en la
 primera observación de una falla y al resolverla. Una corrida nocturna se
 considera omitida a partir de las 21:30 de Ciudad de México si sigue pendiente
-y el intento programado no está en curso. Una copia válida con más de 26 horas
-abre otra incidencia. Los permisos denegados y errores explícitos de subida
+y el intento programado no está en curso. Al llegar a 26 horas desde la última
+copia válida o desde la última confirmada en iCloud, se abre otra incidencia.
+El estado avisa a partir del 80% de lecturas por intento o del 90% del límite
+de bytes de la captura de Storage. Esos porcentajes permiten revisar el
+crecimiento con anticipación y conservan los límites autorizados. Los permisos denegados y errores explícitos de subida
 abren incidencias de inmediato. La falta de corroboración que persiste una
 hora desde el fin de la captura también abre una incidencia.
 
@@ -447,7 +450,11 @@ avisar de errores observables, pero el supervisor no puede confirmar nuevas
 subidas ni avisar fuera de la Mac. Mantener el monitor externo desactivado
 hasta comprobar un endpoint privado con acceso restringido, la recepción por
 el propietario y un plan con tope efectivo sin sobrecargos. No hay un endpoint
-ni un plan de esas características confirmado para esta instalación.
+ni un plan de esas características confirmado para esta instalación. Una
+opción gratuita evaluada es un único chequeo privado en Healthchecks.io, con
+un ping sin contenido después de confirmar el heartbeat y correo al
+propietario. Queda pendiente configurar el canal y comprobar su recepción.
+[Plan gratuito de Healthchecks.io](https://healthchecks.io/pricing/).
 
 `status` muestra antigüedad, tamaño, bloqueo, comprobante y error sanitizado.
 `archiveError`, `captureError` y `suspensionReason` mantienen visibles

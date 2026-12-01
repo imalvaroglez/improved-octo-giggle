@@ -21,7 +21,8 @@ const INCIDENT_MESSAGES = {
   ARCHIVE_MISSING: 'Falta el archivo del último respaldo.',
   ARCHIVE_PERMISSION: 'macOS negó el acceso al archivo del respaldo.',
   ARCHIVE_UNCONFIRMED: 'No se pudo comprobar la integridad del archivo del respaldo.',
-  BACKUP_OVERDUE: 'No hay evidencia de una copia válida de las últimas 26 horas.',
+  BACKUP_OVERDUE: 'El respaldo válido o confirmado en iCloud alcanzó 26 horas de antigüedad.',
+  BUDGET_PRESSURE: 'El consumo se acerca a un límite. Consulta las lecturas y los bytes en el estado del respaldo.',
   CAPTURE_FAILED: 'Falló la captura del respaldo.',
   CAPTURE_INTERRUPTED: 'La captura del respaldo se interrumpió.',
   CAPTURE_NETWORK: 'La captura del respaldo falló por un problema de conexión.',
@@ -30,7 +31,8 @@ const INCIDENT_MESSAGES = {
   ICLOUD_PERMISSION: 'macOS negó el acceso al estado de iCloud.',
   ICLOUD_UNCONFIRMED: 'La subida del respaldo a iCloud sigue sin confirmarse.',
   ICLOUD_UPLOAD_FAILED: 'iCloud reportó un problema con la subida del respaldo.',
-  READ_BUDGET: 'El presupuesto de lecturas impide capturar el respaldo.',
+  READ_BUDGET: 'El presupuesto de lecturas impide capturar el respaldo. Consulta el consumo y la causa.',
+  STORAGE_BUDGET: 'El tamaño de Storage impide capturar el respaldo. Revisa el límite y el último consumo.',
   SCHEDULE_MISSED: 'La corrida programada del respaldo quedó pendiente.',
 };
 const PHASE_LABELS = { opened: 'Incidencia', reminder: 'Recordatorio', recovered: 'Incidencia resuelta. Aviso anterior' };

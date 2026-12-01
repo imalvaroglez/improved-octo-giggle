@@ -5,7 +5,7 @@ const HOUR = 3600000;
 const SCHEDULE_GRACE = 30 * 60000;
 const offset = new Intl.DateTimeFormat('en', { timeZone: ZONE, timeZoneName: 'longOffset' });
 const NETWORK_ERROR = /^(?:EAI_AGAIN|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|UND_ERR_CONNECT_TIMEOUT|CLOUD_HTTP_(?:502|503|504))$/;
-const BUDGET_ERROR = /^(?:DOCUMENT_LIMIT_EXCEEDED|FIRESTORE_READ_LIMIT_EXCEEDED|STORAGE_LIMIT_EXCEEDED|READ_BUDGET_REQUIRED|LIMITS_REQUIRED)$/;
+const BUDGET_ERROR = /^(?:DOCUMENT_LIMIT_EXCEEDED|FIRESTORE_READ_LIMIT_EXCEEDED|READ_BUDGET_REQUIRED|DAILY_READ_BUDGET_EXHAUSTED|QUOTA_MIGRATION_REQUIRED|INVALID_READ_BUDGET_LEDGER)$/;
 const ERROR_CODE = /^(?:[A-Z][A-Z0-9_]{1,63}|CLOUD_HTTP_\d{3})$/;
 
 function nextScheduledAt(now) {
@@ -74,6 +74,7 @@ export function evaluateHealth({ now, checkpoint, config, archive = {}, attempt,
   const lastValidAt = valid && (!previous.summary?.lastValidAt || capturedAt > previous.summary.lastValidAt)
     ? capturedAt : previous.summary?.lastValidAt ?? null;
   const ageHours = lastValidAt ? (now - Date.parse(lastValidAt)) / HOUR : null;
+  const cloudAgeHours = heartbeat ? (now - Date.parse(heartbeat.capturedAt)) / HOUR : null;
   const requiredCycle = dueDate(new Date(now.getTime() - SCHEDULE_GRACE));
   const scheduled = state.lastScheduledDate ?? (completed && state.lastRunKind !== 'manual' ? dueDate(new Date(completed)) : null);
   const currentAttempt = attempt?.outcome === 'running' && Date.parse(attempt.startAt) > (completed ?? 0);
@@ -88,6 +89,9 @@ export function evaluateHealth({ now, checkpoint, config, archive = {}, attempt,
   const used = state.readBudgetDate === quotaDay ? reserved : 0;
   const limit = count(config.maxDailyFirestoreReads);
   const perAttempt = count(config.maxFirestoreReads);
+  const firestoreReads = count(state.usage?.firestoreReads);
+  const storageSnapshotBytes = count(state.verification?.counts?.storageBytes);
+  const storageLimit = count(config.maxStorageBytes);
   const budgetExhausted = limit > 0 && perAttempt > 0 && used + perAttempt > limit;
   const active = new Set();
   const keep = (...ids) => { for (const id of ids) if (previous.incidents?.[id]) active.add(id); };
@@ -99,6 +103,9 @@ export function evaluateHealth({ now, checkpoint, config, archive = {}, attempt,
     if (error) active.add(NETWORK_ERROR.test(error) ? 'CAPTURE_NETWORK' : 'CAPTURE_FAILED');
     if (error) keep('CAPTURE_NETWORK', 'CAPTURE_FAILED');
     if (suspended) active.add('CAPTURE_SUSPENDED');
+    if (error === 'STORAGE_LIMIT_EXCEEDED' || error === 'LIMITS_REQUIRED') active.add('STORAGE_BUDGET');
+    if ((perAttempt > 0 && firestoreReads >= perAttempt * 0.8) ||
+        (storageLimit > 0 && storageSnapshotBytes >= storageLimit * 0.9)) active.add('BUDGET_PRESSURE');
     const needsBudget = attempt?.outcome === 'budget' || (!runningScheduled && (!scheduled || scheduled < dueDate(now)));
     if (BUDGET_ERROR.test(error) || (needsBudget && budgetExhausted)) active.add('READ_BUDGET');
     if ((currentAttempt && activity === 'exited') ||
@@ -121,19 +128,19 @@ export function evaluateHealth({ now, checkpoint, config, archive = {}, attempt,
       }
     }
   }
-  if (ageHours === null || ageHours > 26) active.add('BACKUP_OVERDUE');
+  if (ageHours === null || ageHours >= 26 || (cloudAgeHours !== null && cloudAgeHours >= 26)) active.add('BACKUP_OVERDUE');
   const { incidents, lastResolved, outbox } = reconcile(previous, active, at);
   return {
     heartbeat, incidents, lastResolved, outbox, notification: previous.notification ?? {},
     summary: {
       checkedAt: at, lastRun: checkpoint === null ? previous.summary?.lastRun ?? null : lastRun(state, attempt, completed, activity),
-      lastValidAt, lastConfirmedInCloudAt: heartbeat?.capturedAt ?? null, ageHours,
+      lastValidAt, lastConfirmedInCloudAt: heartbeat?.capturedAt ?? null, ageHours, cloudAgeHours,
       restore: capturedAt ? { verifiedAt: state.verification.verifiedAt, durationMs: count(state.verification.durationMs) } : null,
       nextScheduledAt: nextScheduledAt(now), scheduledCycle: scheduled, integrity, cloud, captureError: error,
       usage: {
         budgetDay: state.readBudgetDate ?? null, budgetTimeZone: quotaZone, reservedReads: reserved, readLimit: limit,
         readBudgetRemaining: limit === null ? null : Math.max(0, limit - used), encryptedBytes: count(state.bytes),
-        firestoreReads: count(state.usage?.firestoreReads), storageDownloadedObjects: count(state.usage?.storageDownloadedObjects),
+        firestoreReads, storageSnapshotBytes, storageLimit, storageDownloadedObjects: count(state.usage?.storageDownloadedObjects),
         storageDownloadedBytes: count(state.usage?.storageDownloadedBytes),
       },
       health: active.size ? 'incident' : confirmed ? 'healthy' : 'pending',
