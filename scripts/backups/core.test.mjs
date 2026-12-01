@@ -40,6 +40,7 @@ test('production and restore target guards reject all mixed or remote emulator c
   assert.throws(() => validateTarget(prod, false, EMULATORS));
   assert.throws(() => validateTarget({ ...prod, bucket: `${DEV}.firebasestorage.app` }, false, {}));
   assert.throws(() => validateTarget({ ...prod, productionReadApproved: false }, false, {}));
+  assert.throws(() => validateTarget({ ...prod, productionReadApproved: 'false' }, false, {}), /PRODUCTION_APPROVAL_REQUIRED/);
   const dev = { projectId: DEV, bucket: `${DEV}.firebasestorage.app` };
   assert.doesNotThrow(() => validateTarget(dev, true, EMULATORS));
   assert.throws(() => validateTarget(dev, true, { ...EMULATORS, FIRESTORE_EMULATOR_HOST: 'localhost:8080' }));
@@ -122,6 +123,14 @@ test('quota dates follow Pacific time and retain overlapping legacy reservations
     readBudgetDate: '2026-12-01', readBudgetTimeZone: 'America/Los_Angeles', reservedReads: 4000,
   }, new Date('2026-12-01T08:00:00Z')), 4000);
 });
+test('new accounting cannot resume an unverified production quota day after a legacy preflight', () => {
+  const during = new Date('2026-12-01T20:00:00Z');
+  const previous = { readBudgetDate: '2026-12-01', reservedReads: 6000 };
+  assert.equal(reservedReadsForDay(previous, during, 10000, '2026-12-01'), 10000);
+  assert.equal(reservedReadsForDay({ ...previous, readBudgetTimeZone: 'America/Los_Angeles' }, during, 10000, '2026-12-01'), 6000);
+  assert.equal(reservedReadsForDay(previous, new Date('2026-12-02T14:00:00Z'), 10000, '2026-12-01'), 0);
+});
+
 test('Firestore rejects an unexpected skipped result instead of certifying an incomplete page', async t => {
   const previous = Object.fromEntries(Object.keys(EMULATORS).map(key => [key, process.env[key]]));
   Object.assign(process.env, EMULATORS);
@@ -181,6 +190,16 @@ test('production preflight rejects broader read policy', async t => {
   const config = { home, projectId: PROD, maxFirestoreReads: 2000, maxDailyFirestoreReads: 10000, maxStorageBytes: 1000 };
   await assert.rejects(preflight({ ...config, maxFirestoreReads: 2001 }), /READ_BUDGET_REQUIRED/);
   await assert.rejects(preflight({ ...config, maxDailyFirestoreReads: 10001 }), /READ_BUDGET_REQUIRED/);
+});
+
+test('production preflight refuses an unapproved identity and a mismatched bucket offline', async t => {
+  const home = await workspace(t);
+  const config = {
+    home, projectId: PROD, bucket: `${PROD}.firebasestorage.app`, credentials: '/private/fixture.json',
+    productionReadApproved: true, maxFirestoreReads: 2000, maxDailyFirestoreReads: 10000, maxStorageBytes: 1000,
+  };
+  await assert.rejects(preflight({ ...config, productionReadApproved: 'false' }), /PRODUCTION_APPROVAL_REQUIRED/);
+  await assert.rejects(preflight({ ...config, bucket: `${DEV}.firebasestorage.app` }), /INVALID_TARGET/);
 });
 
 test('status distinguishes a failed permission check from an archive hash mismatch', async t => {

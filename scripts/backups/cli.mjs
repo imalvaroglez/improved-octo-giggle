@@ -97,15 +97,21 @@ function configFingerprint(config) {
   }));
 }
 export async function preflight(config) {
+  const policy = budgetPolicy(config);
+  if (config.projectId === PROD) validateTarget(config);
+  const checkedAt = new Date();
   const report = {
-    checkedAt: new Date().toISOString(), fingerprint: configFingerprint(config), projectId: config.projectId,
-    firestoreReadOperations: 0, quotaTimeZone: QUOTA_ZONE, ...budgetPolicy(config),
+    checkedAt: checkedAt.toISOString(), fingerprint: configFingerprint(config), projectId: config.projectId,
+    firestoreReadOperations: 0, quotaTimeZone: QUOTA_ZONE, quotaDay: localDate(checkedAt, QUOTA_ZONE),
+    ...policy,
   };
   await atomicJson(path.join(config.home, 'preflight.json'), report);
   return report;
 }
-export function reservedReadsForDay(state, now, dailyLimit) {
+export function reservedReadsForDay(state, now, dailyLimit, cutoverDay) {
   const day = localDate(now, QUOTA_ZONE);
+  // Legacy preflights and discovery were not included in the old ledger.
+  if (state.readBudgetTimeZone !== QUOTA_ZONE && cutoverDay && day <= cutoverDay) return dailyLimit;
   // The old ledger overwrote the earlier Mexico City date even if it still
   // overlapped the active Pacific quota. Wait out that ambiguous window.
   if (!state.readBudgetTimeZone && state.readBudgetDate !== day && state.readBudgetDate === localDate(now)) return dailyLimit;
@@ -143,7 +149,8 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
     if (state.suspendedForApproval && state.suspendedForApproval === config.reviewedPreflightSha256) return { skipped: true, suspended: true };
     const preflightFile = path.join(config.home, 'preflight.json');
     const fingerprint = configFingerprint(config);
-    if (!await exists(preflightFile) || (await readJson(preflightFile)).fingerprint !== fingerprint ||
+    const report = await exists(preflightFile) ? await readJson(preflightFile) : null;
+    if (report?.fingerprint !== fingerprint || !/^\d{4}-\d{2}-\d{2}$/.test(report.quotaDay ?? '') ||
         config.reviewedPreflightSha256 !== await fileHash(preflightFile)) throw new Error('PREFLIGHT_REVIEW_REQUIRED');
     const budgetDate = localDate(now, QUOTA_ZONE);
     const requestMayCrossReset = () => budgetDate !== localDate(
@@ -152,7 +159,8 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
     if (requestMayCrossReset()) {
       return { skipped: true, quotaResetPending: true };
     }
-    const usedBudget = reservedReadsForDay(state, now, config.maxDailyFirestoreReads);
+    const productionCutoverDay = config.projectId === PROD ? report.quotaDay : undefined;
+    const usedBudget = reservedReadsForDay(state, now, config.maxDailyFirestoreReads, productionCutoverDay);
     if (usedBudget + config.maxFirestoreReads > config.maxDailyFirestoreReads) {
       await notify(config, 'Se agotó el presupuesto diario de lecturas para respaldos.');
       return { skipped: true, dailyBudgetExhausted: true };
@@ -317,7 +325,16 @@ export async function main(args = process.argv.slice(2)) {
     try { process.kill(owner.pid, 0); throw new Error('LOCK_OWNER_RUNNING'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
     await trash(lock); return { unlocked: true };
   }
-  if (options.action === 'run') { const result = await runBackup(config, connect, new Date(), { manual: options.manual === true }); await status(config, false); return result; }
+  if (options.action === 'run') {
+    const result = await runBackup(config, connect, new Date(), { manual: options.manual === true });
+    await status(config, false);
+    if (options.manual && result.skipped) {
+      if (result.dailyBudgetExhausted) throw new Error('DAILY_READ_BUDGET_EXHAUSTED');
+      if (result.quotaResetPending) throw new Error('QUOTA_RESET_PENDING');
+      throw new Error('BACKUP_SUSPENDED');
+    }
+    return result;
+  }
   if (options.action === 'preflight') {
     await privateDirectory(config.home);
     const release = await acquireLock(config.home);
@@ -344,6 +361,17 @@ export async function main(args = process.argv.slice(2)) {
     return await restore(client, config, path.join(dir, 'payload'), info);
   } finally { try { try { if (client) await client.close(); } finally { if (supervision) await stopSupervisor(supervision); else if (dir) await trash(dir); } } finally { await release(); } }
 }
+const manualGuidance = {
+  DAILY_READ_BUDGET_EXHAUSTED: 'Revisa el consumo y espera el siguiente reinicio de cuota de California.',
+  QUOTA_RESET_PENDING: 'Vuelve a intentar después del reinicio de cuota de California.',
+  BACKUP_SUSPENDED: 'Ejecuta status y atiende la causa de suspensión antes de intentar otra captura.',
+};
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  main().then(result => { if (!result?.skipped) console.log(JSON.stringify(result, null, 2)); }).catch(error => { console.error(`Respaldos: ${safeCode(error)}. Consulta docs/BACKUPS.md.`); process.exitCode = error.message === 'LOCKED' ? 0 : 1; });
+  main().then(result => {
+    if (!result?.skipped) console.log(JSON.stringify(result, null, 2));
+  }).catch(error => {
+    const code = safeCode(error);
+    console.error(`Respaldos: ${code}. ${manualGuidance[code] ?? 'Consulta docs/BACKUPS.md.'}`);
+    process.exitCode = code === 'LOCKED' && !process.argv.includes('--manual') ? 0 : 1;
+  });
 }

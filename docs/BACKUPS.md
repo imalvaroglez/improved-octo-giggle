@@ -187,11 +187,13 @@ y el límite vigente `maxStorageBytes`. El antiguo `maxDocuments` ya no aplica.
 Copia `approvalSha256` a `reviewedPreflightSha256` después de verificar proyecto,
 destino, identidad y límites. Cualquier cambio en esa política exige volver a
 generar y revisar el reporte local. Tras actualizar desde el preflight anterior,
-conserva el estado y las reservas. Si el registro anterior ya cambió a una
-fecha de Ciudad de México posterior a la fecha vigente en California, el
-runtime reserva conservadoramente todo el presupuesto hasta el reinicio.
-Si ese día hubo preflights antiguos no contabilizados, concilia su consumo
-junto con las reservas previas o espera el siguiente día de cuota.
+detén primero el runtime anterior y conserva el estado y las reservas. Si el
+registro aún usa la contabilidad anterior, el nuevo runtime espera al
+siguiente día de cuota del Pacífico. Para recuperar en ese mismo día sólo
+se puede migrar el registro tras conciliar de forma conservadora las
+reservas, los preflights y las lecturas de descubrimiento del día. Guarda
+la evidencia local antes de activar el agente. Si falta alguna fuente de
+consumo, espera el reinicio de cuota.
 
 El runtime reserva el tope completo antes de conectarse, incluso si la captura
 falla o el proceso se interrumpe. Las páginas limitan el máximo por solicitud,
@@ -302,9 +304,11 @@ lecturas. `status` lo expone como `suspended: true`, `verificationSuspended: tru
 y `verificationFailure` con el código; la copia verificada anterior sigue siendo
 válida mientras no venza.
 
-Para reanudar: revisar el código en `status`, repetir `preflight` y aprobar de nuevo
-los límites (con nuevo `reviewedPreflightSha256`), o ejecutar una captura manual
-explícita (`run --manual`). El tope de lecturas por día también aplica al modo
+Para reanudar, revisa el código en `status`. Tras una actualización o cambio
+de política, genera y aprueba primero el nuevo preflight local. Con el
+preflight vigente, puedes ejecutar una captura manual explícita
+(`run --manual`). Si el intento omite la captura por presupuesto o suspensión,
+la CLI indica la causa y termina con un código de error. El tope de lecturas por día también aplica al modo
 manual; una recuperación manual exitosa limpia la suspensión (`suspended: false`)
 y una fallida la conserva hasta revisión. Los avisos de macOS —respaldo vencido y
 presupuesto agotado— se envían como máximo una vez cada 24 horas por tipo de aviso,
@@ -399,7 +403,8 @@ activa; no se cuenta como copia válida.
 Para actualizar: desactivar con `launchctl bootout`, comprobar que terminó el
 proceso y que no hay bloqueo; conservar config, credencial, estado y copias;
 retirar el runtime antiguo y el plist, instalar desde el nuevo commit integrado,
-repetir pruebas y activar. No actualizar código mientras se ejecuta un respaldo.
+repetir pruebas y activar. Durante la recuperación confirma
+`preserveArchives: true` en la configuración antes de cargar el agente. No actualizar código mientras se ejecuta un respaldo.
 Para desinstalar: bootout y retirar sólo plist/runtime. Las copias y claves no
 se eliminan automáticamente. Rotar credenciales y recuperar la clave del gestor
 son tareas humanas.

@@ -14,7 +14,7 @@ export function validateTarget(config, restore = false, env = process.env) {
   const emulatorKeys = Object.keys(env).filter(key => /EMULATOR/.test(key) && env[key]);
   if (config.projectId === PROD) {
     if (restore || emulatorKeys.length) throw new Error('PRODUCTION_TARGET_BLOCKED');
-    if (!config.credentials || !config.productionReadApproved) throw new Error('PRODUCTION_APPROVAL_REQUIRED');
+    if (!config.credentials || config.productionReadApproved !== true) throw new Error('PRODUCTION_APPROVAL_REQUIRED');
   } else {
     for (const [key, value] of Object.entries(hosts)) if (env[key] !== value) throw new Error('LOCAL_EMULATORS_REQUIRED');
     const aliases = { STORAGE_EMULATOR_HOST: `http://${hosts.FIREBASE_STORAGE_EMULATOR_HOST}`, FIREBASE_EMULATOR_HUB: config.localVerification === true ? '127.0.0.1:14400' : '127.0.0.1:4400', FIREBASE_FIRESTORE_EMULATOR_ADDRESS: hosts.FIRESTORE_EMULATOR_HOST };
