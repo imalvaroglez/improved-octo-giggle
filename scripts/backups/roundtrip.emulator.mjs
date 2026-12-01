@@ -66,7 +66,11 @@ test('complete encrypted backup restores raw Firestore, orphan descendants, Auth
   assert((await fetch(`http://${EMULATORS.FIREBASE_AUTH_EMULATOR_HOST}/emulator/v1/projects/${DEV}/accounts`, { method: 'DELETE' })).ok);
   await client.bucket.deleteFiles();
   const restored = await restore(client, config, output, info); assert(restored.verified);
-  const docs = await client.documents(); assert.equal(docs.length, 504); assert(!docs.some(d => d.path === 'missing/parent'));
+  const docs = await client.documents();
+  const paths = ['stores/fixture', 'users/fixture-owner', 'missing/parent%?#/children/child',
+    ...Array.from({ length: 501 }, (_, i) => `pages/p${String(i).padStart(4, '0')}`)];
+  assert.deepEqual(docs.map(doc => doc.path).sort(), paths.sort());
+  assert.equal(docs.find(doc => doc.path === 'missing/parent%?#/children/child').fields.child.stringValue, 'orphan parent is absent');
   assert.equal(docs.find(d => d.path === 'stores/fixture').fields.integer.integerValue, '9223372036854775807');
   const store = docs.find(d => d.path === 'stores/fixture');
   assert.equal(store.fields.ownerUid.stringValue, 'fixture-owner');

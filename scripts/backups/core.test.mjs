@@ -126,9 +126,9 @@ test('quota dates follow Pacific time and retain overlapping legacy reservations
 test('new accounting cannot resume an unverified production quota day after a legacy preflight', () => {
   const during = new Date('2026-12-01T20:00:00Z');
   const previous = { readBudgetDate: '2026-12-01', reservedReads: 6000 };
-  assert.equal(reservedReadsForDay(previous, during, 10000, '2026-12-01'), 10000);
-  assert.equal(reservedReadsForDay({ ...previous, readBudgetTimeZone: 'America/Los_Angeles' }, during, 10000, '2026-12-01'), 6000);
-  assert.equal(reservedReadsForDay(previous, new Date('2026-12-02T14:00:00Z'), 10000, '2026-12-01'), 0);
+  assert.equal(reservedReadsForDay(previous, during, 10000, true), 10000);
+  assert.equal(reservedReadsForDay({ ...previous, readBudgetTimeZone: 'America/Los_Angeles' }, during, 10000, true), 6000);
+  assert.equal(reservedReadsForDay(previous, new Date('2026-12-02T14:00:00Z'), 10000, true), 10000);
 });
 
 test('Firestore rejects an unexpected skipped result instead of certifying an incomplete page', async t => {

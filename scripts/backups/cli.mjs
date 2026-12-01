@@ -98,7 +98,7 @@ function configFingerprint(config) {
 }
 export async function preflight(config) {
   const policy = budgetPolicy(config);
-  if (config.projectId === PROD) validateTarget(config);
+  if (config.projectId === PROD) validateTarget(config, false, {}); // Offline check. run validates its actual environment.
   const checkedAt = new Date();
   const report = {
     checkedAt: checkedAt.toISOString(), fingerprint: configFingerprint(config), projectId: config.projectId,
@@ -108,10 +108,10 @@ export async function preflight(config) {
   await atomicJson(path.join(config.home, 'preflight.json'), report);
   return report;
 }
-export function reservedReadsForDay(state, now, dailyLimit, cutoverDay) {
+export function reservedReadsForDay(state, now, dailyLimit, requireAuditedLedger = false) {
   const day = localDate(now, QUOTA_ZONE);
   // Legacy preflights and discovery were not included in the old ledger.
-  if (state.readBudgetTimeZone !== QUOTA_ZONE && cutoverDay && day <= cutoverDay) return dailyLimit;
+  if (requireAuditedLedger && state.readBudgetTimeZone !== QUOTA_ZONE) return dailyLimit;
   // The old ledger overwrote the earlier Mexico City date even if it still
   // overlapped the active Pacific quota. Wait out that ambiguous window.
   if (!state.readBudgetTimeZone && state.readBudgetDate !== day && state.readBudgetDate === localDate(now)) return dailyLimit;
@@ -146,7 +146,12 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
     if (verificationRetryBlocked(state, config, manual)) return { skipped: true, suspended: true, verificationReviewRequired: true };
     validateTarget(config);
     const recoveryProof = await recoveryKeyProof(config);
-    if (state.suspendedForApproval && state.suspendedForApproval === config.reviewedPreflightSha256) return { skipped: true, suspended: true };
+    if (state.suspendedForApproval && state.suspendedForApproval === config.reviewedPreflightSha256) {
+      const priorLimit = state.approvalFailure ?? state.lastError;
+      const reason = ['FIRESTORE_READ_LIMIT_EXCEEDED', 'STORAGE_LIMIT_EXCEEDED', 'DOCUMENT_LIMIT_EXCEEDED'].includes(priorLimit)
+        ? priorLimit : 'BACKUP_SUSPENDED';
+      return manual ? { skipped: true, suspended: true, reason } : { skipped: true, suspended: true };
+    }
     const preflightFile = path.join(config.home, 'preflight.json');
     const fingerprint = configFingerprint(config);
     const report = await exists(preflightFile) ? await readJson(preflightFile) : null;
@@ -159,8 +164,11 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
     if (requestMayCrossReset()) {
       return { skipped: true, quotaResetPending: true };
     }
-    const productionCutoverDay = config.projectId === PROD ? report.quotaDay : undefined;
-    const usedBudget = reservedReadsForDay(state, now, config.maxDailyFirestoreReads, productionCutoverDay);
+    if (config.projectId === PROD && state.readBudgetTimeZone !== QUOTA_ZONE) {
+      await notify(config, 'Falta conciliar el presupuesto de lecturas durante la actualización.');
+      return { skipped: true, quotaMigrationRequired: true };
+    }
+    const usedBudget = reservedReadsForDay(state, now, config.maxDailyFirestoreReads, config.projectId === PROD);
     if (usedBudget + config.maxFirestoreReads > config.maxDailyFirestoreReads) {
       await notify(config, 'Se agotó el presupuesto diario de lecturas para respaldos.');
       return { skipped: true, dailyBudgetExhausted: true };
@@ -214,12 +222,19 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
         catch (error) { error.verificationFailure = true; throw error; }
         await stopSupervisor(supervision); supervision = undefined; verificationRoot = undefined; workspace = undefined;
         return receipt;
+      }).catch(error => {
+        if (!error.verificationFailure && ['EPERM', 'EACCES'].includes(error.code)) throw new Error('ARCHIVE_ACCESS_DENIED');
+        throw error;
       });
       verification.archive = name;
       verification.recoveryRecipient = recoveryProof.recipient; verification.recoveryRecipientVerified = true;
       const next = { ...clearVerificationFailure(state), lastSuccess: new Date().toISOString(), lastScheduledDate: manual ? lastScheduledDate : dueDate(now), lastRunKind: manual ? 'manual' : 'scheduled', lastArchive: name, bytes: encryptedBytes, sha256: encryptedSha256, cloudAvailability: 'not-verified', verification, usage: details.usage, ownedArchives: [...new Set([...state.ownedArchives, name])], lastError: null, suspendedForApproval: null, approvalFailure: null };
       await atomicJson(stateFile, next); // Commit success before retention; failures cannot erase the previous backup.
-      const retention = (manual || config.preserveArchives !== false) ? { ownedNames: next.ownedArchives, retentionError: next.lastRetentionError ?? null } : await pruneTolerant(config.destination, next.ownedArchives);
+      // Production retention resumes after the independent cloud proof is available.
+      const preserve = config.projectId === PROD || manual || config.preserveArchives !== false;
+      const retention = preserve
+        ? { ownedNames: next.ownedArchives, retentionError: next.lastRetentionError ?? null }
+        : await pruneTolerant(config.destination, next.ownedArchives);
       next.ownedArchives = retention.ownedNames; next.lastRetentionError = retention.retentionError;
       await atomicJson(stateFile, next);
       return { completed: true, mode: next.lastRunKind, lastScheduledDate: next.lastScheduledDate, archive: name, bytes: next.bytes, verification, cloudAvailability: next.cloudAvailability, usage: next.usage, retentionError: retention.retentionError };
@@ -331,7 +346,8 @@ export async function main(args = process.argv.slice(2)) {
     if (options.manual && result.skipped) {
       if (result.dailyBudgetExhausted) throw new Error('DAILY_READ_BUDGET_EXHAUSTED');
       if (result.quotaResetPending) throw new Error('QUOTA_RESET_PENDING');
-      throw new Error('BACKUP_SUSPENDED');
+      if (result.quotaMigrationRequired) throw new Error('QUOTA_MIGRATION_REQUIRED');
+      throw new Error(result.reason ?? 'BACKUP_SUSPENDED');
     }
     return result;
   }
@@ -364,6 +380,10 @@ export async function main(args = process.argv.slice(2)) {
 const manualGuidance = {
   DAILY_READ_BUDGET_EXHAUSTED: 'Revisa el consumo y espera el siguiente reinicio de cuota de California.',
   QUOTA_RESET_PENDING: 'Vuelve a intentar después del reinicio de cuota de California.',
+  QUOTA_MIGRATION_REQUIRED: 'Completa la conciliación local de lecturas descrita en docs/BACKUPS.md.',
+  STORAGE_LIMIT_EXCEEDED: 'Consulta el límite de bytes y el consumo de Storage antes de reintentar.',
+  FIRESTORE_READ_LIMIT_EXCEEDED: 'Revisa el consumo del respaldo y el margen de lecturas antes de reintentar.',
+  DOCUMENT_LIMIT_EXCEEDED: 'Actualiza y revisa el preflight local para usar la política de lecturas vigente.',
   BACKUP_SUSPENDED: 'Ejecuta status y atiende la causa de suspensión antes de intentar otra captura.',
 };
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

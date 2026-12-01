@@ -188,12 +188,16 @@ Copia `approvalSha256` a `reviewedPreflightSha256` después de verificar proyect
 destino, identidad y límites. Cualquier cambio en esa política exige volver a
 generar y revisar el reporte local. Tras actualizar desde el preflight anterior,
 detén primero el runtime anterior y conserva el estado y las reservas. Si el
-registro aún usa la contabilidad anterior, el nuevo runtime espera al
-siguiente día de cuota del Pacífico. Para recuperar en ese mismo día sólo
-se puede migrar el registro tras conciliar de forma conservadora las
-reservas, los preflights y las lecturas de descubrimiento del día. Guarda
-la evidencia local antes de activar el agente. Si falta alguna fuente de
-consumo, espera el reinicio de cuota.
+registro aún usa la contabilidad anterior, la captura queda bloqueada hasta
+conciliarlo. Para recuperar el mismo día, reúne las reservas previas, todos
+los preflights, listados y lecturas de descubrimiento de la ventana de cuota.
+Si la evidencia es incompleta, espera al siguiente día de cuota con el
+runtime anterior detenido. En ambos casos, sólo después de documentar la
+conciliación, migra `readBudgetDate` a la fecha vigente de California,
+`readBudgetTimeZone` a `America/Los_Angeles` y `reservedReads` al consumo
+conservador conciliado. Conserva el resto del estado y su copia previa.
+Una instalación nueva inicializa el registro con el consumo comprobado.
+El agente vuelve a contabilizar automáticamente cada día a partir de ese corte.
 
 El runtime reserva el tope completo antes de conectarse, incluso si la captura
 falla o el proceso se interrumpe. Las páginas limitan el máximo por solicitud,
@@ -207,11 +211,12 @@ lecturas facturables. [Facturación](https://firebase.google.com/docs/firestore/
 y [métricas](https://firebase.google.com/docs/firestore/monitor-usage).
 
 ```sh
-node "$HOME/Library/Application Support/Store OS Backups/runtime/scripts/backups/cli.mjs" run
 node "$HOME/Library/Application Support/Store OS Backups/runtime/scripts/backups/cli.mjs" status
 ```
 
-Para una copia extraordinaria solicitada explícitamente:
+En una instalación nueva, inicializa una sola vez con `run` sin argumentos.
+Después, `launchd` inicia el ciclo programado con ese comando. En una
+instalación existente, usa el modo manual para recuperarte antes del ciclo:
 
 ```sh
 node "$HOME/Library/Application Support/Store OS Backups/runtime/scripts/backups/cli.mjs" run --manual
@@ -223,10 +228,9 @@ primero mediante `run` normal. Esto mantiene compatibilidad con el runtime
 programado anterior. Omite únicamente la
 comprobación de que el ciclo diario ya se cumplió; conserva presupuesto,
 bloqueo, cifrado, prueba de recuperación y límites. Conserva todas las copias
-durante la ejecución manual. La configuración anterior y
-`preserveArchives: true` conservan también todas las copias en el ciclo
-programado. Cuando la recuperación quede verificada, configura
-`preserveArchives: false` para volver a la retención periódica. Registra la copia
+durante la ejecución manual. Esta versión conserva todas las copias productivas
+también en el ciclo programado. La poda automática de producción vuelve cuando
+exista comprobación independiente de subida e integridad. Registra la copia
 como manual sin adelantar `lastScheduledDate`: la ejecución nocturna sigue
 pendiente. No borrar el estado ni alterar el reloj para forzar una copia.
 
