@@ -2092,11 +2092,11 @@ export function projectPublicProductSummary(
     name: product.name,
     sku: product.sku ?? null, // public (Clave); the cart line needs it for the WhatsApp order
     publicDescription: product.publicDescription ?? null,
+    // #547 (PO opción C, 1-dic): the summary carries ONLY the principal image
+    // — the gallery lives in the detail doc, which the storefront already
+    // fetches when a piece opens. Cards and the hero read imageUrl (with the
+    // summary-images path kept as a legacy fallback for older projections).
     imageUrl: primaryImage(product),
-    images: [...(product.images ?? [])]
-      .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.order - b.order)
-      .slice(0, 5)
-      .map(({ url, alt, width, height }) => ({ url, alt: alt ?? null, width: width ?? null, height: height ?? null })),
     availability: publicAvailabilityValue({ availability: product.availability, stockSignal: publicStockSignal(product) }, pricing?.type),
     finish: product.finish ?? null,
     isFeatured: product.isFeatured ?? false,

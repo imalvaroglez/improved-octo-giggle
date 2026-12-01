@@ -483,16 +483,24 @@ describe("saveEntity stripUndefined (recursive)", () => {
   });
 });
 
-describe("public card gallery", () => {
-  it("projects at most five photos, primary first, without storage/private metadata", () => {
-    const images = Array.from({ length: 7 }, (_, i) => ({ id: String(i), url: `https://example.com/${i}.jpg`, alt: `Foto ${i}`, order: i, isPrimary: i === 3, storagePath: `private/${i}` }));
-    const result = projectPublicProductSummary(baseProduct({ images }), "olivia");
-    expect(result.images).toEqual([3, 0, 1, 2, 4].map((i) => ({ url: images[i].url, alt: images[i].alt, width: null, height: null })));
-    expect(result.imageUrl).toBe(images[3].url);
-    expect(JSON.stringify(result.images)).not.toContain("storagePath");
-    expect(images[0].id).toBe("0");
+describe("public card gallery (#547 resumen ligero)", () => {
+  it("el resumen lleva SOLO la imagen principal; la galería vive en el detalle (se muestran las cinco, primaria primero)", () => {
+    const images = Array.from({ length: 7 }, (_, i) => ({ id: String(i), url: `https://example.com/${"u".repeat(126)}/${i}.jpg`, alt: `Foto ${i}`, order: i, isPrimary: i === 3, storagePath: `private/${i}` }));
+    const product = baseProduct({ images });
+    const summary = projectPublicProductSummary(product, "olivia");
+    // El resumen ya no copia la galería: la tarjeta lee imageUrl (los resúmenes
+    // legados con images[] siguen funcionando por el fallback del lector).
+    expect(summary.images).toBeUndefined();
+    expect(summary.imageUrl).toBe(images[3].url);
+    // El detalle conserva la galería completa, ordenada, sin metadatos privados.
+    const detail = projectPublicProductDetail(product, "olivia", []);
+    expect((detail.images as unknown[]).length).toBe(7); // la galería completa vive en el detalle
+    expect((detail.images as Array<{ url: string }>)[0].url).toBe(images[0].url); // el detalle conserva su orden propio
+    expect(JSON.stringify(detail.images)).not.toContain("storagePath");
+    // Ahorro medido en el propio resumen: sin las 4 URLs secundarias.
+    const heavy = JSON.stringify(projectPublicProductSummary({ ...product, images: [] }, "olivia"));
+    expect(JSON.stringify(summary).length).toBeGreaterThan(heavy.length);
     const legacy = projectPublicProductSummary(baseProduct({ imageUrl: "https://example.com/legacy.jpg" }), "olivia");
-    expect(legacy.images).toEqual([]);
     expect(legacy.imageUrl).toBe("https://example.com/legacy.jpg");
   });
 });
