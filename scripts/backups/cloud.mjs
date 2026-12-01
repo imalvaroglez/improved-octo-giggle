@@ -5,7 +5,9 @@ import path from 'node:path';
 import { VERIFICATION_EMULATORS } from './verification.mjs';
 import { realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { DEFAULT_HOME, DEV, PROD, fileHash, json, privateDirectory, readJson, sha256 } from './core.mjs';
+import { DEFAULT_HOME, DEV, PROD, fileHash, json, readJson, sha256 } from './core.mjs';
+import { captureStorage, storageInventory } from './storage-cache.mjs';
+import { createStorageSource } from './storage-source.mjs';
 
 export const EMULATORS = { FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080', FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099', FIREBASE_STORAGE_EMULATOR_HOST: '127.0.0.1:9199' };
 export function validateTarget(config, restore = false, env = process.env) {
@@ -56,6 +58,12 @@ export async function connect(config, restore = false) {
   const app = initializeApp({ projectId: config.projectId, storageBucket: config.bucket, ...(credential ? { credential } : {}) }, `backup-${Date.now()}`);
   const auth = getAuth(app); const bucket = getStorage(app).bucket();
   const hosts = config.localVerification === true ? VERIFICATION_EMULATORS : EMULATORS;
+  const storage = createStorageSource({
+    endpoint: config.projectId === DEV ? `http://${hosts.FIREBASE_STORAGE_EMULATOR_HOST}/storage/v1` : 'https://storage.googleapis.com/storage/v1',
+    bucket: config.bucket,
+    getHeaders: async () => ({ Authorization: `Bearer ${credential ? (await credential.getAccessToken()).access_token : 'owner'}` }),
+    crc32c: () => bucket.crc32cGenerator(),
+  });
   const base = config.projectId === DEV ? `http://${hosts.FIRESTORE_EMULATOR_HOST}/v1` : 'https://firestore.googleapis.com/v1';
   const root = `projects/${config.projectId}/databases/(default)/documents`;
   async function request(url, body, method = body ? 'POST' : 'GET', beforeDispatch = () => {}) {
@@ -118,12 +126,7 @@ export async function connect(config, restore = false) {
     if (hashConfig?.algorithm !== 'SCRYPT' || !hashConfig.signerKey || hashConfig.rounds === undefined || hashConfig.memoryCost === undefined) throw new Error('AUTH_HASH_CONFIG_REQUIRED');
     return { hashConfig };
   }
-  async function files() {
-    const result = []; let query = { autoPaginate: false, maxResults: 500 };
-    do { const [files, next] = await bucket.getFiles(query); for (const file of files) result.push(file.metadata); query = next; } while (query);
-    return result;
-  }
-  return { auth, bucket, request, documents, users, files, authConfig, root, base, close: () => deleteApp(app) };
+  return { auth, bucket, request, documents, users, files: storage.list, storage, authConfig, root, base, close: () => deleteApp(app) };
 }
 export function validateUsers(users, emulator = false) {
   const ids = new Set();
@@ -132,7 +135,7 @@ export function validateUsers(users, emulator = false) {
     if (!emulator && user.providerData?.some(p => p.providerId === 'password') && !user.passwordHash) throw new Error('AUTH_PASSWORD_HASH_REQUIRED');
   }
 }
-export async function capture(client, config, dir, now = () => new Date().toISOString()) {
+export async function capture(client, config, dir, now = () => new Date().toISOString(), { inventory, cache, recycle } = {}) {
   const intervals = {}; const counts = {};
   intervals.firestore = { startedAt: now() };
   const docs = await client.documents(); await json(path.join(dir, 'firestore.json'), docs);
@@ -141,20 +144,14 @@ export async function capture(client, config, dir, now = () => new Date().toISOS
   const hash = await client.authConfig(); const users = await client.users(); validateUsers(users, config.projectId === DEV);
   await json(path.join(dir, 'auth.json'), users); await json(path.join(dir, 'auth-config.json'), hash);
   intervals.auth.finishedAt = now(); counts.users = users.length;
-  intervals.storage = { startedAt: now() }; await privateDirectory(path.join(dir, 'objects'));
-  const objects = []; let bytes = 0;
-  for (const metadata of await client.files()) {
-    const object = sha256(metadata.name);
-    const output = path.join(dir, 'objects', object);
-    // Pin generation: replacement during capture must not silently change the captured object.
-    await client.bucket.file(metadata.name, { generation: metadata.generation }).download({ destination: output, validation: 'crc32c', decompress: false });
-    if ((await stat(output)).size !== Number(metadata.size)) throw new Error('STORAGE_SIZE_MISMATCH');
-    const digest = await fileHash(output);
-    objects.push({ metadata, object, sha256: digest }); bytes += Number(metadata.size);
-  }
-  await json(path.join(dir, 'storage.json'), objects);
-  intervals.storage.finishedAt = now(); counts.objects = objects.length; counts.storageBytes = bytes;
-  return { intervals, counts };
+  intervals.storage = { startedAt: now() };
+  inventory ??= storageInventory(await client.files(), config.maxStorageBytes);
+  const download = client.storage?.download;
+  const { objects, storageBytes, cacheHits, checkpoint } = await captureStorage(dir, inventory, { download, cache, recycle });
+  intervals.storage.finishedAt = now();
+  counts.objects = objects;
+  counts.storageBytes = storageBytes;
+  return { intervals, counts, storageCacheHits: cacheHits, storageCheckpoint: checkpoint };
 }
 export function remapFields(fields, source, target) {
   const from = `projects/${source}/databases/(default)/documents/`;
