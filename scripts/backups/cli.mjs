@@ -9,6 +9,7 @@ import { acquireLock, assertRecipient, atomicJson,  command, DEFAULT_DESTINATION
 import { cleanupStaleWorkspaces, startSupervisor, stopSupervisor, supervisedCommand } from './supervisor.mjs';
 import { checkRecoveryIdentity, recoveryKeyProof, checkVerificationRuntime, hasVerifiedBackup, temporaryIdentity, verifyCandidate } from './verification.mjs';
 import { capture, connect, restore, validateTarget } from './cloud.mjs';
+import { beginCaptureAttempt, finishCaptureAttempt } from './capture-attempt.mjs';
 import { openStorageCache, storageInventory } from './storage-cache.mjs';
 
 export function parseArgs(args) {
@@ -69,6 +70,9 @@ export function clearVerificationFailure(state) {
 }
 async function notify(config, message) {
   if (process.platform === 'darwin' && config.notifications !== false) {
+    const health = await readJson(path.join(config.home, 'health.json')).catch(() => null);
+    const checkedAgo = Date.now() - Date.parse(health?.summary?.checkedAt);
+    if (checkedAgo >= 0 && checkedAgo <= 8 * 60000 && health.notification?.enabled === true && !health.notification.error) return;
     const noticeFile = path.join(config.home, 'notice.json');
     const previous = await exists(noticeFile) ? await readJson(noticeFile) : {};
     const decision = notificationDecision(previous, message, Date.now());
@@ -133,13 +137,15 @@ function scheduledCheckpoint(state) {
   if (hasVerifiedBackup(state) && state.lastRunKind !== 'manual') return dueDate(new Date(state.lastSuccess));
   return null;
 }
-export async function runBackup(config, clientFactory = connect, now = new Date(), { manual = false } = {}) {
+export async function runBackup(config, clientFactory = connect, now = new Date(), { manual = false, lock = acquireLock } = {}) {
   await privateDirectory(config.home);
   const stateFile = path.join(config.home, 'state.json');
   const attemptStartedAt = Date.now();
   let release;
-  try { release = await acquireLock(config.home); } catch (error) { await status(config, false); throw error; }
+  try { release = await lock(config.home); } catch (error) { await status(config, false); throw error; }
   let dir; let client; let verificationRoot; let workspace; let supervision; let storageAttempt;
+  let attempt;
+  let outcome = 'failed';
   try {
     await cleanupStaleWorkspaces(config.home);
     let state = await stateFor(config.home);
@@ -150,12 +156,17 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
     const lastScheduledDate = scheduledCheckpoint(state);
     // Extra copies require a prior scheduled success: an old installed runtime
     // must never fall back to the manual lastSuccess and skip tonight.
-    if (manual && (!hasVerifiedBackup(state) || !lastScheduledDate)) throw new Error('INITIAL_SCHEDULE_REQUIRED');
     if (!manual && hasVerifiedBackup(state) && lastScheduledDate && dueDate(now) <= lastScheduledDate) return { skipped: true };
-    if (verificationRetryBlocked(state, config, manual)) return { skipped: true, suspended: true, verificationReviewRequired: true };
+    attempt = await beginCaptureAttempt(config.home, new Date(), manual, now);
+    if (manual && (!hasVerifiedBackup(state) || !lastScheduledDate)) throw new Error('INITIAL_SCHEDULE_REQUIRED');
+    if (verificationRetryBlocked(state, config, manual)) {
+      outcome = 'suspended';
+      return { skipped: true, suspended: true, verificationReviewRequired: true };
+    }
     validateTarget(config);
     const recoveryProof = await recoveryKeyProof(config);
     if (state.suspendedForApproval && state.suspendedForApproval === config.reviewedPreflightSha256) {
+      outcome = 'suspended';
       const priorLimit = state.approvalFailure ?? state.lastError;
       const reason = ['FIRESTORE_READ_LIMIT_EXCEEDED', 'STORAGE_LIMIT_EXCEEDED', 'DOCUMENT_LIMIT_EXCEEDED'].includes(priorLimit)
         ? priorLimit : 'BACKUP_SUSPENDED';
@@ -171,15 +182,18 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
       new Date(now.getTime() + Date.now() - attemptStartedAt + FIRESTORE_REQUEST_TIMEOUT_MS), QUOTA_ZONE,
     );
     if (requestMayCrossReset()) {
+      outcome = 'budget';
       return { skipped: true, quotaResetPending: true };
     }
     if (config.projectId === PROD && state.readBudgetTimeZone !== QUOTA_ZONE) {
+      outcome = 'budget';
       await atomicJson(stateFile, { ...state, lastFailure: new Date().toISOString(), lastError: 'QUOTA_MIGRATION_REQUIRED' });
       await notify(config, 'Falta conciliar el presupuesto de lecturas durante la actualización.');
       return { skipped: true, quotaMigrationRequired: true };
     }
     const usedBudget = reservedReadsForDay(state, now, config.maxDailyFirestoreReads, config.projectId === PROD);
     if (usedBudget + config.maxFirestoreReads > config.maxDailyFirestoreReads) {
+      outcome = 'budget';
       await notify(config, 'Se agotó el presupuesto diario de lecturas para respaldos.');
       return { skipped: true, dailyBudgetExhausted: true };
     }
@@ -222,10 +236,10 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
     details.firestoreReadTime = readTime;
     details.usage = {
       firestoreReads,
-      storageDownloadedObjects: storageAttempt?.usage.downloadedObjects ?? 0,
-      storageDownloadedBytes: storageAttempt?.usage.downloadedBytes ?? 0,
-      storageListRequests: storageAttempt?.usage.listRequests ?? 0,
-      storageGetRequests: storageAttempt?.usage.getRequests ?? 0,
+      storageDownloadedObjects: client.storage?.usage.downloadedObjects ?? 0,
+      storageDownloadedBytes: client.storage?.usage.downloadedBytes ?? 0,
+      storageListRequests: client.storage?.usage.listRequests ?? 0,
+      storageGetRequests: client.storage?.usage.getRequests ?? 0,
       storageCacheHits,
     };
     details.intervals.firestore.startedAt = captureStartedAt;
@@ -264,6 +278,7 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
         : await pruneTolerant(config.destination, next.ownedArchives);
       next.ownedArchives = retention.ownedNames; next.lastRetentionError = retention.retentionError;
       await atomicJson(stateFile, next);
+      outcome = 'completed';
       return { completed: true, mode: next.lastRunKind, lastScheduledDate: next.lastScheduledDate, archive: name, bytes: next.bytes, verification, cloudAvailability: next.cloudAvailability, usage: next.usage, storageCacheCleanupError: next.storageCacheCleanupError, retentionError: retention.retentionError };
     } finally { await trash(encrypted); }
   } catch (error) {
@@ -272,7 +287,16 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
     await notify(config, 'El respaldo falló. Revisa el estado local.');
     throw error;
   } finally {
-    try { try { if (client) await client.close(); } finally { try { if (supervision) await stopSupervisor(supervision); } finally { if (workspace) await trash(workspace); } } } finally { await release(); }
+    try {
+      try { if (client) await client.close(); }
+      finally {
+        try { if (supervision) await stopSupervisor(supervision); }
+        finally { if (workspace) await trash(workspace); }
+      }
+    } finally {
+      try { if (attempt) await finishCaptureAttempt(config.home, attempt, outcome); }
+      finally { await release(); }
+    }
   }
 }
 export function safeCode(error) {
@@ -351,8 +375,7 @@ export async function status(config, checkIntegrity = true, now = new Date()) {
     lastScheduledDate, scheduleDue: !lastScheduledDate || lastDueDate > lastScheduledDate,
     nextScheduled: { date: nextDate, time: '21:00', timeZone: ZONE },
     readBudgetDate: state.readBudgetDate ?? null, reservedReads: state.reservedReads ?? 0,
-    usage: state.usage ?? null, lastStorageAttempt: state.lastStorageAttempt ?? null,
-    storageCacheCleanupError: state.storageCacheCleanupError ?? null, cloudAvailability: 'not-verified',
+    usage: state.usage ?? null, cloudAvailability: 'not-verified',
     locked: await exists(path.join(config.home, 'run.lock')),
   };
 }

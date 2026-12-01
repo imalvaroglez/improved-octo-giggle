@@ -2,8 +2,9 @@
 
 Herramienta interna para Firestore, Firebase Auth y Storage. No cambia la app ni
 instala tareas al hacer merge. Refs #182. Su aceptación operativa requiere una
-copia real restaurada por el propio script, confirmación de subida a iCloud y
-una ejecución programada.
+copia real restaurada por el propio script y una ejecución programada. El
+supervisor de #649 añade comprobación de subida y un ensayo mensual de
+recuperación desde iCloud.
 
 ## Papelera y alcance de aceptación
 
@@ -14,12 +15,8 @@ no se vacía automáticamente. La custodia y el vaciado quedan bajo control huma
 La retención limita archivos en la carpeta activa, no el espacio total de la Papelera.
 Mantener FileVault y acceso protegido también para este material.
 
-El runtime registra la restauración local. Mientras se integra el supervisor,
-confirmar el archivo final con el estado de subida de Foundation y verificar
-su SHA-256 desde la sesión de `launchd`. El comando `status` aún presenta
-`cloudAvailability: not-verified` porque esa comprobación es externa al runtime.
-El ensayo de recuperación mensual debe descargar la copia desde iCloud web o
-un segundo dispositivo.
+`cloudAvailability` en la CLI de captura conserva su valor histórico
+`not-verified`. Consultar la evidencia de subida en el estado del supervisor.
 
 ## Decisiones y límites
 
@@ -62,8 +59,10 @@ un segundo dispositivo.
   SCRYPT. No incluye sesiones activas, credenciales OAuth de proveedores ni
   configuración de infraestructura externa. Configurar proveedores/dominios de
   Auth e IAM sigue siendo una tarea humana en una recuperación real.
-- iCloud sincroniza también borrados. El estado local **no demuestra** que exista
-  copia remota. Esta instalación no certifica sincronización con APIs privadas de Apple.
+- iCloud sincroniza también borrados. El supervisor consulta los indicadores
+  públicos de Foundation para confirmar la subida. La descarga desde otro
+  dispositivo comprueba que la copia se puede recuperar fuera de la Mac.
+  [Indicadores de iCloud en Foundation](https://developer.apple.com/documentation/foundation/urlresourcevalues/ubiquitousitemisuploaded).
 - Sólo se restaura en emuladores locales vacíos. No existe comando para restaurar
   producción. No usar datos reales para pruebas en dev remoto ni publicarlos en Git.
 
@@ -133,10 +132,11 @@ y [exportación administrada](https://cloud.google.com/firestore/native/docs/man
    ```
 
    Instala código y dependencias fijadas por `package-lock.json` en
-   `~/Library/Application Support/Store OS Backups/runtime`, más el plist en
-   `~/Library/LaunchAgents/mx.store-os.backups.plist`. No activa `launchd`, no
-   instala credenciales, no genera claves, no conecta a producción y no depende
-   de la supervivencia del worktree. Conserva dependencias de desarrollo porque
+   `~/Library/Application Support/Store OS Backups/runtime`. Incluye el
+   lector de Foundation, que usa el `osascript` de macOS, y prepara los plists `mx.store-os.backups.plist` y
+   `mx.store-os.backups.health.plist` en `~/Library/LaunchAgents`. Una persona
+   activa ambos agentes tras revisar la configuración. El runtime funciona
+   independientemente del worktree. Conserva dependencias de desarrollo porque
    `firebase-admin` ya vive en ese grupo del lock; ignora scripts de instalación.
 8. Recuperar una vez la identidad privada desde el gestor a un temporal privado
    fuera de Git/iCloud y comprobar que corresponde al destinatario configurado:
@@ -228,9 +228,11 @@ primero mediante `run` normal. Esto mantiene compatibilidad con el runtime
 programado anterior. Omite únicamente la
 comprobación de que el ciclo diario ya se cumplió; conserva presupuesto,
 bloqueo, cifrado, prueba de recuperación y límites. Conserva todas las copias
-durante la ejecución manual. Esta versión conserva todas las copias productivas
-también en el ciclo programado. La poda automática de producción vuelve cuando
-exista comprobación independiente de subida e integridad. Registra la copia
+durante la ejecución manual. El supervisor puede aplicar la retención de
+producción después de comprobar la subida y la integridad de la copia actual.
+Conserva todas las copias durante la recuperación. Cuando quede verificada,
+configura `preserveArchives: false` si deseas reactivar la retención
+programada. El estado del supervisor registra su resultado. Registra la copia
 como manual sin adelantar `lastScheduledDate`: la ejecución nocturna sigue
 pendiente. No borrar el estado ni alterar el reloj para forzar una copia.
 
@@ -314,17 +316,18 @@ preflight vigente, puedes ejecutar una captura manual explícita
 (`run --manual`). Si el intento omite la captura por presupuesto o suspensión,
 la CLI indica la causa y termina con un código de error. El tope de lecturas por día también aplica al modo
 manual; una recuperación manual exitosa limpia la suspensión (`suspended: false`)
-y una fallida la conserva hasta revisión. Los avisos de macOS —respaldo vencido y
-presupuesto agotado— se envían como máximo una vez cada 24 horas por tipo de aviso,
-aunque alternen.
+y una fallida la conserva hasta revisión. El supervisor registra la suspensión,
+el presupuesto y las demás incidencias de captura aun si `run` termina con error.
 
 ## Recuperación comprobable
 
-1. Descargar un archivo `.age` desde iCloud web o un segundo dispositivo; no usar
-   la misma ruta sincronizada como prueba. Comparar SHA-256 con el estado local.
-   Conservar evidencia sanitizada de fecha, archivo, tamaño y hash. `status`
-   seguirá indicando `cloudAvailability: not-verified`; la verificación externa
-   es un registro humano, no una suposición automática.
+1. Cada mes, y antes de cambios de esquema importantes, descargar un archivo
+   `.age` desde iCloud web o un segundo dispositivo. Comparar su SHA-256 con el
+   hash esperado del comprobante privado de la Mac. Guardar el resultado y la
+   fecha del ensayo en un registro local privado. Mantener nombre del archivo,
+   ruta, hash y tamaño fuera de registros públicos. Si falla la descarga o la
+   comparación, dejar la corroboración externa como fallida y revisar la subida.
+   El heartbeat de Foundation nunca sustituye este ensayo.
 2. Recuperar la identidad privada del gestor en un temporal protegido **fuera de
    iCloud y Git**. Crear configuración de prueba local separada con proyecto
    `store-os-dev`, bucket `store-os-dev.firebasestorage.app`, `home` temporal,
@@ -362,22 +365,98 @@ aunque alternen.
    `authPasswordLoginVerified` será `false`. La prueba sintética sí comprueba su
    propio inicio de sesión. Una recuperación real de cuentas exige un ensayo
    humano específico autorizado; no se declara verificada por el emulador.
-6. Detener emuladores y enviar sus temporales y la identidad privada de prueba a la Papelera.
-   Mantener sólo reporte sin PII y archivos cifrados. Repetir mensualmente y antes
-   de cambios de esquema importantes.
+6. Registrar duración de la descarga, obtención de la clave, restauración y
+   comprobaciones de uso, además del tiempo total hasta recuperar el acceso.
+   Comparar el total con el objetivo de recuperación (RTO) vigente. El
+   `durationMs` del comprobante automático mide sólo el verificador, incluido
+   el arranque de sus emuladores. Detener emuladores y enviar sus temporales e
+   identidad privada de prueba a la Papelera. Mantener sólo el reporte privado
+   y los archivos cifrados.
 
 ## Activación, observación y mantenimiento
 
 Tras verificar el primer respaldo local:
 
 ```sh
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/mx.store-os.backups.health.plist"
+launchctl print "gui/$(id -u)/mx.store-os.backups.health"
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/mx.store-os.backups.plist"
 launchctl print "gui/$(id -u)/mx.store-os.backups"
 ```
 
 Guardar evidencia de la **primera ejecución programada** correcta, con fecha,
 conteos y comprobación de su archivo. Hasta entonces, #182 no tiene aceptación
-operativa. Autorizar notificaciones de la terminal si macOS las bloquea.
+operativa. Para probar el supervisor en la sesión del propietario, usar el
+runtime instalado y su configuración local.
+
+```sh
+backup_home="$HOME/Library/Application Support/Store OS Backups"
+node "$backup_home/runtime/scripts/backups/health-monitor.mjs" test-notification --config "$backup_home/config.json"
+node "$backup_home/runtime/scripts/backups/health-monitor.mjs" status --config "$backup_home/config.json"
+```
+
+Autorizar las notificaciones que indique macOS y confirmar con el propietario
+que recibió el aviso de prueba. Comprobar también la recepción de apertura y
+recuperación desde el agente en un ensayo controlado, antes de registrar #649
+como operativo. La ejecución exitosa del comando sólo acredita que macOS aceptó
+la solicitud. Para forzar una revisión, usar
+`launchctl kickstart "gui/$(id -u)/mx.store-os.backups.health"`. El checkout
+del código se puede probar con las pruebas sintéticas sin cargar agentes.
+
+El supervisor revisa cada cinco minutos y al abrir la sesión. Avisa en la
+primera observación de una falla y al resolverla. Una corrida nocturna se
+considera omitida a partir de las 21:30 de Ciudad de México si sigue pendiente
+y el intento programado no está en curso. Al llegar a 26 horas desde la última
+copia válida o desde la última confirmada en iCloud, se abre otra incidencia.
+El estado avisa a partir del 80% de lecturas por intento o del 90% del límite
+de bytes de la captura de Storage. Esos porcentajes permiten revisar el
+crecimiento con anticipación y conservan los límites autorizados. Los permisos denegados y errores explícitos de subida
+abren incidencias de inmediato. La falta de corroboración que persiste una
+hora desde el fin de la captura también abre una incidencia.
+
+`health.json` registra la última revisión, el intento más reciente, las fechas
+de captura de la última copia válida y de la última confirmada en iCloud, la
+antigüedad, el comprobante resumido, la próxima cita, el uso, las incidencias
+activas y la última resolución de cada tipo.
+El heartbeat queda en ese mismo archivo y sólo avanza con restauración
+comprobada, archivo final accesible con SHA-256 correcto y subida positiva
+según Foundation. `pending`, `permission`, `inconclusive` y `failed` permiten
+distinguir la evidencia de subida. La revisión relee el cifrado disponible y
+evita descargar marcadores que Foundation identifica como no actuales. Una
+confirmación anterior es histórica. Revisar el estado actual y `checkedAt`
+para saber si el agente sigue observando la copia.
+
+El archivo conserva los avisos pendientes y el error del canal. El agente
+reintenta en la siguiente revisión y, tras un envío aceptado, reitera cada 24
+horas mientras siga abierta la incidencia. Una recuperación conserva el aviso
+inicial pendiente si se perdió el canal. El supervisor registra la aceptación
+de macOS y la última falla del canal por separado. `status` de `cli.mjs`
+conserva el diagnóstico de captura anterior. Mantener `state.json`,
+`run-attempt.json`, `health.json` y los logs en el directorio privado, fuera de
+Git, CI y la carpeta sincronizada.
+
+### Cobertura fuera de la Mac
+
+Los runners estándar de GitHub Actions son gratuitos en repositorios públicos.
+Las ejecuciones programadas pueden retrasarse, omitirse o deshabilitarse tras
+60 días sin actividad. Los workflows públicos sirven para pruebas sintéticas.
+No deben recibir ni publicar heartbeats reales, fechas, nombres, hashes,
+rutas, cuotas, destinatarios ni resultados derivados del respaldo de operación.
+[Costo de GitHub Actions](https://docs.github.com/en/billing/concepts/product-billing/github-actions),
+[límites de programación](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+
+El supervisor actual sólo usa la Mac y el canal local de macOS. Si la Mac está
+apagada, en reposo o fuera de la sesión, la revisión y sus avisos se reanudan
+cuando vuelve a estar disponible. Durante una desconexión, el canal local puede
+avisar de errores observables, pero el supervisor no puede confirmar nuevas
+subidas ni avisar fuera de la Mac. Mantener el monitor externo desactivado
+hasta comprobar un endpoint privado con acceso restringido, la recepción por
+el propietario y un plan con tope efectivo sin sobrecargos. No hay un endpoint
+ni un plan de esas características confirmado para esta instalación. Una
+opción gratuita evaluada es un único chequeo privado en Healthchecks.io, con
+un ping sin contenido después de confirmar el heartbeat y correo al
+propietario. Queda pendiente configurar el canal y comprobar su recepción.
+[Plan gratuito de Healthchecks.io](https://healthchecks.io/pricing/).
 
 `status` muestra antigüedad, tamaño, bloqueo, comprobante y error sanitizado.
 `archiveError`, `captureError` y `suspensionReason` mantienen visibles
@@ -387,14 +466,7 @@ respaldo manual. Comprueba que el archivo conserva el SHA-256 que se restauró. 
 `ARCHIVE_INTEGRITY_FAILED` indica una discrepancia comprobada.
 `ARCHIVE_ACCESS_DENIED` indica permisos de lectura o publicación. Prueba desde la
 sesión de `launchd` y revisa el acceso a la carpeta iCloud Drive en macOS.
-`ARCHIVE_NOT_FOUND` indica que el archivo ya no está en la ruta esperada. Las comprobaciones periódicas de
-`launchd` usan el comprobante y la existencia del archivo, sin descargar ni
-recalcular archivos grandes cada 15 minutos. La verificación completa de cada
-nuevo archivo sigue siendo obligatoria. Fallas o antigüedad >26 horas generan aviso local, limitado a uno por
-tipo al día. Si la Mac está apagada, la herramienta tampoco puede alertar: revisar
-estado al volver. Logs del agente contienen sólo estados sanitizados; rotarlos
-periódicamente cuando crezcan. La tarea omite silenciosamente ejecuciones sin
-respaldo pendiente.
+`ARCHIVE_NOT_FOUND` indica que el archivo ya no está en la ruta esperada.
 
 Tras una interrupción, el puerto se libera automáticamente y la siguiente ejecución recupera el trabajo.
 Si existe un marcador `run.lock` antiguo, revisar el PID registrado. `unlock`
@@ -404,18 +476,20 @@ Borrado seguro físico no garantizado. Una copia incompleta `.partial` que quede
 tras apagado se puede retirar manualmente después de comprobar que no hay tarea
 activa; no se cuenta como copia válida.
 
-Para actualizar: desactivar con `launchctl bootout`, comprobar que terminó el
-proceso y que no hay bloqueo; conservar config, credencial, estado y copias;
-retirar el runtime antiguo y el plist, instalar desde el nuevo commit integrado,
-repetir pruebas y activar. Al cargar el agente, un ciclo atrasado puede
+Para actualizar, desactivar ambos agentes con `launchctl bootout` y comprobar
+que terminaron y que no hay bloqueo. Conservar configuración, credencial,
+estados y copias. Retirar el runtime y los plists, instalar desde el commit
+integrado, repetir las pruebas y activar. Para desinstalar, dar de baja ambos
+agentes y retirar sólo sus plists y el runtime. Al cargar el agente de captura, un ciclo atrasado puede
 iniciar de inmediato y reservar lecturas adicionales antes de las 21:00.
-`status` muestra si ese ciclo sigue pendiente. Durante la recuperación confirma
-`preserveArchives: true` en la configuración antes de cargar el agente. No actualizar código mientras se ejecuta un respaldo.
-Para desinstalar: bootout y retirar sólo plist/runtime. Las copias y claves no
-se eliminan automáticamente. Rotar credenciales y recuperar la clave del gestor
-son tareas humanas.
+El estado muestra si ese ciclo sigue pendiente. Durante la recuperación confirma
+`preserveArchives: true` en la configuración antes de cargar el agente.
 
 ## Pruebas del desarrollo
+
+Para #649, `node --test scripts/backups/health-*.test.mjs` prueba el reloj, el
+hash, las incidencias, el envío simulado y la recuperación sin emuladores, sin
+usar el puerto de captura y sin acceder a iCloud o activar agentes.
 
 ```sh
 npm run test:backup
