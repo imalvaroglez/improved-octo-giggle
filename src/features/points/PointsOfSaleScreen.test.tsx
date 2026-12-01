@@ -2117,6 +2117,65 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
 // (#583). Both must compose: the full visita (corte → retiro → resurtido) and
 // the correction of the last eligible corte happen FROM the own view, keep it
 // open, and keep its context (historial, búsqueda, regreso al listado).
+describe("#609 «Retirar» y la captura del corte distinguen la variante sin cortar el nombre", () => {
+  const LONG_NAME = "Collar Baúl Vintage con Dije de Molino";
+  function withTwoVariantsInPoint() {
+    state.products = [{
+      ...plainProduct(),
+      id: "p9",
+      name: LONG_NAME,
+      quantityOnHand: undefined,
+      variants: [
+        { id: "v-oro", color: "Oro Rosa", quantityOnHand: 4, createdAt: NOW, updatedAt: NOW },
+        { id: "v-plata", color: "Plata Vieja", quantityOnHand: 6, createdAt: NOW, updatedAt: NOW },
+      ],
+    } as Product];
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+    ];
+    const entry = (id: string, variantId: string, variantColor: string, quantity: number): PointEntry => ({
+      id, storeId: "store_olivia", pointId: "store_olivia__mostrador", productId: "p9",
+      productName: LONG_NAME, variantId, variantColor, entryDate: "2026-11-01", quantity, consumedQty: 0,
+      markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW, updatedAt: NOW,
+    });
+    state.pointEntries = [entry("pe-oro", "v-oro", "Oro Rosa", 10), entry("pe-plata", "v-plata", "Plata Vieja", 6)];
+  }
+
+  it("«Retirar»: dos variantes del mismo nombre largo se distinguen de un vistazo", () => {
+    withTwoVariantsInPoint();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Retirar" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getAllByText(LONG_NAME, { selector: "p" })).toHaveLength(2);
+    expect(within(dialog).getByText("Oro Rosa")).toBeTruthy();
+    expect(within(dialog).getByText("Plata Vieja")).toBeTruthy();
+    // El nombre no se corta: sin truncate, con quiebre de línea.
+    const nameP = within(dialog).getAllByText(LONG_NAME, { selector: "p" })[0];
+    expect(nameP.className).not.toContain("truncate");
+    expect(nameP.className).toContain("break-words");
+    // «10 en el punto» comparte la línea de su variante.
+    expect(within(dialog).getByText(/10 en el punto/)).toBeTruthy();
+    expect(within(dialog).getByText(/6 en el punto/)).toBeTruthy();
+  });
+
+  it("la captura del corte muestra la variante completa y el nombre sin cortar", () => {
+    withTwoVariantsInPoint();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    // La captura (el bloque con «Vendidas»), no el historial de la ficha.
+    const capture = screen.getAllByLabelText("Vendidas")[0].closest('div[class*="ring-edge"]');
+    expect(capture).toBeTruthy();
+    expect(within(capture as HTMLElement).getAllByText(LONG_NAME, { selector: "p" })).toHaveLength(2);
+    expect(within(capture as HTMLElement).getByText("Oro Rosa")).toBeTruthy();
+    expect(within(capture as HTMLElement).getByText("Plata Vieja")).toBeTruthy();
+    const nameP = within(capture as HTMLElement).getAllByText(LONG_NAME, { selector: "p" })[0];
+    expect(nameP.className).not.toContain("truncate");
+    expect(nameP.className).toContain("break-words");
+  });
+});
+
 describe("#574 × #583 cruce: visita completa y corrección desde la ficha como vista propia", () => {
   const PUNTO = "store_olivia__mostrador";
 
