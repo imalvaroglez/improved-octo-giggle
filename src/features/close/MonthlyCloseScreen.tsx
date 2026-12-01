@@ -226,9 +226,23 @@ function QueueSheet({
   );
 }
 
+// #629: the reviewed month survives the round trip to an origin and back —
+// session-scoped (a fresh session starts at the current month), never a
+// future month even if stale storage says so.
+const MONTH_OFFSET_KEY = "store-os.close.monthOffset";
+function restoredMonthOffset(): number {
+  try {
+    const raw = typeof sessionStorage === "undefined" ? null : sessionStorage.getItem(MONTH_OFFSET_KEY);
+    const value = Number(raw);
+    return Number.isSafeInteger(value) && value <= 0 ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export function MonthlyCloseScreen() {
   const { state, activeStore, stateStatus, draftOwnerId } = useStore();
-  const [offset, setOffset] = useState(0);
+  const [offset, setOffset] = useState(restoredMonthOffset);
   // #456: which figure's drilldown sheet is open (null = none).
   const [detail, setDetail] = useState<null | "sales" | "costs" | "expenses" | "margin" | "result" | "collections">(null);
   // #457: which review QUEUE is open (null = none).
@@ -245,6 +259,13 @@ export function MonthlyCloseScreen() {
   const [paymentsFailed, setPaymentsFailed] = useState(false);
 
   const month = useMemo(() => shiftMonth(cdmxCurrentMonth(), offset), [offset]);
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(MONTH_OFFSET_KEY, String(offset));
+    } catch {
+      // Private-mode browsers: the month simply stops persisting.
+    }
+  }, [offset]);
   const storeOrders = useMemo(
     () => state.orders.filter((order) => order.storeId === activeStore?.id),
     [state.orders, activeStore?.id]
@@ -418,6 +439,30 @@ export function MonthlyCloseScreen() {
               : "Este monto todavía no está autorizado para reparto."}
           </p>
         </Card>
+
+        {/* #629 (PO 30-nov): legacy delivered orders promised to THIS month —
+            their would-be figures read APART from the verified result, origin
+            «promesa». Never counted, never presented as fact. */}
+        {!loading && close.estimatedLegacyDeliveries.rows.length > 0 && (
+          <Card>
+            <p className="text-xs font-semibold tracking-wide text-on-surface-soft flex flex-wrap items-center gap-2">
+              IMPACTO ESTIMADO DE PEDIDOS HEREDADOS <Badge>Referencia: fecha prometida</Badge>
+            </p>
+            <p className="tnum text-2xl leading-tight mt-1 text-ink">
+              {close.estimatedLegacyDeliveries.salesCents === null
+                ? "ventas por confirmar"
+                : signedMoney(close.estimatedLegacyDeliveries.salesCents)}
+            </p>
+            <p className="text-sm text-on-surface-soft mt-1">
+              {close.estimatedLegacyDeliveries.rows.length === 1
+                ? "1 pedido entregado antes de la evidencia de entregas"
+                : `${close.estimatedLegacyDeliveries.rows.length} pedidos entregados antes de la evidencia de entregas`}
+              {" "}con fecha prometida en este mes. Su costo estimado:{" "}
+              {close.estimatedLegacyDeliveries.costCents === null ? "pendiente de costo" : signedMoney(close.estimatedLegacyDeliveries.costCents)}.
+              No están en el resultado verificado; con evidencia de entrega real, entrarán a su mes.
+            </p>
+          </Card>
+        )}
 
         {/* The 5-row formula — aligned, tabular, subtotals as separators. */}
         {!loading && close.salesCents === 0 && close.expensesCents === 0 && close.collectionsCents === 0 ? (

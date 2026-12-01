@@ -61,6 +61,9 @@ const payments: Record<string, OrderPayment[]> = {
 };
 
 beforeEach(() => {
+  // #629: the reviewed month persists across the round trip (sessionStorage);
+  // tests must start from the CURRENT month every time.
+  sessionStorage.removeItem("store-os.close.monthOffset");
   mocks.state.orders = [contractOrder];
   mocks.state.expenses = [];
   mocks.state.pointOperations = [];
@@ -485,6 +488,39 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("No se pudo autorizar el cierre. Revisa tu conexión; si persiste, verifica que eres la dueña de la tienda.");
     expect(screen.getByRole("button", { name: "Confirmar cierre" })).toBeEnabled();
+  });
+});
+
+describe("#629 — preparación del mes y referencia estimada", () => {
+  it("el heredado con promesa del mes muestra su impacto estimado APARTE del resultado verificado", async () => {
+    mocks.state.orders = [
+      {
+        ...contractOrder,
+        id: "o_heredado",
+        orderStatus: "delivered",
+        promisedDate: currentMonthIso(5).slice(0, 10),
+        items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 2, unitPrice: 150, subtotal: 300, cost: 80 }],
+        deliveries: [],
+        paymentsReceivedCents: 0,
+      },
+    ];
+    mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue({});
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/IMPACTO ESTIMADO DE PEDIDOS HEREDADOS/i)).toBeTruthy());
+    expect(screen.getByText("$300.00")).toBeTruthy();
+    expect(screen.getByText(/Referencia: fecha prometida/i)).toBeTruthy();
+    expect(screen.getByText(/No están en el resultado verificado/i)).toBeTruthy();
+    expect(screen.getByText("Todavía no hay entregas verificadas en este periodo.")).toBeTruthy();
+  });
+
+  it("el mes revisado se conserva al volver de un origen (ida y vuelta con sessionStorage)", async () => {
+    const { unmount } = render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+    unmount();
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    // El mes conservado NO es el en curso: «Mes siguiente» vuelve a habilitarse.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Mes siguiente" })).toBeEnabled());
   });
 });
 
