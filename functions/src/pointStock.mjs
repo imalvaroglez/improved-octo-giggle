@@ -120,6 +120,9 @@ export const stockPointFromWarehouse = onCall(
       const opRef = db.collection("pointOperations").doc(opId);
       const saved = await tx.get(opRef);
       if (saved.exists) {
+        if (saved.get("storeId") !== storeId || saved.get("pointId") !== pointId) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
         const stored = saved.get("intentPayload") ?? JSON.stringify({
           physicalDate: saved.get("physicalDate"),
           lines: (saved.get("lines") ?? []).map((line) => [line.productId, line.variantId ?? "", line.qty, line.markedPriceCents, line.unitCostCents ?? null]),
