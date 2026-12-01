@@ -86,6 +86,7 @@ import {
   orderConversionImpediments,
   planCorte,
   pointSummaries,
+  withdrawTooLarge,
   type PointSummary,
 } from "../../lib/pointOfSale";
 import {
@@ -119,6 +120,12 @@ type OperationAttempt = {
    * itself. The attempt stays reviewable, but the next capture is another
    * operation (fresh intent, stock as it is now). */
   detached?: true;
+  /** #605 (H1): the operator DISCARDED a capture whose outcome is unknown
+   * («Cancelar operación», «Limpiar», unchecking its last row, leaving the
+   * point). The notice stays reviewable AND the next capture reuses this
+   * intent: a first try that committed can then only answer
+   * already-registered or intentMismatch — never a second write. */
+  discarded?: true;
 };
 
 /** Refusals the server states BEFORE writing anything: the outcome is known
@@ -407,6 +414,20 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       : product?.quantityOnHand;
     return { dimension, entries, allocations, shortUnits, available, warehouse };
   }), [withdrawing, selection, confirmEntries, state.products, storeId]);
+  // #605 (H2): the retiro is ONE Firestore transaction — one write per
+  // distinct product doc, one per consumed entry, the operation doc. What
+  // the engine would abort mid-flight is refused here, in Spanish, with the
+  // way out (the server enforces the same figure; see firestoreBudget.mjs).
+  const withdrawTooLargeToCommit = useMemo(() => {
+    if (!withdrawing) return false;
+    const products = new Set<string>();
+    const touchedEntries = new Set<string>();
+    for (const row of withdrawal) {
+      products.add(row.dimension.productId);
+      for (const allocation of row.allocations) touchedEntries.add(allocation.entryId);
+    }
+    return withdrawTooLarge(products.size, touchedEntries.size);
+  }, [withdrawing, withdrawal]);
 
   const pointOperations = useMemo(
     () =>
@@ -749,9 +770,27 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [withdrawAttempt, setWithdrawAttempt] = useState<OperationAttempt | null>(null);
   // An attempt belongs to the point being served. This state is declared after
   // the early return of «bajo pedido» stores, so it resets in its own effect.
+  // #605 (H1): an attempt whose outcome is unknown survives even switching
+  // points — parked per point and restored (detached: its selection is gone,
+  // its intent is not) when the ficha reopens. Known outcomes start clean;
+  // the parked map only ever holds reviewable unknowns.
+  const parkedAttemptsRef = useRef(new Map<string, { cut?: OperationAttempt; withdraw?: OperationAttempt }>());
+  const servedPointRef = useRef<string | null>(openPointId);
   useEffect(() => {
-    setCutAttempt(null);
-    setWithdrawAttempt(null);
+    const from = servedPointRef.current;
+    if (from === openPointId) return;
+    servedPointRef.current = openPointId;
+    if (from) {
+      const slot = parkedAttemptsRef.current.get(from) ?? {};
+      if (cutAttempt?.snapshot) slot.cut = cutAttempt;
+      if (withdrawAttempt?.snapshot) slot.withdraw = withdrawAttempt;
+      if (slot.cut || slot.withdraw) parkedAttemptsRef.current.set(from, slot);
+    }
+    const parked = openPointId ? parkedAttemptsRef.current.get(openPointId) : undefined;
+    setCutAttempt(parked?.cut ? { ...parked.cut, detached: true, discarded: true } : null);
+    setWithdrawAttempt(parked?.withdraw ? { ...parked.withdraw, detached: true, discarded: true } : null);
+    // Attempts are read as of the switch; they only change by user action or here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openPointId]);
   // A refusal is the only explanation of these dialogs, so it is read inside
   // them: the floating notice stays under the dialog's veil.
@@ -951,6 +990,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   async function confirmWithdraw() {
     if (!openPoint) return;
     if (!withdrawal.length || withdrawal.some((item) => item.shortUnits > 0)) return;
+    // #605 (H2): the resguardo behind the disabled button — never stage a
+    // retiro the Firestore transaction limit cannot commit.
+    if (withdrawTooLargeToCommit) return;
     const lines = withdrawal.map(({ dimension: { quantity, ...dimension } }) => ({ ...dimension, qty: quantity }));
     setBusy(true);
     try {
@@ -1313,8 +1355,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       pendingAttempt={pendingAttemptNotices()}
                       busy={busy || cutOpen || withdrawing}
                       onSelectionCleared={() => {
-                        setCutAttempt(null);
-                        setWithdrawAttempt(null);
+                        // #605 (H1): discarding the selection must not erase
+                        // an attempt whose outcome is unknown — its intentId
+                        // is the only thing the server can deduplicate on.
+                        // The attempt stays reviewable and the next capture
+                        // reuses its intent (see onRegisterCut); a KNOWN
+                        // outcome (refusal, reconciled) retires cleanly.
+                        setCutAttempt((attempt) => (attempt?.snapshot ? { ...attempt, detached: true, discarded: true } : null));
+                        setWithdrawAttempt((attempt) => (attempt?.snapshot ? { ...attempt, detached: true, discarded: true } : null));
                       }}
                       onSelectionLost={() => {
                         // The selection left by itself: an attempt without an
@@ -1348,7 +1396,16 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                           setCutDate(todayIso());
                           setCommissionPct(String((openPoint.commissionRate ?? 0.2) * 100));
                           setCutObservations("");
-                          setCutAttempt({ intentId: uid(), snapshot: null });
+                          // #605 (H1): a DISCARDED capture whose outcome is
+                          // unknown does not mint a fresh intent — whatever
+                          // the operator confirms next travels under the SAME
+                          // id, so a first try that committed can only answer
+                          // already-registered or intentMismatch, never a
+                          // second write. Its snapshot stays reviewable while
+                          // the dialog previews the new capture.
+                          setCutAttempt((attempt) => (attempt?.discarded
+                            ? { intentId: attempt.intentId, snapshot: attempt.snapshot, detached: true, discarded: true }
+                            : { intentId: uid(), snapshot: null }));
                         }
                         setCutError(null);
                         setCutOpen(true);
@@ -1357,7 +1414,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         setSelection(selected);
                         const fresh = withdrawAttempt === null || withdrawAttempt.detached === true;
                         setConfirmEntries(!fresh && withdrawAttempt?.snapshot ? withdrawAttempt.snapshot : pointEntries);
-                        if (fresh) setWithdrawAttempt({ intentId: uid(), snapshot: null });
+                        // #605 (H1): same rule as the corte — the next retiro
+                        // of a discarded unknown reuses its intent.
+                        if (fresh) {
+                          setWithdrawAttempt((attempt) => (attempt?.discarded
+                            ? { intentId: attempt.intentId, snapshot: attempt.snapshot, detached: true, discarded: true }
+                            : { intentId: uid(), snapshot: null }));
+                        }
                         setWithdrawError(null);
                         setWithdrawing(true);
                       }}
@@ -1920,9 +1983,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <Button
               variant="secondary"
               onClick={() => {
-                // Discarding the selection ends the attempt.
+                // #605 (H1): cancelling discards the selection, never an
+                // unknown outcome — the attempt stays reviewable and the
+                // next capture reuses its intent (same rule as «Limpiar»).
                 setCutOpen(false);
-                setCutAttempt(null);
+                setCutAttempt((attempt) => (attempt?.snapshot ? { ...attempt, detached: true, discarded: true } : null));
                 setCutError(null);
                 setSelectionClearSignal((counter) => counter + 1);
               }}
@@ -2070,8 +2135,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <Button
               variant="secondary"
               onClick={() => {
+                // #605 (H1): same rule as the corte — the intent of an
+                // unknown outcome is never erased by cancelling.
                 setWithdrawing(false);
-                setWithdrawAttempt(null);
+                setWithdrawAttempt((attempt) => (attempt?.snapshot ? { ...attempt, detached: true, discarded: true } : null));
                 setWithdrawError(null);
                 setSelectionClearSignal((counter) => counter + 1);
               }}
@@ -2084,7 +2151,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               </Button>
             )}
             <Button
-              disabled={busy || withdrawAttempt?.reconciliationRequired === true || !withdrawal.length || withdrawal.some((row) => row.shortUnits > 0)}
+              disabled={busy || withdrawAttempt?.reconciliationRequired === true || withdrawTooLargeToCommit || !withdrawal.length || withdrawal.some((row) => row.shortUnits > 0)}
               onClick={() => void confirmWithdraw()}
             >
               Confirmar retiro
@@ -2101,6 +2168,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           {withdrawAttempt?.snapshot && (
             <p className="text-sm text-on-surface-soft">
               No llegó la respuesta del intento anterior. Si ya se había aplicado, confirmar de nuevo no lo duplica.
+            </p>
+          )}
+          {withdrawTooLargeToCommit && (
+            <p role="alert" className="text-sm text-danger">
+              Este retiro toca demasiadas entregas y productos distintos para una sola operación. Retíralo en partes más pequeñas.
             </p>
           )}
           <ul className="space-y-2">

@@ -967,6 +967,125 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     expect(operation.mock.calls[2][0].intentId).not.toBe(operation.mock.calls[0][0].intentId);
   });
 
+  it.each([
+    ["corte", "cancelar el diálogo", () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancelar operación" }));
+    }],
+    ["corte", "limpiar la selección", () => {
+      fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+      fireEvent.click(screen.getByRole("button", { name: "Limpiar" }));
+    }],
+    ["retiro", "cancelar el diálogo", () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancelar operación" }));
+    }],
+    ["retiro", "limpiar la selección", () => {
+      fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+      fireEvent.click(screen.getByRole("button", { name: "Limpiar" }));
+    }],
+  ])("%s: %s no borra la intención de un resultado desconocido", async (kind, _label, discard) => {
+    withPoint();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "2" } });
+    const operation = kind === "corte" ? mocks.registerPointCut : mocks.withdrawFromPoint;
+    operation.mockRejectedValueOnce(new Error("Network request failed"));
+    fireEvent.click(screen.getByRole("button", { name: kind === "corte" ? "Registrar corte" : "Retirar al almacén" }));
+    fireEvent.click(screen.getByRole("button", { name: kind === "corte" ? "Confirmar corte" : "Confirmar retiro" }));
+    await screen.findByText(/Network request failed/i);
+
+    discard();
+
+    // Lo descartado sigue a la vista: su resultado sigue sin saberse.
+    expect(await screen.findByText(new RegExp(`No llegó la respuesta del último ${kind}`, "i"))).toBeInTheDocument();
+    // La captura siguiente viaja bajo la MISMA intención: si la primera llegó
+    // a registrarse, el servidor responde sobre ella; nunca escribe dos veces.
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: kind === "corte" ? "Registrar corte" : "Retirar al almacén" }));
+    fireEvent.click(screen.getByRole("button", { name: kind === "corte" ? "Confirmar corte" : "Confirmar retiro" }));
+    await screen.findByText(kind === "corte" ? /Corte registrado/i : /Retiro: 1 piezas/i);
+    expect(operation).toHaveBeenCalledTimes(2);
+    const [first, second] = operation.mock.calls;
+    expect(first[0].intentId).toBeTruthy();
+    expect(second[0].intentId).toBe(first[0].intentId);
+  });
+
+  it("corte: cambiar de punto y volver conserva la intención pendiente", async () => {
+    withPoint();
+    state.points.push({
+      id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina", active: true,
+      commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+    });
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "2" } });
+    mocks.registerPointCut.mockRejectedValueOnce(new Error("Network request failed"));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Network request failed/i);
+    fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await screen.findByLabelText("Buscar puntos");
+
+    // Otro punto mientras tanto: la intención del primero se aparca, no se borra.
+    fireEvent.click(screen.getByText("Vitrina"));
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await screen.findByLabelText("Buscar puntos");
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    expect(await screen.findByText(/No llegó la respuesta del último corte/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Corte registrado/i);
+    const [first, second] = mocks.registerPointCut.mock.calls;
+    expect(second[0].intentId).toBe(first[0].intentId);
+  });
+
+  it("retiro: 250 variedades de una pieza exceden el presupuesto de escrituras y se explica antes de confirmar", async () => {
+    withPoint();
+    state.pointEntries = Array.from({ length: 250 }, (_, i) => ({
+      ...ISSUE_ENTRY, id: `pe${i}`, productId: `p${i}`, productName: `Pieza ${i}`,
+    }));
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar todas las filas visibles"));
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    // 250 productos + 250 entradas + la operación = 501 escrituras: Firestore
+    // sólo admite 500 por transacción. La operación no puede completarse.
+    expect(screen.getByRole("button", { name: "Confirmar retiro" })).toBeDisabled();
+    expect(screen.getByText(/Retíralo en partes más pequeñas/i)).toBeInTheDocument();
+    expect(mocks.withdrawFromPoint).not.toHaveBeenCalled();
+  });
+
+  it("retiro: 240 variedades de una pieza sí caben en el presupuesto de escrituras", async () => {
+    withPoint();
+    state.pointEntries = Array.from({ length: 240 }, (_, i) => ({
+      ...ISSUE_ENTRY, id: `pe${i}`, productId: `p${i}`, productName: `Pieza ${i}`,
+    }));
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar todas las filas visibles"));
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    expect(screen.getByRole("button", { name: "Confirmar retiro" })).toBeEnabled();
+  });
+
+  it("corte: 497 entregas de una misma variedad exceden el presupuesto de escrituras", async () => {
+    withPoint();
+    state.pointEntries = Array.from({ length: 497 }, (_, i) => ({ ...ISSUE_ENTRY, id: `lot${i}`, quantity: 1 }));
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "497" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    expect(screen.getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
+    expect(screen.getByText(/Regístralo en partes más pequeñas/i)).toBeInTheDocument();
+    expect(mocks.registerPointCut).not.toHaveBeenCalled();
+  });
+
   it("cobro: el reintento lleva el MISMO intentId", async () => {
     withPoint();
     state.pointOperations = [
@@ -2598,7 +2717,13 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     });
   });
 
-  it("corte: desmarcar la última fila seleccionada retira el intento", async () => {
+  // #605 (H1, dictamen de código sobre 92cb6e20): descartar una captura con
+  // resultado desconocido ya no retira el intento — la captura siguiente lo
+  // reutiliza para que el servidor deduplique (already-registered o
+  // intentMismatch) y nunca aplique dos veces. Los intentos con resultado
+  // CONOCIDO (rechazo del servidor, ya reconciliado) sí se retiran al
+  // descartar.
+  it("corte: desmarcar la última fila seleccionada conserva el intento de un resultado desconocido", async () => {
     mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
     mount();
     fireEvent.click(screen.getByText("Centro"));
@@ -2615,10 +2740,10 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
     await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(2));
-    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(primera.intentId);
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).toBe(primera.intentId);
   });
 
-  it("vaciar la selección con la casilla de cabecera retira el intento", async () => {
+  it("vaciar la selección con la casilla de cabecera conserva el intento de un resultado desconocido", async () => {
     mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
     mount();
     fireEvent.click(screen.getByText("Centro"));
@@ -2637,10 +2762,10 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
     await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(2));
-    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(primera.intentId);
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).toBe(primera.intentId);
   });
 
-  it("retiro: «Cancelar operación», desmarcar la última fila o un retiro confirmado retiran el intento", async () => {
+  it("retiro: «Cancelar operación» y desmarcar la última fila conservan el intento desconocido; un retiro confirmado retira el intento", async () => {
     mocks.withdrawFromPoint.mockRejectedValueOnce(respuestaPerdida());
     mount();
     fireEvent.click(screen.getByText("Centro"));
@@ -2657,7 +2782,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Confirmar retiro" }));
     await waitFor(() => expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(2));
     const segunda = mocks.withdrawFromPoint.mock.calls[1][0];
-    expect(segunda.intentId).not.toBe(primera.intentId);
+    expect(segunda.intentId).toBe(primera.intentId);
     fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Volver a selección" }));
 
     fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` })); // desmarcar la última fila
@@ -2667,7 +2792,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Confirmar retiro" }));
     await screen.findByText(/Retiro: 2 piezas/i);
     const tercera = mocks.withdrawFromPoint.mock.calls[2][0];
-    expect(tercera.intentId).not.toBe(segunda.intentId);
+    expect(tercera.intentId).toBe(segunda.intentId);
 
     // Un retiro confirmado retira el intento: la siguiente captura es otra operación.
     state.pointEntries = [entry("pe-c"), entry("pe-d", { quantity: 3 })];
@@ -2744,7 +2869,9 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     expect(await screen.findByRole("checkbox", { name: `Seleccionar ${FILA}` })).not.toBeChecked();
   });
 
-  it("la captura que sigue a «Cancelar operación» es una operación nueva", async () => {
+  // #605 (H1): la captura que sigue a un descarte con resultado desconocido
+  // reutiliza la MISMA intención — el servidor deduplica por ella.
+  it("la captura que sigue a «Cancelar operación» reutiliza la intención del resultado desconocido", async () => {
     mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
     mount();
     fireEvent.click(screen.getByText("Centro"));
@@ -2763,10 +2890,10 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     mocks.registerPointCut.mockResolvedValueOnce({ registered: true, totals: { netCents: 16000 } });
     fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
     await screen.findByText(/Corte registrado/i);
-    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(primera.intentId);
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).toBe(primera.intentId);
   });
 
-  it("«Limpiar» termina la operación: la captura que sigue lleva otra intención", async () => {
+  it("«Limpiar» conserva la intención del resultado desconocido para la captura que sigue", async () => {
     mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
     mount();
     fireEvent.click(screen.getByText("Centro"));
@@ -2782,7 +2909,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
     await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(2));
-    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(primera.intentId);
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).toBe(primera.intentId);
   });
 
   it("un rechazo del servidor se lee dentro del diálogo y conserva lo capturado", async () => {
