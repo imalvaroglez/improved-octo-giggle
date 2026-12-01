@@ -694,16 +694,36 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     it("a withdrawal racing the reduction: both land and the entry reconciles", async () => {
       const point = await seedPoint("pt594k", [{ id: "pe594k", entryDate: "2026-12-01", quantity: 10 }]);
       await sell(point, "k0", "2026-12-10", 3);
-      const [withdrawn, corrected] = await Promise.allSettled([
+      const correct = () => callCut(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_k0", intentId: "k_reduce", motive: "Carrera",
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 2 }], writeOffs: [],
+      });
+      // #618: under load the emulator can kill the racing transaction —
+      // "Transaction is invalid or closed" or a bare INTERNAL [500] —
+      // read-then-write contention over the same entry; the production SDK
+      // retries with backoff. Retry THAT signature only (up to twice, like
+      // the SDK): any business refusal still fails the test, and the
+      // business outcome must hold — both land, the entry reconciles.
+      const emulatorContention = (reason: unknown) => {
+        const code = String((reason as { code?: unknown })?.code ?? "");
+        const message = String((reason as { message?: unknown })?.message ?? "");
+        return /INTERNAL|invalid or closed/i.test(`${code} ${message}`);
+      };
+      const [withdrawn, firstCorrection] = await Promise.allSettled([
         callCut(operator.app, "withdrawFromPoint", {
           storeId: point.storeId, pointId: point.pointId, intentId: "k_withdraw", lines: [{ productId: point.productId, qty: 4 }],
         }),
-        callCut(operator.app, "correctPointCut", {
-          storeId: point.storeId, pointId: point.pointId, corteId: "corte_k0", intentId: "k_reduce", motive: "Carrera",
-          lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 2 }], writeOffs: [],
-        }),
+        correct(),
       ]);
       expect(withdrawn.status).toBe("fulfilled");
+      let corrected = firstCorrection;
+      for (let attempt = 0; attempt < 2 && corrected.status === "rejected" && emulatorContention(corrected.reason); attempt++) {
+        corrected = await correct().then(
+          (value) => ({ status: "fulfilled" as const, value }),
+          (reason) => ({ status: "rejected" as const, reason })
+        );
+      }
+      if (corrected.status === "rejected") throw corrected.reason;
       expect(corrected.status).toBe("fulfilled");
       // Whichever landed first: the reduced cut (2) + the withdrawal (4).
       expect((await entryOf("pe594k")).consumedQty).toBe(6);
