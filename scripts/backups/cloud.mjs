@@ -37,48 +37,49 @@ export async function connect(config, restore = false) {
   const hosts = config.localVerification === true ? VERIFICATION_EMULATORS : EMULATORS;
   const base = config.projectId === DEV ? `http://${hosts.FIRESTORE_EMULATOR_HOST}/v1` : 'https://firestore.googleapis.com/v1';
   const root = `projects/${config.projectId}/databases/(default)/documents`;
-  async function request(url, body, method = body ? 'POST' : 'GET') {
+  async function request(url, body, method = body ? 'POST' : 'GET', beforeDispatch = () => {}) {
     const token = credential ? (await credential.getAccessToken()).access_token : 'owner';
+    beforeDispatch();
     const response = await fetch(url, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(120000) });
     if (!response.ok) throw new Error(`CLOUD_HTTP_${response.status}`);
     return response.status === 204 ? {} : response.json();
   }
-  const resourcePath = name => name.split('/').map(encodeURIComponent).join('/');
-  async function* pages(url, field, body) {
-    let token;
-    do {
-      const page = body ? await request(url, { ...body, ...(token ? { pageToken: token } : {}) }) : await request(`${url}${url.includes('?') ? '&' : '?'}pageSize=500${token ? `&pageToken=${encodeURIComponent(token)}` : ''}`);
-      yield page[field] ?? []; token = page.nextPageToken;
-    } while (token);
-  }
-  // REST Value objects preserve int64 strings, doubles, nanoseconds and references exactly.
-  // Credentials, Auth and Storage use the Admin SDK; this is the SDK-authenticated Firestore transport.
-  async function documents({ maxDocuments = Infinity, maxReads = Infinity, onRead = () => {} } = {}) {
-    const result = []; let reads = 0;
-    async function visit(parent) {
-      for await (const ids of pages(`${base}/${resourcePath(parent)}:listCollectionIds`, 'collectionIds', { pageSize: 500 })) {
-        for (const id of ids) {
-          let pageToken;
-          do {
-            const remaining = maxReads - reads;
-            if (remaining <= 0) throw new Error('FIRESTORE_READ_LIMIT_EXCEEDED');
-            const pageSize = Math.min(500, remaining, maxDocuments - result.length + 1);
-            const url = `${base}/${resourcePath(parent)}/${encodeURIComponent(id)}?showMissing=true&pageSize=${pageSize}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-            const page = await request(url); const docs = page.documents ?? [];
-            const used = Math.max(1, docs.length); reads += used; onRead(used);
-            for (const doc of docs) {
-              if (doc.createTime || doc.updateTime) {
-                if (result.length >= maxDocuments) throw new Error('DOCUMENT_LIMIT_EXCEEDED');
-                result.push({ path: doc.name.slice(root.length + 1), fields: doc.fields ?? {} });
-              }
-              await visit(doc.name);
-            }
-            pageToken = page.nextPageToken;
-          } while (pageToken);
-        }
+  // An unnamed all-descendants selector covers every collection, even under
+  // missing ancestors. Sorting and paging by name alone does not bill index reads.
+  async function documents({ maxReads = Infinity, onRead = () => {}, beforePage = () => {}, readTime = new Date().toISOString() } = {}) {
+    const result = [];
+    const seen = new Set();
+    let reads = 0;
+    let cursor;
+    while (reads < maxReads) {
+      const limit = Math.min(500, maxReads - reads);
+      const rows = await request(`${base}/${root}:runQuery`, {
+        readTime,
+        structuredQuery: {
+          from: [{ allDescendants: true }],
+          orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+          limit,
+          ...(cursor ? { startAt: { values: [{ referenceValue: cursor }], before: false } } : {}),
+        },
+      }, 'POST', beforePage);
+      if (!Array.isArray(rows) || rows.length === 0 || rows.some(row => row.error || !row.readTime || (row.skippedResults ?? 0) !== 0)) {
+        throw new Error('INVALID_FIRESTORE_PAGE');
       }
+      const documents = rows.flatMap(row => row.document ? [row.document] : []);
+      if (documents.length > limit) throw new Error('INVALID_FIRESTORE_PAGE');
+      const used = Math.max(1, documents.length);
+      reads += used;
+      onRead(used);
+      for (const document of documents) {
+        if (!document.name?.startsWith(`${root}/`) || seen.has(document.name)) throw new Error('INVALID_FIRESTORE_PAGE');
+        seen.add(document.name);
+        result.push({ path: document.name.slice(root.length + 1), fields: document.fields ?? {} });
+      }
+      if (documents.length < limit) return result;
+      cursor = documents.at(-1).name;
     }
-    await visit(root); return result;
+    // A full final page leaves no budget to verify that the snapshot ended.
+    throw new Error('FIRESTORE_READ_LIMIT_EXCEEDED');
   }
   async function users() {
     const result = []; let token;
@@ -97,14 +98,7 @@ export async function connect(config, restore = false) {
     do { const [files, next] = await bucket.getFiles(query); for (const file of files) result.push(file.metadata); query = next; } while (query);
     return result;
   }
-  async function settings() {
-    if (config.projectId === DEV) return { emulator: true };
-    const db = await request(`${base}/projects/${PROD}/databases/(default)`);
-    const schedules = [];
-    for await (const page of pages(`${base}/projects/${PROD}/databases/(default)/backupSchedules`, 'backupSchedules')) schedules.push(...page);
-    return { locationId: db.locationId, pointInTimeRecoveryEnablement: db.pointInTimeRecoveryEnablement, backupSchedules: schedules };
-  }
-  return { auth, bucket, request, documents, users, files, authConfig, settings, root, base, close: () => deleteApp(app) };
+  return { auth, bucket, request, documents, users, files, authConfig, root, base, close: () => deleteApp(app) };
 }
 export function validateUsers(users, emulator = false) {
   const ids = new Set();

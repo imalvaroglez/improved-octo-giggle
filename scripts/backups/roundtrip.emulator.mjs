@@ -15,7 +15,7 @@ test('complete encrypted backup restores raw Firestore, orphan descendants, Auth
   Object.assign(process.env, EMULATORS);
   const root = await mkdtemp(path.join(os.tmpdir(), 'store-os-backup-roundtrip-'));
   t.after(() => trash(root));
-  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home: path.join(root, 'home'), destination: path.join(root, 'cloud'), firebase: execFileSync('/usr/bin/which', ['firebase'], { encoding: 'utf8' }).trim(), age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), maxDocuments: 1000, maxFirestoreReads: 2000, maxDailyFirestoreReads: 4000, maxStorageBytes: 100000, notifications: false };
+  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home: path.join(root, 'home'), destination: path.join(root, 'cloud'), firebase: execFileSync('/usr/bin/which', ['firebase'], { encoding: 'utf8' }).trim(), age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), maxFirestoreReads: 2000, maxDailyFirestoreReads: 4000, maxStorageBytes: 100000, preserveArchives: true, notifications: false };
   validateTarget(config, true); await mkdir(config.home);
   const client = await connect(config); let ownsFixtures = false;
   t.after(async () => {
@@ -43,14 +43,21 @@ test('complete encrypted backup restores raw Firestore, orphan descendants, Auth
   await client.bucket.file('folder/compressed.txt.gz').save(compressed, { metadata: { contentType: 'text/plain', contentEncoding: 'gzip' } });
   const key = path.join(root, 'identity'); await command('age-keygen', ['-o', key]);
   config.recipient = execFileSync('age-keygen', ['-y', key], { encoding: 'utf8' }).trim();
-  await assert.rejects(client.documents({ maxDocuments: 2, maxReads: 2000 }), /DOCUMENT_LIMIT/);
   await assert.rejects(client.documents({ maxReads: 1 }), /FIRESTORE_READ_LIMIT/);
   await checkRecoveryIdentity(config, key);
-  const report = await preflight(config, client);
-  assert.equal(report.documents, 504); assert.equal(report.users, 1); assert.equal(report.objects, 2);
+  const report = await preflight(config);
+  assert.equal(report.firestoreReadOperations, 0);
   config.reviewedPreflightSha256 = await fileHash(path.join(config.home, 'preflight.json'));
+  await mkdir(config.destination, { mode: 0o700 });
+  const historical = Array.from({ length: 45 }, (_, i) => {
+    const time = new Date(Date.UTC(2026, 0, i + 1)).toISOString().replace(/[:.]/g, '-');
+    return `backup-${time}.tar.gz.age`;
+  });
+  for (const archive of historical) await writeFile(path.join(config.destination, archive), 'historical fixture');
+  await json(path.join(config.home, 'state.json'), { ownedArchives: historical });
   const result = await runBackup(config);
-  assert(result.completed); assert.equal((await runBackup(config)).skipped, true);
+  assert.deepEqual((await readdir(config.destination)).sort(), [...historical, result.archive].sort());
+  assert(result.completed); assert.equal(result.usage.firestoreReads, 504); assert.equal((await runBackup(config)).skipped, true);
   const output = path.join(root, 'unpacked'); const info = await decryptArchive(path.join(config.destination, result.archive), output, key, config.age);
   assert.equal(info.counts.documents, 504); assert.equal(info.counts.users, 1); assert.equal(info.counts.objects, 2);
   assert.equal(info.projectId, DEV);

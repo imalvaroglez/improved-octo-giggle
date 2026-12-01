@@ -28,8 +28,8 @@ export async function json(file, value) { await writeFile(file, JSON.stringify(v
 export async function readJson(file) { return JSON.parse(await readFile(file, 'utf8')); }
 export async function atomicJson(file, value) { await json(`${file}.new`, value); await rename(`${file}.new`, file); }
 export async function exists(file) { try { await stat(file); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } }
-export function localDate(now) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+export function localDate(now, timeZone = ZONE) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 }
 export function dueDate(now) {
   const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: ZONE, hour: '2-digit', hourCycle: 'h23' }).format(now));

@@ -2,7 +2,8 @@
 
 Herramienta interna para Firestore, Firebase Auth y Storage. No cambia la app ni
 instala tareas al hacer merge. Refs #182. Su aceptación operativa requiere una
-copia real restaurada por el propio script y una ejecución programada. La descarga remota de iCloud queda fuera del alcance por indicación del usuario.
+copia real restaurada por el propio script, confirmación de subida a iCloud y
+una ejecución programada.
 
 ## Papelera y alcance de aceptación
 
@@ -13,9 +14,12 @@ no se vacía automáticamente. La custodia y el vaciado quedan bajo control huma
 La retención limita archivos en la carpeta activa, no el espacio total de la Papelera.
 Mantener FileVault y acceso protegido también para este material.
 
-La aceptación solicitada se limita al archivo local en el path configurado y su
-restauración comprobada. La descarga remota desde iCloud queda fuera del alcance;
-`cloudAvailability` permanece `not-verified`.
+El runtime registra la restauración local. Mientras se integra el supervisor,
+confirmar el archivo final con el estado de subida de Foundation y verificar
+su SHA-256 desde la sesión de `launchd`. El comando `status` aún presenta
+`cloudAvailability: not-verified` porque esa comprobación es externa al runtime.
+El ensayo de recuperación mensual debe descargar la copia desde iCloud web o
+un segundo dispositivo.
 
 ## Decisiones y límites
 
@@ -40,13 +44,14 @@ restauración comprobada. La descarga remota desde iCloud queda fuera del alcanc
 - Preferencia de cero costos según decisión de Álvaro del 3 de noviembre de 2026.
   No se habilitan backups administrados, PITR ni nuevos servicios con cobro.
   Las lecturas/descargas normales consumen cuota; no se promete costo cero sin medir.
-- Firestore se recorre por páginas incluyendo descendientes de documentos ausentes.
-  Se conservan valores REST tipados: int64, dobles, bytes, timestamps, referencias,
-  arreglos, mapas y geopuntos. No se reconstruyen padres ausentes. Metadatos de
-  creación/actualización Firestore son administrados por Google y no se restauran.
-- Capturas entre servicios y páginas no son atómicas. El manifiesto registra
-  intervalos. Durante actividad concurrente puede haber referencias a datos
-  modificados en otro intervalo; programar en horario de poca actividad.
+- Firestore usa `RunQuery` con selector de todos los descendientes, páginas
+  por nombre y un `readTime` común. Incluye colecciones nuevas y descendientes
+  de documentos ausentes. Se conservan valores REST tipados: int64, dobles,
+  bytes, timestamps, referencias, arreglos, mapas y geopuntos. Los metadatos
+  de creación y actualización administrados por Google se regeneran.
+- Auth y Storage se capturan en sus propios intervalos, registrados en el
+  manifiesto. Se recomienda el horario de poca actividad para reducir cambios
+  concurrentes entre servicios.
 - Storage captura objetos activos sin descompresión automática (incluidos gzip),
   verifica tamaño y fija generación al descargar y guarda sus
   metadatos completos. La restauración recupera contenido, nombre, tipo,
@@ -62,6 +67,22 @@ restauración comprobada. La descarga remota desde iCloud queda fuera del alcanc
 - Sólo se restaura en emuladores locales vacíos. No existe comando para restaurar
   producción. No usar datos reales para pruebas en dev remoto ni publicarlos en Git.
 
+## Opciones administradas para Firestore
+
+| Opción | Ventaja | Consumo y alcance |
+| --- | --- | --- |
+| Consulta paginada con un `readTime` | Captura completa con consistencia dentro de Firestore y una lectura por documento en páginas no vacías | Consume la cuota compartida de lecturas. El timestamp debe quedar dentro de la ventana reciente documentada. |
+| Managed Export | Exporta la base completa a Cloud Storage sin depender de la Mac durante la captura de Firestore | Se cobra una lectura por documento exportado y una escritura por documento importado. Añade almacenamiento y transferencia del bucket. El timestamp de una exportación histórica requiere PITR. |
+| Managed Backups | Programación administrada y restauración de Firestore a otra base | Cobra almacenamiento por GiB-mes y restauración por GiB. El almacenamiento de copias carece de cuota gratuita. |
+| Point-in-Time Recovery | Permite recuperar un punto reciente dentro de siete días | Cobra almacenamiento de PITR por GiB-mes desde que se habilita. Lecturas, exportaciones y restauración tienen cargos propios. |
+
+Los servicios administrados cubren Firestore. Auth, los archivos de Storage,
+el cifrado para iCloud y la verificación siguen requiriendo su propio proceso.
+Para este sistema se adopta la consulta paginada dentro del presupuesto vigente.
+La decisión se revisa cuando el consumo proyectado se acerque al límite.
+[Precios de Firestore](https://cloud.google.com/firestore/pricing)
+y [exportación administrada](https://cloud.google.com/firestore/native/docs/manage-data/export-import).
+
 ## Preparación humana después de integrar el PR
 
 1. Actualizar `main` y verificar el commit aprobado. Instalar Node 22+, Firebase CLI,
@@ -69,10 +90,10 @@ restauración comprobada. La descarga remota desde iCloud queda fuera del alcanc
    que iCloud Drive funciona y que queda espacio local suficiente para datos,
    archivo comprimido y copia cifrada. El temporal vive fuera de iCloud con modo 0700.
    Activar FileVault: borrar temporales no garantiza borrado físico en APFS/SSD.
-2. En Firebase/Google Cloud, verificar el nombre real del bucket de producción y
-   backups/PITR existentes. `preflight` también consulta base y calendarios; no
-   modifica su configuración. El ejemplo usa el sufijo `firebasestorage.app`;
-   también se admite `store-os-f7cf8.appspot.com` si ése es el bucket real.
+2. En Firebase/Google Cloud, verificar el nombre real del bucket de producción,
+   consumo compartido y configuración de backups/PITR desde la consola. El
+   ejemplo usa `firebasestorage.app`. También se admite `appspot.com` para el
+   mismo proyecto si ése es el bucket real.
 3. Una persona crea la cuenta `store-os-backup-reader` en `store-os-f7cf8`.
    Crear un rol personalizado usando `scripts/backups/reader-role.json` y asignarlo
    **sólo a esa cuenta en ese proyecto**. Para Storage asignar `roles/storage.objectViewer`
@@ -159,27 +180,29 @@ configuración anterior. No usar variables de emuladores en la sesión productiv
 node "$HOME/Library/Application Support/Store OS Backups/runtime/scripts/backups/cli.mjs" preflight
 ```
 
-Devuelve sólo conteos, bytes, configuración de backups y hash SHA-256 del reporte.
-Lee Firestore completo sin descargar fotos, consulta usuarios y parámetros de
-hash, enumera archivos y verifica acceso a las APIs. El reporte vive localmente;
-no publica datos de cuentas, documentos ni material de contraseña.
+El preflight genera un reporte local de la política aprobable. Consume **cero**
+lecturas de Firebase. Define `maxFirestoreReads` (hasta 2,000 por intento),
+`maxDailyFirestoreReads` (hasta 10,000 en el día de cuota de California)
+y el límite vigente `maxStorageBytes`. El antiguo `maxDocuments` ya no aplica.
+Copia `approvalSha256` a `reviewedPreflightSha256` después de verificar proyecto,
+destino, identidad y límites. Cualquier cambio en esa política exige volver a
+generar y revisar el reporte local. Tras actualizar desde el preflight anterior,
+conserva el estado y las reservas. Si el registro anterior ya cambió a una
+fecha de Ciudad de México posterior a la fecha vigente en California, el
+runtime reserva conservadoramente todo el presupuesto hasta el reinicio.
+Si ese día hubo preflights antiguos no contabilizados, concilia su consumo
+junto con las reservas previas o espera el siguiente día de cuota.
 
-Revisar `preflight.json`: lecturas diarias mínimas ≈ documentos + páginas vacías;
-Storage mensual ≈ objetos × 31 descargas y bytes × 31. Añadir tráfico normal,
-preflight, posibles reintentos y restauraciones. Las primeras lecturas para
-medir volumen ya consumen cuota. Revisar Usage/Billing en consola: el reporte no
-conoce el consumo diario acumulado ni garantiza ausencia de cobros.
-
-Establecer `maxDocuments`, `maxStorageBytes`, `maxFirestoreReads` y
-`maxDailyFirestoreReads` como techos explícitos autorizados
-con margen acorde a esa revisión. El preflight informa las operaciones mínimas
-de lectura observadas. El tope por ejecución se aplica durante la paginación;
-cada intento reserva todo ese tope contra el presupuesto diario local antes de
-leer producción, incluso si falla o se interrumpe. El presupuesto se renueva a
-medianoche de Ciudad de México (es independiente del reinicio de cuota de Google).
-No reemplaza la supervisión del consumo de la aplicación. Copiar `approvalSha256` a
-`reviewedPreflightSha256`. Cambiar proyecto, bucket, destino o destinatario
-invalida la aprobación y exige repetir preflight. No activar nuevos servicios.
+El runtime reserva el tope completo antes de conectarse, incluso si la captura
+falla o el proceso se interrumpe. Las páginas limitan el máximo por solicitud,
+una página vacía cuenta al menos una lectura, y una página exactamente llena al
+agotar el presupuesto requiere detenerse sin publicar. Evita iniciar solicitudes
+de documentos cerca del reinicio diario de California. `status` muestra lo
+reservado y el uso medido en el último respaldo válido. Estos límites son del
+proceso de respaldo. Revisa el consumo de la app y las demás operaciones en la
+consola. Cloud Monitoring llega con retraso y algunos paneles de uso omiten
+lecturas facturables. [Facturación](https://firebase.google.com/docs/firestore/pricing)
+y [métricas](https://firebase.google.com/docs/firestore/monitor-usage).
 
 ```sh
 node "$HOME/Library/Application Support/Store OS Backups/runtime/scripts/backups/cli.mjs" run
@@ -197,7 +220,11 @@ previa verificada. Si no existe, falla con `INITIAL_SCHEDULE_REQUIRED`: iniciali
 primero mediante `run` normal. Esto mantiene compatibilidad con el runtime
 programado anterior. Omite únicamente la
 comprobación de que el ciclo diario ya se cumplió; conserva presupuesto,
-bloqueo, cifrado, prueba de recuperación, retención y límites. Registra la copia
+bloqueo, cifrado, prueba de recuperación y límites. Conserva todas las copias
+durante la ejecución manual. Durante el incidente configura
+`preserveArchives: true` para suspender también la poda de la corrida
+programada. Restablece la política habitual después de publicar y verificar
+la recuperación. Registra la copia
 como manual sin adelantar `lastScheduledDate`: la ejecución nocturna sigue
 pendiente. No borrar el estado ni alterar el reloj para forzar una copia.
 
@@ -257,10 +284,11 @@ archivo `run.lock` es sólo diagnóstico: se reemplaza al obtener exclusividad.
 Si otro programa ocupa ese puerto, la tarea no corre y el estado avisa cuando
 el respaldo supera 26 horas.
 
-Si aumenta el volumen por encima de los límites, falla explícitamente y suspende
-reintentos hasta que una persona genere y apruebe un nuevo preflight. Al agotarse
-el presupuesto diario se omiten intentos hasta el siguiente día. Volver a
-preflight, revisar consumo y aprobar límites. No aumentar automáticamente.
+Si una captura agota el presupuesto o excede el techo vigente de Storage,
+conserva las copias anteriores y suspende los reintentos de captura.
+Consulta `status` y revisa el consumo y la causa antes de reanudar. El
+crecimiento del conteo por sí solo no activa suspensión. Al agotarse el
+presupuesto diario se omiten intentos hasta el siguiente día de cuota.
 
 ## Suspensión por fallo de verificación
 
@@ -344,8 +372,11 @@ conteos y comprobación de su archivo. Hasta entonces, #182 no tiene aceptación
 operativa. Autorizar notificaciones de la terminal si macOS las bloquea.
 
 `status` muestra antigüedad, tamaño, bloqueo, comprobante y error sanitizado.
-Comprueba además que el archivo actual conserva el SHA-256 que se restauró; si
-no coincide, `hasVerifiedBackup` es falso. Las comprobaciones periódicas de
+Comprueba que el archivo conserva el SHA-256 que se restauró. El código
+`ARCHIVE_INTEGRITY_FAILED` indica una discrepancia comprobada.
+`ARCHIVE_ACCESS_DENIED` indica permisos de lectura o publicación. Prueba desde la
+sesión de `launchd` y revisa el acceso a la carpeta iCloud Drive en macOS.
+`ARCHIVE_NOT_FOUND` indica que el archivo ya no está en la ruta esperada. Las comprobaciones periódicas de
 `launchd` usan el comprobante y la existencia del archivo, sin descargar ni
 recalcular archivos grandes cada 15 minutos. La verificación completa de cada
 nuevo archivo sigue siendo obligatoria. Fallas o antigüedad >26 horas generan aviso local, limitado a uno por

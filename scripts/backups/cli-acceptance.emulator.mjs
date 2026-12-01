@@ -79,7 +79,7 @@ test('operator CLI creates a usable backup and safely rejects damaged recovery a
   Object.assign(process.env, EMULATORS);
   const root = await mkdtemp(path.join(os.tmpdir(), 'store-os-backup-cli-'));
   const home = path.join(root, 'operator-home'); await mkdir(home);
-  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination: path.join(root, 'copies'), firebase: execFileSync('/usr/bin/which', ['firebase'], { encoding: 'utf8' }).trim(), age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), notifications: false };
+  const config = { maxFirestoreReads: 80, maxDailyFirestoreReads: 320, maxStorageBytes: 10000, projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination: path.join(root, 'copies'), firebase: execFileSync('/usr/bin/which', ['firebase'], { encoding: 'utf8' }).trim(), age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), notifications: false };
   validateTarget(config, true);
   const client = await connect(config); await assertEmpty(client);
   t.after(async () => { try { await reset(client, config); } finally { await client.close(); await trash(root); } });
@@ -138,12 +138,14 @@ test('operator CLI creates a usable backup and safely rejects damaged recovery a
     const mismatch = await invoke(configPath, 'check-key', ['--identity', wrongKey]); assert.equal(mismatch.code, 1); assert.match(mismatch.stderr, /RECOVERY_KEY_MISMATCH/);
     assert.equal((await success(configPath, 'check-key', ['--identity', key])).recoveryRecipientVerified, true);
     const report = await success(configPath, 'preflight');
-    assert.equal(report.users, 1004); assert.equal(report.documents, Object.keys(records).length); assert.equal(report.objects, 2);
-    Object.assign(config, { reviewedPreflightSha256: report.approvalSha256, maxDocuments: 30, maxFirestoreReads: report.firestoreReadOperations + 50, maxDailyFirestoreReads: (report.firestoreReadOperations + 50) * 4, maxStorageBytes: 10000 });
+    assert.equal(report.firestoreReadOperations, 0);
+    config.reviewedPreflightSha256 = report.approvalSha256;
     await json(configPath, config);
     const hubFile = path.join(os.tmpdir(), `hub-${DEV}.json`); const hubBefore = await readFile(hubFile, 'utf8');
     const vaultKey = path.join(root, 'vault-identity'); await rename(key, vaultKey);
     let result; try { result = await success(configPath, 'run'); } finally { await rename(vaultKey, key); } assert.equal(result.completed, true);
+    assert.equal(result.usage.firestoreReads, Object.keys(records).length);
+    assert.equal(result.verification.counts.users, 1004);
     assert.equal(result.verification.restoreVerified, true); assert.equal(result.verification.sourceSnapshotVerified, true); assert.equal(result.verification.recoveryRecipientVerified, true);
     assert.equal(await readFile(hubFile, 'utf8'), hubBefore, 'automatic emulators must not alter the source hub locator');
     assert.deepEqual(documentSnapshot(await client.documents()), expectedDocs);

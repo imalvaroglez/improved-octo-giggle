@@ -9,9 +9,9 @@
   "age": "/opt/homebrew/bin/age",
   "productionReadApproved": false,
   "reviewedPreflightSha256": "REEMPLAZAR_DESPUES_DE_REVISAR_PREFLIGHT",
-  "maxDocuments": 0,
   "maxStorageBytes": 0,
-  "maxFirestoreReads": 0,
-  "maxDailyFirestoreReads": 0,
+  "maxFirestoreReads": 2000,
+  "maxDailyFirestoreReads": 10000,
+  "preserveArchives": true,
   "notifications": true
 }

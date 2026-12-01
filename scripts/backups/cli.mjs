@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import { trash } from './trash.mjs';
-import { chmod, mkdtemp, readdir, realpath, stat } from 'node:fs/promises';
+import { access, mkdtemp, realpath, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { acquireLock, assertRecipient, atomicJson, BACKUP_NAME, backupTime, command, DEFAULT_DESTINATION, DEFAULT_HOME, DEV, PROD, decryptArchive, encryptDirectory, exists, fileHash, dueDate, localDate, isDue, json, manifest, privateDirectory, prune, publish, readJson, sha256 } from './core.mjs';
+import { acquireLock, assertRecipient, atomicJson,  command, DEFAULT_DESTINATION, DEFAULT_HOME, DEV, PROD, decryptArchive, encryptDirectory, exists, fileHash, dueDate, localDate, manifest, privateDirectory, prune, publish, readJson, sha256 } from './core.mjs';
 import { cleanupStaleWorkspaces, startSupervisor, stopSupervisor, supervisedCommand } from './supervisor.mjs';
 import { checkRecoveryIdentity, recoveryKeyProof, checkVerificationRuntime, hasVerifiedBackup, temporaryIdentity, verifyCandidate } from './verification.mjs';
-import { capture, connect, restore, validateTarget, validateUsers } from './cloud.mjs';
+import { capture, connect, restore, validateTarget } from './cloud.mjs';
 
 export function parseArgs(args) {
   const [action, ...rest] = args;
@@ -75,27 +76,47 @@ async function notify(config, message) {
     try { await command('/usr/bin/osascript', ['-e', `display notification "${message}" with title "Respaldos de Store OS"`]); } catch { /* Status remains authoritative when notifications are disabled by macOS. */ }
   }
 }
-function configFingerprint(config) { return sha256(JSON.stringify({ projectId: config.projectId, bucket: config.bucket, destination: config.destination, recipient: config.recipient, firebase: config.firebase, verificationPolicy: 1 })); }
-export async function preflight(config, client) {
-  const settings = await client.settings();
-  let firestoreReadOperations = 0;
-  const documents = await client.documents({ onRead: n => { firestoreReadOperations += n; } });
-  const hash = await client.authConfig(); const users = await client.users(); validateUsers(users, config.projectId === DEV);
-  const files = await client.files();
+// request() never retries a page and times out after two minutes.
+const FIRESTORE_REQUEST_TIMEOUT_MS = 120000;
+const QUOTA_ZONE = 'America/Los_Angeles';
+const MAX_ATTEMPT_MS = 180000;
+function budgetPolicy(config) {
+  const { maxFirestoreReads, maxDailyFirestoreReads, maxStorageBytes } = config;
+  if (!Number.isSafeInteger(maxFirestoreReads) || maxFirestoreReads < 1 ||
+      !Number.isSafeInteger(maxDailyFirestoreReads) || maxDailyFirestoreReads < maxFirestoreReads ||
+      (config.projectId === PROD && (maxFirestoreReads > 2000 || maxDailyFirestoreReads > 10000))) {
+    throw new Error('READ_BUDGET_REQUIRED');
+  }
+  if (!Number.isSafeInteger(maxStorageBytes) || maxStorageBytes < 0) throw new Error('LIMITS_REQUIRED');
+  return { maxFirestoreReads, maxDailyFirestoreReads, maxStorageBytes };
+}
+function configFingerprint(config) {
+  return sha256(JSON.stringify({
+    projectId: config.projectId, bucket: config.bucket, destination: config.destination, recipient: config.recipient,
+    firebase: config.firebase, age: config.age, credentials: config.credentials, policyVersion: 2, ...budgetPolicy(config),
+  }));
+}
+export async function preflight(config) {
   const report = {
     checkedAt: new Date().toISOString(), fingerprint: configFingerprint(config), projectId: config.projectId,
-    documents: documents.length, firestoreReadOperations, users: users.length, objects: files.length,
-    firestoreJsonBytes: Buffer.byteLength(JSON.stringify(documents)), storageBytes: files.reduce((sum, f) => sum + Number(f.size), 0),
-    passwordConfigurationAvailable: Boolean(hash.hashConfig), settings,
-    estimates: { dailyDocumentReadsAtLeast: Math.max(documents.length, firestoreReadOperations), monthlyStorageDownloads: files.length * 31, monthlyStorageBytes: files.reduce((sum, f) => sum + Number(f.size), 0) * 31,
-      note: 'Estimación mínima: sumar paginación, colecciones vacías, verificación y uso normal. Este preflight también consume lecturas. No confirma saldo gratuito ni ausencia de cargos.' },
+    firestoreReadOperations: 0, quotaTimeZone: QUOTA_ZONE, ...budgetPolicy(config),
   };
-  await json(path.join(config.home, 'preflight.json'), report);
+  await atomicJson(path.join(config.home, 'preflight.json'), report);
   return report;
+}
+export function reservedReadsForDay(state, now, dailyLimit) {
+  const day = localDate(now, QUOTA_ZONE);
+  // The old ledger overwrote the earlier Mexico City date even if it still
+  // overlapped the active Pacific quota. Wait out that ambiguous window.
+  if (!state.readBudgetTimeZone && state.readBudgetDate !== day && state.readBudgetDate === localDate(now)) return dailyLimit;
+  if (state.readBudgetDate !== day) return 0;
+  if (!Number.isSafeInteger(state.reservedReads) || state.reservedReads < 0) throw new Error('INVALID_READ_BUDGET_LEDGER');
+  return state.reservedReads;
 }
 export async function runBackup(config, clientFactory = connect, now = new Date(), { manual = false } = {}) {
   await privateDirectory(config.home);
   const stateFile = path.join(config.home, 'state.json');
+  const attemptStartedAt = Date.now();
   let release;
   try { release = await acquireLock(config.home); } catch (error) { await status(config, false); throw error; }
   let dir; let client; let verificationRoot; let workspace; let supervision;
@@ -115,34 +136,51 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
     validateTarget(config);
     const recoveryProof = await recoveryKeyProof(config);
     if (state.suspendedForApproval && state.suspendedForApproval === config.reviewedPreflightSha256) return { skipped: true, suspended: true };
-    const report = await readJson(path.join(config.home, 'preflight.json'));
-    if (report.fingerprint !== configFingerprint(config) || config.reviewedPreflightSha256 !== await fileHash(path.join(config.home, 'preflight.json'))) throw new Error('PREFLIGHT_REVIEW_REQUIRED');
-    if (!Number.isSafeInteger(config.maxDocuments) || !Number.isSafeInteger(config.maxStorageBytes) || config.maxDocuments < report.documents || config.maxStorageBytes < report.storageBytes) throw new Error('LIMITS_REQUIRED');
-    if (!Number.isSafeInteger(config.maxFirestoreReads) || !Number.isSafeInteger(config.maxDailyFirestoreReads) || config.maxFirestoreReads < Math.max(report.documents, report.firestoreReadOperations) || config.maxDailyFirestoreReads < config.maxFirestoreReads) throw new Error('READ_BUDGET_REQUIRED');
-    const budgetDate = localDate(now);
-    const usedBudget = state.readBudgetDate === budgetDate ? state.reservedReads ?? 0 : 0;
+    const preflightFile = path.join(config.home, 'preflight.json');
+    const fingerprint = configFingerprint(config);
+    if (!await exists(preflightFile) || (await readJson(preflightFile)).fingerprint !== fingerprint ||
+        config.reviewedPreflightSha256 !== await fileHash(preflightFile)) throw new Error('PREFLIGHT_REVIEW_REQUIRED');
+    const budgetDate = localDate(now, QUOTA_ZONE);
+    const requestMayCrossReset = () => budgetDate !== localDate(
+      new Date(now.getTime() + Date.now() - attemptStartedAt + FIRESTORE_REQUEST_TIMEOUT_MS), QUOTA_ZONE,
+    );
+    if (requestMayCrossReset()) {
+      return { skipped: true, quotaResetPending: true };
+    }
+    const usedBudget = reservedReadsForDay(state, now, config.maxDailyFirestoreReads);
     if (usedBudget + config.maxFirestoreReads > config.maxDailyFirestoreReads) {
       await notify(config, 'Se agotó el presupuesto diario de lecturas para respaldos.');
       return { skipped: true, dailyBudgetExhausted: true };
     }
+    if (config.projectId === PROD) {
+      try { await access(config.destination, constants.R_OK | constants.W_OK); }
+      catch (error) { throw new Error(archiveAccessCode(error)); }
+    }
     await checkVerificationRuntime(config);
     // Reserve the whole attempt before cloud access, including crashes and retries.
-    state.readBudgetDate = budgetDate; state.reservedReads = usedBudget + config.maxFirestoreReads;
+    state.readBudgetDate = budgetDate; state.readBudgetTimeZone = QUOTA_ZONE;
+    state.reservedReads = usedBudget + config.maxFirestoreReads;
     await atomicJson(stateFile, state);
     // A failed or interrupted previous run never becomes a successful archive.
     await command(config.age, ['--version']);
     workspace = await mkdtemp(path.join(config.home, 'capture-'));
-    supervision = await startSupervisor(workspace, 180000, config.destination);
+    supervision = await startSupervisor(workspace, MAX_ATTEMPT_MS, config.destination);
     dir = path.join(workspace, 'snapshot'); await privateDirectory(dir);
     client = await clientFactory(config);
-    // Recheck volumes before downloads; budget limits are explicit and reviewed by the operator.
     const captureStartedAt = new Date().toISOString();
     const files = await client.files();
-    if (files.reduce((n, f) => n + Number(f.size), 0) > config.maxStorageBytes) throw new Error('STORAGE_LIMIT_EXCEEDED');
-    const docs = await client.documents({ maxDocuments: config.maxDocuments, maxReads: config.maxFirestoreReads });
-    if (docs.length > config.maxDocuments) throw new Error('DOCUMENT_LIMIT_EXCEEDED');
-    // Reuse the exact listings checked above; capture times include enumeration.
+    const bytes = files.reduce((total, file) => total + Number(file.size), 0);
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > config.maxStorageBytes) throw new Error('STORAGE_LIMIT_EXCEEDED');
+    const readTime = new Date().toISOString();
+    let firestoreReads = 0;
+    const docs = await client.documents({
+      maxReads: config.maxFirestoreReads, readTime,
+      beforePage: () => { if (requestMayCrossReset()) throw new Error('QUOTA_RESET_PENDING'); },
+      onRead: count => { firestoreReads += count; },
+    });
     const details = await capture({ ...client, documents: async () => docs, files: async () => files }, config, dir);
+    details.firestoreReadTime = readTime;
+    details.usage = { firestoreReads, storageDownloadedObjects: files.length, storageDownloadedBytes: bytes };
     details.intervals.firestore.startedAt = captureStartedAt;
     details.intervals.storage.startedAt = captureStartedAt;
     await manifest(dir, { projectId: config.projectId, bucket: config.bucket, captureStartedAt, createdAt: now.toISOString(), ...details });
@@ -163,16 +201,16 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
       });
       verification.archive = name;
       verification.recoveryRecipient = recoveryProof.recipient; verification.recoveryRecipientVerified = true;
-      const next = { ...clearVerificationFailure(state), lastSuccess: new Date().toISOString(), lastScheduledDate: manual ? lastScheduledDate : dueDate(now), lastRunKind: manual ? 'manual' : 'scheduled', lastArchive: name, bytes: encryptedBytes, sha256: encryptedSha256, cloudAvailability: 'not-verified', verification, ownedArchives: [...new Set([...state.ownedArchives, name])], lastError: null, suspendedForApproval: null };
+      const next = { ...clearVerificationFailure(state), lastSuccess: new Date().toISOString(), lastScheduledDate: manual ? lastScheduledDate : dueDate(now), lastRunKind: manual ? 'manual' : 'scheduled', lastArchive: name, bytes: encryptedBytes, sha256: encryptedSha256, cloudAvailability: 'not-verified', verification, usage: details.usage, ownedArchives: [...new Set([...state.ownedArchives, name])], lastError: null, suspendedForApproval: null };
       await atomicJson(stateFile, next); // Commit success before retention; failures cannot erase the previous backup.
-      const retention = await pruneTolerant(config.destination, next.ownedArchives);
+      const retention = (manual || config.preserveArchives === true) ? { ownedNames: next.ownedArchives, retentionError: next.lastRetentionError ?? null } : await pruneTolerant(config.destination, next.ownedArchives);
       next.ownedArchives = retention.ownedNames; next.lastRetentionError = retention.retentionError;
       await atomicJson(stateFile, next);
-      return { completed: true, mode: next.lastRunKind, lastScheduledDate: next.lastScheduledDate, archive: name, bytes: next.bytes, verification, cloudAvailability: next.cloudAvailability, retentionError: retention.retentionError };
+      return { completed: true, mode: next.lastRunKind, lastScheduledDate: next.lastScheduledDate, archive: name, bytes: next.bytes, verification, cloudAvailability: next.cloudAvailability, usage: next.usage, retentionError: retention.retentionError };
     } finally { await trash(encrypted); }
   } catch (error) {
     const state = await stateFor(config.home);
-    await atomicJson(stateFile, { ...state, lastFailure: new Date().toISOString(), lastError: safeCode(error), ...(error.verificationFailure ? { suspendedForVerification: config.reviewedPreflightSha256, verificationFailure: safeCode(error) } : {}), ...(/^(DOCUMENT_LIMIT_EXCEEDED|FIRESTORE_READ_LIMIT_EXCEEDED|STORAGE_LIMIT_EXCEEDED)$/.test(error.message) ? { suspendedForApproval: config.reviewedPreflightSha256 } : {}) });
+    await atomicJson(stateFile, { ...state, lastFailure: new Date().toISOString(), lastError: safeCode(error), ...(error.verificationFailure ? { suspendedForVerification: config.reviewedPreflightSha256, verificationFailure: safeCode(error) } : {}), ...(/^(FIRESTORE_READ_LIMIT_EXCEEDED|STORAGE_LIMIT_EXCEEDED)$/.test(error.message) ? { suspendedForApproval: config.reviewedPreflightSha256 } : {}) });
     await notify(config, 'El respaldo falló. Revisa el estado local.');
     throw error;
   } finally {
@@ -194,20 +232,36 @@ export async function pruneTolerant(destination, ownedNames) {
   try { return { ownedNames: await prune(destination, ownedNames), retentionError: null }; }
   catch (error) { if (safeCode(error) !== 'TRASH_FAILED') throw error; return { ownedNames, retentionError: 'TRASH_FAILED' }; }
 }
+function archiveAccessCode(error) {
+  if (error.code === 'EPERM' || error.code === 'EACCES') return 'ARCHIVE_ACCESS_DENIED';
+  if (error.code === 'ENOENT') return 'ARCHIVE_NOT_FOUND';
+  return 'ARCHIVE_READ_FAILED';
+}
 export async function status(config, checkIntegrity = true) {
   const state = await stateFor(config.home);
   const functional = hasVerifiedBackup(state);
   const ageHours = functional ? (Date.now() - new Date(state.lastSuccess).getTime()) / 3600000 : null;
   const lastFile = state.lastArchive ? path.join(config.destination, state.lastArchive) : null;
-  const locallyAvailable = Boolean(lastFile && await exists(lastFile));
+  let locallyAvailable = false;
   let archiveIntegrityVerified = null;
-  if (checkIntegrity && functional && locallyAvailable) {
-    try { archiveIntegrityVerified = await fileHash(lastFile) === state.sha256; } catch { archiveIntegrityVerified = false; }
+  let archiveError = null;
+  if (lastFile) {
+    try {
+      if (!await exists(lastFile)) throw Object.assign(new Error('ARCHIVE_NOT_FOUND'), { code: 'ENOENT' });
+      locallyAvailable = true;
+      if (checkIntegrity && functional) {
+        archiveIntegrityVerified = await fileHash(lastFile) === state.sha256;
+        if (!archiveIntegrityVerified) archiveError = 'ARCHIVE_INTEGRITY_FAILED';
+      }
+    } catch (error) {
+      archiveError = archiveAccessCode(error);
+      locallyAvailable = false;
+    }
   }
-  const overdue = archiveIntegrityVerified === false || ageHours === null || ageHours > 26 || !locallyAvailable;
+  const overdue = Boolean(archiveError) || ageHours === null || ageHours >= 26 || !locallyAvailable;
   if (overdue) await notify(config, 'No hay un respaldo completo disponible de las últimas 26 horas.');
   const verificationSuspended = Boolean(state.suspendedForVerification && state.suspendedForVerification === config.reviewedPreflightSha256);
-  return { lastSuccess: functional ? state.lastSuccess : null, verification: functional ? state.verification : null, hasVerifiedBackup: functional && locallyAvailable && archiveIntegrityVerified !== false, archiveIntegrityVerified, ageHours, overdue, locallyAvailable, bytes: state.bytes ?? null, lastError: archiveIntegrityVerified === false ? 'ARCHIVE_INTEGRITY_FAILED' : state.lastError ?? null, retentionError: state.lastRetentionError ?? null, suspended: Boolean(state.suspendedForApproval && state.suspendedForApproval === config.reviewedPreflightSha256) || verificationSuspended, verificationSuspended, verificationFailure: verificationSuspended ? state.verificationFailure ?? null : null, readBudgetDate: state.readBudgetDate ?? null, reservedReads: state.reservedReads ?? 0, cloudAvailability: 'not-verified', locked: await exists(path.join(config.home, 'run.lock')) };
+  return { lastSuccess: functional ? state.lastSuccess : null, verification: functional ? state.verification : null, hasVerifiedBackup: functional && locallyAvailable && !archiveError, archiveIntegrityVerified, ageHours, overdue, locallyAvailable, bytes: state.bytes ?? null, lastError: archiveError ?? state.lastError ?? null, retentionError: state.lastRetentionError ?? null, suspended: Boolean(state.suspendedForApproval && state.suspendedForApproval === config.reviewedPreflightSha256) || verificationSuspended, verificationSuspended, verificationFailure: verificationSuspended ? state.verificationFailure ?? null : null, readBudgetDate: state.readBudgetDate ?? null, reservedReads: state.reservedReads ?? 0, usage: state.usage ?? null, cloudAvailability: 'not-verified', locked: await exists(path.join(config.home, 'run.lock')) };
 }
 export async function main(args = process.argv.slice(2)) {
   process.umask(0o077);
@@ -232,9 +286,12 @@ export async function main(args = process.argv.slice(2)) {
   }
   if (options.action === 'run') { const result = await runBackup(config, connect, new Date(), { manual: options.manual === true }); await status(config, false); return result; }
   if (options.action === 'preflight') {
-    await privateDirectory(config.home); const release = await acquireLock(config.home); let client;
-    try { client = await connect(config); const report = await preflight(config, client); return { ...report, approvalSha256: await fileHash(path.join(config.home, 'preflight.json')) }; }
-    finally { try { if (client) await client.close(); } finally { await release(); } }
+    await privateDirectory(config.home);
+    const release = await acquireLock(config.home);
+    try {
+      const report = await preflight(config);
+      return { ...report, approvalSha256: await fileHash(path.join(config.home, 'preflight.json')) };
+    } finally { await release(); }
   }
   if (!options.archive || !options.identity) throw new Error('USAGE');
   // Neither verify nor restore opens any production connection.

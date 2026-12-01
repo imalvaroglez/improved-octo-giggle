@@ -10,11 +10,11 @@ import { rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { acquireLock, backupTime, command, decryptArchive, encryptDirectory, fileHash, isDue, dueDate, localDate, privateDirectory, json, manifest, prune, publish, retention, sha256, verifyDirectory, exists, DEFAULT_DESTINATION } from './core.mjs';
 import { DEV, PROD } from './core.mjs';
-import { capture, restore, remapFields, validateTarget, validateUsers, EMULATORS } from './cloud.mjs';
+import { capture, connect, restore, remapFields, validateTarget, validateUsers, EMULATORS } from './cloud.mjs';
 import { startSupervisor, stopSupervisor, supervisedCommand, cleanupStaleWorkspaces } from './supervisor.mjs';
 import { launchAgent } from './install.mjs';
 import { checkRecoveryIdentity, hasVerifiedBackup, recoveryKeyProof, verificationEnvironment, verifyCandidate, verificationReceiptFailure } from './verification.mjs';
-import { clearVerificationFailure, migrateVerificationFailure, notificationDecision, parseArgs, preflight, pruneTolerant, runBackup, safeCode, status, verificationRetryBlocked } from './cli.mjs';
+import { clearVerificationFailure, migrateVerificationFailure, notificationDecision, parseArgs, preflight, pruneTolerant, reservedReadsForDay, runBackup, safeCode, status, verificationRetryBlocked } from './cli.mjs';
 
 async function workspace(t) { const dir = await mkdtemp(path.join(os.tmpdir(), 'store-os-backup-test-')); t.after(() => trash(dir)); return dir; }
 const name = date => `backup-${date.toISOString().replace(/[:.]/g, '-')}.tar.gz.age`;
@@ -101,13 +101,101 @@ test('CLI rejects unknown options and sanitizes personal error text', () => {
   assert.equal(safeCode(new Error('secret@example.com')), 'BACKUP_FAILED');
   assert.equal(safeCode(new Error('CLOUD_HTTP_403')), 'CLOUD_HTTP_403');
 });
+test('preflight produces a local policy report without opening any Firebase API', async t => {
+  const home = await workspace(t);
+  const config = { projectId: DEV, home, maxFirestoreReads: 2000, maxDailyFirestoreReads: 10000, maxStorageBytes: 1000 };
+  const client = new Proxy({}, { get: () => { throw new Error('remote preflight must not run'); } });
+  const report = await preflight(config, client);
+  assert.equal(report.firestoreReadOperations, 0);
+  assert.equal(report.maxFirestoreReads, config.maxFirestoreReads);
+  assert.equal(report.maxDailyFirestoreReads, config.maxDailyFirestoreReads);
+});
+
+test('quota dates follow Pacific time and retain overlapping legacy reservations', () => {
+  const now = new Date('2026-12-01T07:00:00Z');
+  assert.equal(reservedReadsForDay({ readBudgetDate: '2026-12-01', reservedReads: 4000 }, now, 10000), 10000);
+  assert.equal(reservedReadsForDay({ readBudgetDate: '2026-11-30', reservedReads: 4000 }, now), 4000);
+  assert.equal(reservedReadsForDay({
+    readBudgetDate: '2026-12-01', readBudgetTimeZone: 'America/Los_Angeles', reservedReads: 4000,
+  }, now), 0);
+  assert.equal(reservedReadsForDay({
+    readBudgetDate: '2026-12-01', readBudgetTimeZone: 'America/Los_Angeles', reservedReads: 4000,
+  }, new Date('2026-12-01T08:00:00Z')), 4000);
+});
+test('Firestore rejects an unexpected skipped result instead of certifying an incomplete page', async t => {
+  const previous = Object.fromEntries(Object.keys(EMULATORS).map(key => [key, process.env[key]]));
+  Object.assign(process.env, EMULATORS);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const client = await connect({ projectId: DEV, bucket: `${DEV}.firebasestorage.app` });
+  t.after(() => client.close());
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify([
+    { readTime: '2026-12-01T12:00:00Z', skippedResults: 12 },
+  ])));
+  await assert.rejects(client.documents({ maxReads: 50 }), /INVALID_FIRESTORE_PAGE/);
+});
+
+test('Firestore runs its quota guard before dispatching the request', async t => {
+  const previous = Object.fromEntries(Object.keys(EMULATORS).map(key => [key, process.env[key]]));
+  Object.assign(process.env, EMULATORS);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const client = await connect({ projectId: DEV, bucket: `${DEV}.firebasestorage.app` });
+  t.after(() => client.close());
+  const fetch = t.mock.method(globalThis, 'fetch');
+  await assert.rejects(client.documents({
+    maxReads: 50,
+    beforePage: () => { throw new Error('QUOTA_RESET_PENDING'); },
+  }), /QUOTA_RESET_PENDING/);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('production preflight rejects broader read policy', async t => {
+  const home = await workspace(t);
+  const config = { home, projectId: PROD, maxFirestoreReads: 2000, maxDailyFirestoreReads: 10000, maxStorageBytes: 1000 };
+  await assert.rejects(preflight({ ...config, maxFirestoreReads: 2001 }), /READ_BUDGET_REQUIRED/);
+  await assert.rejects(preflight({ ...config, maxDailyFirestoreReads: 10001 }), /READ_BUDGET_REQUIRED/);
+});
+
+test('status distinguishes a failed permission check from an archive hash mismatch', async t => {
+  const home = await workspace(t);
+  const destination = path.join(home, 'icloud');
+  await mkdir(destination, { mode: 0o700 });
+  const lastArchive = name(new Date('2026-11-16T03:00:00Z'));
+  const archive = path.join(destination, lastArchive);
+  const lastSuccess = '2026-11-16T03:00:00Z';
+  await writeFile(archive, 'broken ciphertext', { mode: 0o600 });
+  await json(path.join(home, 'state.json'), {
+    lastArchive, lastSuccess, sha256: 'expected',
+    verification: { version: 1, archive: lastArchive, archiveSha256: 'expected', verifiedAt: lastSuccess,
+      restoreVerified: true, encryptedArchiveVerified: true, recoveryRecipientVerified: true, sourceSnapshotVerified: true },
+  });
+  const config = { home, destination, notifications: false };
+  assert.equal((await status(config)).lastError, 'ARCHIVE_INTEGRITY_FAILED');
+  await chmod(archive, 0o000);
+  try {
+    const result = await status(config);
+    assert.equal(result.lastError, 'ARCHIVE_ACCESS_DENIED');
+    assert.equal(result.archiveIntegrityVerified, null);
+    assert.equal(result.hasVerifiedBackup, false);
+  } finally { await chmod(archive, 0o600); }
+});
+
 test('failed capture preserves last successful backup, cleans staging and releases lock', async t => {
   const dir = await workspace(t); const home = path.join(dir, 'home'); await mkdir(home); const destination = path.join(dir, 'icloud'); await mkdir(destination);
   const last = { lastSuccess: '2026-11-01T03:00:00Z', ownedArchives: ['prior.age'] }; await json(path.join(home, 'state.json'), last);
-  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination, notifications: false, recipient: 'test', firebase: process.execPath, age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim() };
+  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination, notifications: false, recipient: 'test', maxStorageBytes: 100, maxFirestoreReads: 100, maxDailyFirestoreReads: 200, firebase: process.execPath, age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim() };
   const fake = { settings: async () => ({}), documents: async () => [], users: async () => [], authConfig: async () => ({ hashConfig: {} }), files: async () => [] };
   const recoveryKey = path.join(dir, 'recovery-key'); await command('age-keygen', ['-o', recoveryKey]); config.recipient = execFileSync('age-keygen', ['-y', recoveryKey], { encoding: 'utf8' }).trim(); await checkRecoveryIdentity(config, recoveryKey);
-  await preflight(config, fake); config.reviewedPreflightSha256 = await fileHash(path.join(home, 'preflight.json')); config.maxDocuments = 10; config.maxStorageBytes = 100; config.maxFirestoreReads = 100; config.maxDailyFirestoreReads = 200;
+  await preflight(config, fake); config.reviewedPreflightSha256 = await fileHash(path.join(home, 'preflight.json'));
   const original = Object.fromEntries(Object.keys(EMULATORS).map(k => [k, process.env[k]])); Object.assign(process.env, EMULATORS);
   try { await assert.rejects(runBackup(config, async () => ({ ...fake, documents: async () => { throw new Error('private account'); }, close: async () => {} })), /private account/); }
   finally { for (const [k, v] of Object.entries(original)) v === undefined ? delete process.env[k] : process.env[k] = v; }
@@ -128,7 +216,7 @@ test('a killed process cannot leave a lock that blocks the next scheduled backup
 
 test('budget failures suspend repeated scans; transient retries are bounded per day', async t => {
   const dir = await workspace(t); const home = path.join(dir, 'home'); await mkdir(home);
-  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination: path.join(dir, 'cloud'), recipient: 'fixture', firebase: process.execPath, age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), notifications: false, maxDocuments: 0, maxStorageBytes: 0, maxFirestoreReads: 10, maxDailyFirestoreReads: 20 };
+  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination: path.join(dir, 'cloud'), recipient: 'fixture', firebase: process.execPath, age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), notifications: false, maxStorageBytes: 0, maxFirestoreReads: 10, maxDailyFirestoreReads: 20 };
   const fake = { settings: async () => ({}), documents: async () => [], users: async () => [], authConfig: async () => ({ hashConfig: {} }), files: async () => [], close: async () => {} };
   const recoveryKey = path.join(dir, 'recovery-key'); await command('age-keygen', ['-o', recoveryKey]); config.recipient = execFileSync('age-keygen', ['-y', recoveryKey], { encoding: 'utf8' }).trim(); await checkRecoveryIdentity(config, recoveryKey);
   await preflight(config, fake); config.reviewedPreflightSha256 = await fileHash(path.join(home, 'preflight.json'));
@@ -194,7 +282,7 @@ test('verification failure pauses scheduled runs until a reviewed preflight or e
 test('scheduled verification failures stop before Firebase; manual retry still obeys the daily read cap', async t => {
   const dir = await workspace(t); const home = path.join(dir, 'home'); await mkdir(home);
   const now = new Date('2026-11-18T18:00:00Z');
-  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination: path.join(dir, 'cloud'), recipient: 'fixture', firebase: process.execPath, age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), notifications: false, maxDocuments: 0, maxStorageBytes: 0, maxFirestoreReads: 10, maxDailyFirestoreReads: 20 };
+  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination: path.join(dir, 'cloud'), recipient: 'fixture', firebase: process.execPath, age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), notifications: false, maxStorageBytes: 0, maxFirestoreReads: 10, maxDailyFirestoreReads: 20 };
   const fake = { settings: async () => ({}), documents: async () => [], users: async () => [], authConfig: async () => ({ hashConfig: {} }), files: async () => [], close: async () => {} };
   await preflight(config, fake); config.reviewedPreflightSha256 = await fileHash(path.join(home, 'preflight.json'));
   await json(path.join(home, 'recovery-key-proof.json'), { version: 1, projectId: DEV, recipient: config.recipient, verifiedAt: now.toISOString() });
@@ -239,7 +327,7 @@ test('a failed manual recovery suspends again and the schedule never retries it'
   const now = new Date('2026-11-18T18:00:00Z');
   const noop = path.join(dir, 'noop-verifier'); await writeFile(noop, '#!/bin/sh\nexit 0\n'); await chmod(noop, 0o700);
   const recoveryKey = path.join(dir, 'recovery-key'); await command('age-keygen', ['-o', recoveryKey]);
-  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination: path.join(dir, 'cloud'), recipient: execFileSync('age-keygen', ['-y', recoveryKey], { encoding: 'utf8' }).trim(), firebase: noop, age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), notifications: false, maxDocuments: 0, maxStorageBytes: 0, maxFirestoreReads: 10, maxDailyFirestoreReads: 20 };
+  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination: path.join(dir, 'cloud'), recipient: execFileSync('age-keygen', ['-y', recoveryKey], { encoding: 'utf8' }).trim(), firebase: noop, age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), notifications: false, maxStorageBytes: 0, maxFirestoreReads: 10, maxDailyFirestoreReads: 20 };
   const fake = { settings: async () => ({}), documents: async () => [], users: async () => [], authConfig: async () => ({ hashConfig: {} }), files: async () => [], close: async () => {} };
   await preflight(config, fake); config.reviewedPreflightSha256 = await fileHash(path.join(home, 'preflight.json'));
   await json(path.join(home, 'recovery-key-proof.json'), { version: 1, projectId: DEV, recipient: config.recipient, verifiedAt: now.toISOString() });
