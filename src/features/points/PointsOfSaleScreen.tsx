@@ -717,6 +717,34 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   const [orderQuery, setOrderQuery] = useState("");
+  // #612: «Guardar» del diálogo de renombrado, compartido por el botón y por
+  // Enter dentro del campo — mismas guardas, mismo recorrido.
+  function renameFromDialog() {
+    if (!openPoint || editingPoint?.id !== openPoint.id || busy) return;
+    const clean = editName.trim();
+    if (!hasVisibleText(editName) || clean === editingPoint.expectedName) return;
+    setBusy(true);
+    (async () => {
+      try {
+        const saved = await renamePoint({
+          storeId: openPoint.storeId,
+          pointId: openPoint.id,
+          expectedName: editingPoint.expectedName,
+          name: clean,
+        });
+        if (!saved) {
+          setEditError("Otra sesión cambió el nombre. Cierra y vuelve a abrir Editar punto para revisarlo.");
+          return;
+        }
+        toast.success("Punto renombrado.");
+        setEditingPoint(null);
+      } catch (error) {
+        setEditError(pointIdentityRefusal(error, "No se pudo renombrar el punto. Intenta de nuevo."));
+      } finally {
+        setBusy(false);
+      }
+    })();
+  }
   // The order search is a capture too: it belongs to the point being served.
   useEffect(() => {
     setOrderQuery("");
@@ -1663,6 +1691,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           error={createError ?? undefined}
           value={name}
           onChange={(e) => { setName(e.target.value); setCreateError(null); }}
+          // #612: Enter equivale a la acción principal, con sus mismas guardas
+          // (createPoint no envía un nombre vacío o en curso de guardado).
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void createPoint(); } }}
         />
         <p className="text-xs text-on-surface-soft">
           Para el piloto, el punto vende al nivel Regular y sugiere una comisión del 20%; se confirman en cada corte.
@@ -1765,32 +1796,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <Button variant="ghost" disabled={busy} onClick={() => setEditingPoint(null)}>Cancelar</Button>
             <Button
               disabled={busy || !hasVisibleText(editName) || editName.trim() === editingPoint?.expectedName}
-              onClick={() => {
-                if (!openPoint || editingPoint?.id !== openPoint.id) return;
-                const clean = editName.trim();
-                if (!hasVisibleText(editName) || clean === editingPoint.expectedName) return;
-                setBusy(true);
-                (async () => {
-                  try {
-                    const saved = await renamePoint({
-                      storeId: openPoint.storeId,
-                      pointId: openPoint.id,
-                      expectedName: editingPoint.expectedName,
-                      name: clean,
-                    });
-                    if (!saved) {
-                      setEditError("Otra sesión cambió el nombre. Cierra y vuelve a abrir Editar punto para revisarlo.");
-                      return;
-                    }
-                    toast.success("Punto renombrado.");
-                    setEditingPoint(null);
-                  } catch (error) {
-                    setEditError(pointIdentityRefusal(error, "No se pudo renombrar el punto. Intenta de nuevo."));
-                  } finally {
-                    setBusy(false);
-                  }
-                })();
-              }}
+              onClick={renameFromDialog}
             >
               {busy ? "Guardando…" : "Guardar"}
             </Button>
@@ -1804,6 +1810,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           error={editError ?? undefined}
           value={editName}
           onChange={(e) => { setEditName(e.target.value); setEditError(null); }}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); renameFromDialog(); } }}
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
         />
       </Dialog>

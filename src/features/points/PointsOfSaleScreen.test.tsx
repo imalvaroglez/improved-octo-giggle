@@ -275,6 +275,46 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     }
   });
 
+  it("#612: Enter dentro del nombre guarda en «Nuevo punto» con las mismas guardas", async () => {
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "Crear el primer punto" }));
+    const campo = screen.getByLabelText(/Nombre del punto/);
+    // Enter con el nombre vacío no envía: misma guarda que el botón.
+    fireEvent.keyDown(campo, { key: "Enter" });
+    expect(mocks.savePoint).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Nuevo punto de venta" })).toBeInTheDocument();
+    fireEvent.change(campo, { target: { value: "Mostrador centro" } });
+    fireEvent.keyDown(campo, { key: "Enter" });
+    await screen.findByText(/creado/i);
+    expect(mocks.savePoint).toHaveBeenCalledTimes(1);
+    expect(mocks.savePoint.mock.calls[0][0]).toMatchObject({ name: "Mostrador centro" });
+  });
+
+  it("#612: Enter en «Editar punto» renombra; el rechazo conserva texto y foco dentro del diálogo", async () => {
+    state.points = [{ id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina centro",
+      active: true, createdAt: NOW, updatedAt: NOW }];
+    mocks.renamePoint.mockRejectedValueOnce(new PointNameTakenError());
+    mount();
+    fireEvent.click(screen.getByText("Vitrina centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    const campo = screen.getByLabelText(/Nombre del punto/);
+    // Sin cambio, Enter no envía.
+    fireEvent.keyDown(campo, { key: "Enter" });
+    expect(mocks.renamePoint).not.toHaveBeenCalled();
+    fireEvent.change(campo, { target: { value: "Vitrina norte" } });
+    fireEvent.keyDown(campo, { key: "Enter" });
+    expect(await screen.findByText(/Ya existe un punto activo con ese nombre/i)).toBeInTheDocument();
+    expect(campo).toHaveValue("Vitrina norte");
+    expect(campo).toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "Editar punto" })).toBeInTheDocument();
+    // Corregido, Enter vuelve a guardar.
+    mocks.renamePoint.mockResolvedValueOnce(true);
+    fireEvent.change(campo, { target: { value: "Vitrina norte 2" } });
+    fireEvent.keyDown(campo, { key: "Enter" });
+    await screen.findByText(/Punto renombrado/i);
+    expect(mocks.renamePoint).toHaveBeenCalledTimes(2);
+  });
+
   it("si otra sesión cambió el nombre, no se guarda y se explica qué hacer", async () => {
     state.points = [{ id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina centro",
       active: true, createdAt: NOW, updatedAt: NOW }];
