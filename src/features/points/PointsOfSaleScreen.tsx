@@ -25,7 +25,7 @@ import {
   TextField,
   useToast,
 } from "../../design-system";
-import { navigate } from "../../lib/router";
+import { navigate, setRouteGuard } from "../../lib/router";
 import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
@@ -228,7 +228,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [cutOpen, setCutOpen] = useState(false);
   const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
   // #608: leaving the ficha with a capture in progress asks before discarding.
-  const [discardGuard, setDiscardGuard] = useState(false);
+  // Every exit converges here: the «Volver a puntos» button, main navigation,
+  // «Tienda» and the browser's own back.
+  const [pendingExit, setPendingExit] = useState<{ kind: "button" } | { kind: "path"; path: string } | { kind: "back" } | null>(null);
   // Declared above the under-order early return: the point-change reset
   // effect needs it and that screen never reaches the intent group below.
   const [cutIntentId, setCutIntentId] = useState("");
@@ -623,7 +625,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     // dialog asking about a capture that no longer exists.
     setCutDate(todayIso());
     setCutIntentId("");
-    setDiscardGuard(false);
+    setPendingExit(null);
     setStocking(false);
     setWithdrawing(false);
     setWithdrawQty({});
@@ -640,6 +642,25 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setExhibDate(todayIso());
     setExhibOpening(false);
     setPayMethod("cash");
+  }, [openPointId]);
+  // #608: while this ficha holds an unconfirmed capture the ROUTE is
+  // guarded — main navigation, «Tienda» and the browser's own back converge
+  // on the same discard decision instead of silently dumping the capture.
+  const cutHasInputRef = useRef(cutHasInput);
+  useEffect(() => {
+    cutHasInputRef.current = cutHasInput;
+  }, [cutHasInput]);
+  useEffect(() => {
+    if (openPointId === null) {
+      setRouteGuard(null);
+      return;
+    }
+    setRouteGuard({
+      guardedPath: window.location.pathname,
+      refuseLeave: () => cutHasInputRef.current,
+      onBlocked: (exit) => setPendingExit(exit.nativeBack ? { kind: "back" } : { kind: "path", path: exit.intendedPath }),
+    });
+    return () => setRouteGuard(null);
   }, [openPointId]);
   // #594: a refusal stays until the operator edits the capture again.
   useEffect(() => { setAnnulError(null); }, [annulMotive]);
@@ -693,21 +714,28 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
    * up registering the corte twice. */
   function requestBackToPoints() {
     if (cutHasInput) {
-      setDiscardGuard(true);
+      setPendingExit({ kind: "button" });
       return;
     }
     backToPoints();
   }
 
   function discardCutCapture() {
-    setDiscardGuard(false);
     setCutOpen(false);
     setSoldByRow({});
     setBajas([]);
     setCommissionPct("");
     setCutDate(todayIso());
     setCutIntentId("");
-    backToPoints();
+  }
+
+  function confirmDiscardAndLeave() {
+    const exit = pendingExit;
+    setPendingExit(null);
+    discardCutCapture();
+    if (exit?.kind === "path") navigate(exit.path, {}, false, true);
+    else if (exit?.kind === "back") window.history.back();
+    else backToPoints();
   }
 
   function closeCreation() {
@@ -887,7 +915,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCutDate(todayIso());
       setCutIntentId("");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudo registrar el corte.");
+      // #608 UX: an infra failure shows what to DO (retry keeps the same
+      // intent and never charges twice), not the SDK's cryptic "internal [0]".
+      toast.error(corteRefusal(error, "No se pudo registrar el corte. Revisa tu conexión y reintenta: no se cobra dos veces."));
     } finally {
       setBusy(false);
     }
@@ -1687,14 +1717,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       </div>
 
       <Dialog
-        open={discardGuard}
-        onClose={() => setDiscardGuard(false)}
+        open={pendingExit !== null}
+        onClose={() => setPendingExit(null)}
         title="¿Descartar la captura del corte?"
         tone="danger"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setDiscardGuard(false)}>Seguir capturando</Button>
-            <Button variant="danger" onClick={discardCutCapture}>Descartar y salir</Button>
+            <Button variant="ghost" onClick={() => setPendingExit(null)}>Seguir capturando</Button>
+            <Button variant="danger" onClick={confirmDiscardAndLeave}>Descartar y salir</Button>
           </>
         }
       >

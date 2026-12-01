@@ -3,10 +3,10 @@
 // pieces/valuation, point creation with pilot defaults, and the
 // «Usar como surtido inicial» preview + trusted conversion call.
 import { useEffect, useState } from "react";
-import { matchRoute } from "../../lib/router";
+import { matchRoute, navigate } from "../../lib/router";
 import { resetListRestoreForTests } from "../../lib/listRestore";
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent, cleanup, within, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, within, waitFor, act } from "@testing-library/react";
 import { PointNameTakenError } from "../../app/firebase/pointFunctions";
 import { PointsOfSaleScreen } from "./PointsOfSaleScreen";
 import { ToastProvider } from "../../design-system";
@@ -608,6 +608,11 @@ describe("#608 salir de la ficha no descarta en silencio una captura de corte", 
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
   }
 
+  // From an already-open ficha (the capture toggle reads cutOpen).
+  function openCaptureFromFicha() {
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+  }
+
   const confirmCutButton = () => screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0];
 
   it("«Cerrar captura» conserva lo escrito y la fecha: reabrir y reintentar reutiliza la misma intención", async () => {
@@ -667,6 +672,46 @@ describe("#608 salir de la ficha no descarta en silencio una captura de corte", 
     await screen.findByText(/Corte registrado/i);
     expect(mocks.registerPointCut).toHaveBeenCalledTimes(2);
     expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(firstIntent);
+  });
+
+  it("la navegación principal con captura pide confirmación: la ficha no se abandona en silencio", async () => {
+    withStockedPoint();
+    mount();
+    openCapture();
+    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "3" } });
+    // Un destino cualquiera del panel (p. ej. Inicio) encuentra la compuerta.
+    act(() => { navigate("/inicio"); });
+    const guard = screen.getByRole("dialog");
+    expect(within(guard).getByRole("button", { name: "Seguir capturando" })).toBeInTheDocument();
+    // Quedarse conserva la ficha y la captura; no hubo cambio de ruta.
+    fireEvent.click(within(guard).getByRole("button", { name: "Seguir capturando" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect((screen.getByLabelText("Vendidas") as HTMLInputElement).value).toBe("3");
+    // Confirmar el descarte sí deja salir a la ruta pedida.
+    act(() => { navigate("/inicio"); });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Descartar y salir" }));
+    await waitFor(() => expect(screen.queryByLabelText("Vendidas")).toBeNull());
+    expect(window.location.pathname).toBe("/inicio");
+  });
+
+  it("el retroceso del navegador con captura pide confirmación y conserva la ficha", async () => {
+    withStockedPoint();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    openCaptureFromFicha();
+    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "3" } });
+    await act(async () => { window.history.back(); });
+    const guard = await screen.findByRole("dialog");
+    fireEvent.click(within(guard).getByRole("button", { name: "Seguir capturando" }));
+    // La ruta restaurada: la captura sigue ahí.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect((screen.getByLabelText("Vendidas") as HTMLInputElement).value).toBe("3");
+    // Confirmar el descarte permite completar el retroceso.
+    await act(async () => { window.history.back(); });
+    const guard2 = await screen.findByRole("dialog");
+    fireEvent.click(within(guard2).getByRole("button", { name: "Descartar y salir" }));
+    await waitFor(() => expect(screen.queryByLabelText("Vendidas")).toBeNull());
+    expect(await screen.findByLabelText("Buscar puntos")).toBeInTheDocument();
   });
 
   it("«Volver a puntos» sin datos capturados regresa directo, sin aviso", async () => {
