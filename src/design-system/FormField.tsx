@@ -80,6 +80,7 @@ export function CheckboxField({
   disabled = false,
   indeterminate = false,
   hideLabel = false,
+  className = "items-start",
 }: {
   label: string;
   hint?: string;
@@ -93,6 +94,8 @@ export function CheckboxField({
   /** #597: keep ONE accessible label without printing it, for dense tables
    * where the row itself already names the entity. */
   hideLabel?: boolean;
+  /** Adjust the label hit area when a checkbox is a frequent row action. */
+  className?: string;
 }) {
   // #324: a checkbox IS its own label — wrapping it in FormField's outer
   // <label> produced nested labels (invalid HTML), and tapping the label
@@ -105,7 +108,7 @@ export function CheckboxField({
     if (inputRef.current) inputRef.current.indeterminate = indeterminate;
   }, [indeterminate]);
   return (
-    <label className="flex items-start gap-2">
+    <label className={`flex gap-2 ${className}`}>
       <input
         ref={inputRef}
         type="checkbox"

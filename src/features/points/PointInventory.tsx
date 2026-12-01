@@ -752,6 +752,7 @@ export function PointInventory({
                         label={row.label}
                         checked={checked}
                         disabled={row.available === 0}
+                        className="min-h-10 items-center"
                         onChange={() => toggleRow(row)}
                       />
                       <span className="flex flex-wrap items-center gap-1">
