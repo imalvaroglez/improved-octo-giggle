@@ -589,6 +589,105 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
   });
 });
 
+describe("#608 salir de la ficha no descarta en silencio una captura de corte", () => {
+  const ISSUE_ENTRY: PointEntry = {
+    id: "pe1", storeId: "store_olivia", pointId: "store_olivia__mostrador", productId: "p1",
+    productName: "Reloj Citizen", entryDate: "2026-11-01", quantity: 10, consumedQty: 0,
+    markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW, updatedAt: NOW,
+  };
+
+  function withStockedPoint() {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.pointEntries = [ISSUE_ENTRY];
+  }
+
+  function openCapture() {
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+  }
+
+  const confirmCutButton = () => screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0];
+
+  it("«Cerrar captura» conserva lo escrito y la fecha: reabrir y reintentar reutiliza la misma intención", async () => {
+    withStockedPoint();
+    mocks.registerPointCut.mockRejectedValueOnce(new Error("se perdió la respuesta"));
+    mount();
+    openCapture();
+    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText("Fecha efectiva"), { target: { value: "2026-11-18" } });
+    // Primer envío: la respuesta se pierde y la captura sigue abierta.
+    fireEvent.click(confirmCutButton());
+    await screen.findByText(/se perdió la respuesta/);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
+    // Cerrar y reabrir NO descarta ni reminte: datos y fecha intactos.
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar captura" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    expect((screen.getByLabelText("Vendidas") as HTMLInputElement).value).toBe("3");
+    expect((screen.getByLabelText("Fecha efectiva") as HTMLInputElement).value).toBe("2026-11-18");
+    // El reintento usa la MISMA intención: si el primero sí llegó, el servidor
+    // responde ya-registrado en vez de cobrar dos veces el corte.
+    fireEvent.click(confirmCutButton());
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(2);
+    const [first, second] = mocks.registerPointCut.mock.calls.map((call) => call[0].intentId);
+    expect(first).toBeTruthy();
+    expect(second).toBe(first);
+  });
+
+  it("«Volver a puntos» con captura pide confirmación: quedarse conserva todo, confirmar descarta y no traslada la intención", async () => {
+    withStockedPoint();
+    mocks.registerPointCut.mockRejectedValueOnce(new Error("se perdió la respuesta"));
+    mount();
+    openCapture();
+    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "3" } });
+    fireEvent.click(confirmCutButton());
+    await screen.findByText(/se perdió la respuesta/);
+    const firstIntent = mocks.registerPointCut.mock.calls[0][0].intentId;
+    // Salir pide la decisión explícita; quedarse no toca nada.
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    const guard = screen.getByRole("dialog");
+    expect(within(guard).getByText(/se pierde/i)).toBeTruthy();
+    fireEvent.click(within(guard).getByRole("button", { name: "Seguir capturando" }));
+    expect(screen.getByRole("button", { name: "Cerrar captura" })).toBeInTheDocument();
+    expect((screen.getByLabelText("Vendidas") as HTMLInputElement).value).toBe("3");
+    // Confirmar el descarto sí sale.
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Descartar y salir" }));
+    // El listado vuelve (su buscador) y la captura ya no está.
+    expect(await screen.findByLabelText("Buscar puntos")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Vendidas")).toBeNull();
+    // Reabrir el MISMO punto arranca en blanco y con una intención nueva.
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    expect((screen.getByLabelText("Vendidas") as HTMLInputElement).value).toBe("");
+    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "1" } });
+    fireEvent.click(confirmCutButton());
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(2);
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(firstIntent);
+  });
+
+  it("«Volver a puntos» sin datos capturados regresa directo, sin aviso", async () => {
+    withStockedPoint();
+    mount();
+    openCapture();
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    expect(await screen.findByText(/Mostrador centro/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("«Cerrar captura» sin datos capturados cierra directo, sin aviso", () => {
+    withStockedPoint();
+    mount();
+    openCapture();
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar captura" }));
+    expect(screen.getByRole("button", { name: "Registrar corte" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
 describe("#524 surtir del almacén y retirar en la ficha", () => {
   it("surtir propone el precio del nivel del punto y llama al callable con centavos exactos", async () => {
     state.points = [
@@ -1936,6 +2035,8 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Registrar corte$/ }));
     fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "3" } });
     fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    // #608: salir con captura pide la decisión explícita antes de descartar.
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Descartar y salir" }));
     fireEvent.click(await screen.findByRole("button", { name: /Mostrador entrada/ }));
 
     expect(await screen.findByRole("button", { name: /^Registrar corte$/ })).toBeInTheDocument();

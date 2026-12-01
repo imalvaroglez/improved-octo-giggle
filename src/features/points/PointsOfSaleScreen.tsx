@@ -227,6 +227,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // #524 corte capture: per-row sold quantities, write-off rows, live plan.
   const [cutOpen, setCutOpen] = useState(false);
   const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
+  // #608: leaving the ficha with a capture in progress asks before discarding.
+  const [discardGuard, setDiscardGuard] = useState(false);
+  // Declared above the under-order early return: the point-change reset
+  // effect needs it and that screen never reaches the intent group below.
+  const [cutIntentId, setCutIntentId] = useState("");
   // #581: «Editar punto» — the rename travels with the current rules (same
   // point, same stock/movements; a name change produces no new amounts).
   const [editingPoint, setEditingPoint] = useState<{ id: string; expectedName: string } | null>(null);
@@ -611,6 +616,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setCommissionPct("");
     setCutQuery("");
     setOnlyChanged(false);
+    // #608: the corte intent is scoped to its point server-side
+    // (`corte_${intentId}` + checkIntent), so it never travels to the next
+    // point — and neither does a custom effective date.
+    setCutDate(todayIso());
+    setCutIntentId("");
     setStocking(false);
     setWithdrawing(false);
     setWithdrawQty({});
@@ -672,6 +682,29 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       listReturn.current = { scope: listScope, pointId: "", scrollY: 0, focusId: LIST_SEARCH_ID };
       navigate("/ventas/puntos");
     }
+  }
+
+  /** #608: leaving the ficha wipes an unconfirmed corte capture (the route
+   * change resets it), so the operator decides first — silently dropping
+   * captured ventas or bajas is how a recapture after a lost response ends
+   * up registering the corte twice. */
+  function requestBackToPoints() {
+    if (cutHasInput) {
+      setDiscardGuard(true);
+      return;
+    }
+    backToPoints();
+  }
+
+  function discardCutCapture() {
+    setDiscardGuard(false);
+    setCutOpen(false);
+    setSoldByRow({});
+    setBajas([]);
+    setCommissionPct("");
+    setCutDate(todayIso());
+    setCutIntentId("");
+    backToPoints();
   }
 
   function closeCreation() {
@@ -750,7 +783,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // session mints a fresh one. Editing rows between attempts keeps the
   // intent: if the lost attempt committed, the retry refuses (never
   // double-applies).
-  const [cutIntentId, setCutIntentId] = useState("");
   const [payIntentId, setPayIntentId] = useState("");
   const [annulIntentId, setAnnulIntentId] = useState("");
   const [withdrawIntentId, setWithdrawIntentId] = useState("");
@@ -1150,7 +1182,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         {openPoint ? (
           <Card className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button variant="ghost" size="sm" onClick={backToPoints}>
+              <Button variant="ghost" size="sm" onClick={requestBackToPoints}>
                 Volver a puntos
               </Button>
               <Badge>{(() => { const oldest = summaries.get(openPoint.id)?.oldestEntryDate; return oldest ? `Pieza más antigua desde el ${formatDate(oldest)}` : "Ficha"; })()}</Badge>
@@ -1219,12 +1251,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               <Button
                 variant="secondary"
                 onClick={() => {
+                  // #608: a fresh capture mints its intent and today's date;
+                  // reopening a live one (data still there, maybe after a lost
+                  // response) keeps BOTH so a retry reuses the same intention
+                  // instead of risking a duplicate corte.
                   if (!cutOpen) {
-                    setCutIntentId(uid());
+                    if (!cutIntentId) {
+                      setCutIntentId(uid());
+                      setCutDate(todayIso());
+                    }
                     setFichaQuery("");
                   }
                   setCutOpen(!cutOpen);
-                  setCutDate(todayIso());
                 }}
               >
                 {cutOpen ? "Cerrar captura" : "Registrar corte"}
@@ -1644,6 +1682,24 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           </Card>
         ) : null}
       </div>
+
+      <Dialog
+        open={discardGuard}
+        onClose={() => setDiscardGuard(false)}
+        title="¿Descartar la captura del corte?"
+        tone="danger"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDiscardGuard(false)}>Seguir capturando</Button>
+            <Button variant="danger" onClick={discardCutCapture}>Descartar y salir</Button>
+          </>
+        }
+      >
+        <p className="text-sm text-on-surface-soft">
+          Anotaste ventas o bajas de este punto que aún no se registran. Si sales ahora, esa captura se pierde:
+          el corte no se guarda solo. Si tu envío falló, quédate y reintenta — un reintento no cobra dos veces.
+        </p>
+      </Dialog>
 
       <Dialog
         open={creating}
