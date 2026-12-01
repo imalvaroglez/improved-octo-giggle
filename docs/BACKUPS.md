@@ -247,7 +247,7 @@ Cada `run` exige completar este ciclo antes de anunciar éxito:
    metadatos de cada archivo. La verificación no vuelve a consultar producción.
 5. Cerrar esos emuladores y enviar a la Papelera temporal, datos descifrados y clave temporal.
    Publicar el nombre final `backup-<fecha UTC>.tar.gz.age`, guardar el comprobante
-   ligado al SHA-256 de ese archivo y sólo entonces registrar éxito y podar.
+   ligado al SHA-256 de ese archivo y sólo entonces registrar éxito local.
 
 Si descifrar, comparar o restaurar falla —incluidos puertos ocupados, falta de
 Java/Firebase o un verificador que termina sin comprobante— no se publica un
@@ -407,7 +407,9 @@ activa; no se cuenta como copia válida.
 Para actualizar: desactivar con `launchctl bootout`, comprobar que terminó el
 proceso y que no hay bloqueo; conservar config, credencial, estado y copias;
 retirar el runtime antiguo y el plist, instalar desde el nuevo commit integrado,
-repetir pruebas y activar. Durante la recuperación confirma
+repetir pruebas y activar. Al cargar el agente, un ciclo atrasado puede
+iniciar de inmediato y reservar lecturas adicionales antes de las 21:00.
+`status` muestra si ese ciclo sigue pendiente. Durante la recuperación confirma
 `preserveArchives: true` en la configuración antes de cargar el agente. No actualizar código mientras se ejecuta un respaldo.
 Para desinstalar: bootout y retirar sólo plist/runtime. Las copias y claves no
 se eliminan automáticamente. Rotar credenciales y recuperar la clave del gestor

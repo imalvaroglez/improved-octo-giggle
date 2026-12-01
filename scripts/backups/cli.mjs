@@ -111,7 +111,15 @@ export async function preflight(config) {
 export function reservedReadsForDay(state, now, dailyLimit, requireAuditedLedger = false) {
   const day = localDate(now, QUOTA_ZONE);
   // Legacy preflights and discovery were not included in the old ledger.
-  if (requireAuditedLedger && state.readBudgetTimeZone !== QUOTA_ZONE) return dailyLimit;
+  if (requireAuditedLedger) {
+    if (state.readBudgetTimeZone !== QUOTA_ZONE) return dailyLimit;
+    const { readBudgetDate, reservedReads } = state;
+    const timestamp = Date.parse(`${readBudgetDate}T00:00:00Z`);
+    if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== readBudgetDate ||
+        readBudgetDate > day || !Number.isSafeInteger(reservedReads) || reservedReads < 0) {
+      throw new Error('INVALID_READ_BUDGET_LEDGER');
+    }
+  }
   // The old ledger overwrote the earlier Mexico City date even if it still
   // overlapped the active Pacific quota. Wait out that ambiguous window.
   if (!state.readBudgetTimeZone && state.readBudgetDate !== day && state.readBudgetDate === localDate(now)) return dailyLimit;
@@ -165,6 +173,7 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
       return { skipped: true, quotaResetPending: true };
     }
     if (config.projectId === PROD && state.readBudgetTimeZone !== QUOTA_ZONE) {
+      await atomicJson(stateFile, { ...state, lastFailure: new Date().toISOString(), lastError: 'QUOTA_MIGRATION_REQUIRED' });
       await notify(config, 'Falta conciliar el presupuesto de lecturas durante la actualización.');
       return { skipped: true, quotaMigrationRequired: true };
     }
@@ -297,11 +306,19 @@ export async function status(config, checkIntegrity = true, now = new Date()) {
   if (overdue) await notify(config, 'No hay un respaldo completo disponible de las últimas 26 horas.');
   const verificationSuspended = Boolean(state.suspendedForVerification && state.suspendedForVerification === config.reviewedPreflightSha256);
   const approvalSuspended = Boolean(state.suspendedForApproval && state.suspendedForApproval === config.reviewedPreflightSha256);
+  let budgetError = null;
+  if (config.projectId === PROD) {
+    if (state.readBudgetTimeZone !== QUOTA_ZONE) budgetError = 'QUOTA_MIGRATION_REQUIRED';
+    else {
+      try { reservedReadsForDay(state, now, config.maxDailyFirestoreReads, true); }
+      catch { budgetError = 'INVALID_READ_BUDGET_LEDGER'; }
+    }
+  }
   const captureError = state.lastError ?? null;
   const verificationFailure = verificationSuspended ? state.verificationFailure ?? null : null;
-  const suspensionReason = verificationSuspended
+  const suspensionReason = budgetError ?? (verificationSuspended
     ? verificationFailure ?? 'VERIFICATION_REVIEW_REQUIRED'
-    : approvalSuspended ? state.approvalFailure ?? captureError ?? 'PREFLIGHT_REVIEW_REQUIRED' : null;
+    : approvalSuspended ? state.approvalFailure ?? captureError ?? 'PREFLIGHT_REVIEW_REQUIRED' : null);
   return {
     lastSuccess: functional ? state.lastSuccess : null,
     lastFailure: state.lastFailure ?? null,
@@ -310,7 +327,8 @@ export async function status(config, checkIntegrity = true, now = new Date()) {
     archiveIntegrityVerified, ageHours, overdue, locallyAvailable, bytes: state.bytes ?? null,
     archiveError, captureError, lastError: archiveError ?? captureError,
     retentionError: state.lastRetentionError ?? null,
-    suspended: approvalSuspended || verificationSuspended,
+    suspended: Boolean(budgetError) || approvalSuspended || verificationSuspended,
+    budgetError, suspensionAction: manualGuidance[suspensionReason] ?? null,
     verificationSuspended, verificationFailure, suspensionReason,
     lastScheduledDate, scheduleDue: !lastScheduledDate || lastDueDate > lastScheduledDate,
     nextScheduled: { date: nextDate, time: '21:00', timeZone: ZONE },
@@ -380,6 +398,7 @@ export async function main(args = process.argv.slice(2)) {
 const manualGuidance = {
   DAILY_READ_BUDGET_EXHAUSTED: 'Revisa el consumo y espera el siguiente reinicio de cuota de California.',
   QUOTA_RESET_PENDING: 'Vuelve a intentar después del reinicio de cuota de California.',
+  INVALID_READ_BUDGET_LEDGER: 'Verifica la fecha y las reservas del registro local antes de reintentar.',
   QUOTA_MIGRATION_REQUIRED: 'Completa la conciliación local de lecturas descrita en docs/BACKUPS.md.',
   STORAGE_LIMIT_EXCEEDED: 'Consulta el límite de bytes y el consumo de Storage antes de reintentar.',
   FIRESTORE_READ_LIMIT_EXCEEDED: 'Revisa el consumo del respaldo y el margen de lecturas antes de reintentar.',

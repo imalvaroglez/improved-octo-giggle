@@ -146,6 +146,8 @@ export async function publish(encrypted, destination, name, verify) {
   if (!BACKUP_NAME.test(name)) throw new Error('INVALID_BACKUP_NAME');
   await privateDirectory(destination);
   const encryptedHash = await fileHash(encrypted);
+  const final = path.join(destination, name);
+  if (await exists(final)) throw new Error('ARCHIVE_ALREADY_EXISTS');
   const partial = path.join(destination, `${name}.partial`);
   try {
     await pipeline(createReadStream(encrypted), createWriteStream(partial, { flags: 'wx', mode: 0o600 }));
@@ -153,7 +155,8 @@ export async function publish(encrypted, destination, name, verify) {
     const handle = await open(partial, 'r'); try { await handle.sync(); } finally { await handle.close(); }
     const verification = verify ? await verify(partial) : undefined;
     if (await fileHash(partial) !== encryptedHash) throw new Error('COPY_FAILED');
-    await rename(partial, path.join(destination, name));
+    if (await exists(final)) throw new Error('ARCHIVE_ALREADY_EXISTS');
+    await rename(partial, final);
     return verification;
   } finally { await trash(partial); }
 }

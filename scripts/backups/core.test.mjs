@@ -87,6 +87,16 @@ test('publish and retention never expose plaintext or remove unowned files', asy
   await prune(dest, [archive]); assert((await readdir(dest)).includes(unowned));
   await assert.rejects(publish(source, '/dev/null/no', archive)); assert((await readdir(dest)).includes(archive));
 });
+test('publication refuses to replace an already finalized archive with the same name', async t => {
+  const dir = await workspace(t);
+  const source = path.join(dir, 'source');
+  const archive = name(new Date('2026-11-04T03:00:00Z'));
+  await writeFile(path.join(dir, archive), 'previous ciphertext');
+  await writeFile(source, 'different ciphertext');
+  await assert.rejects(publish(source, dir, archive), /ARCHIVE_ALREADY_EXISTS/);
+  assert.equal(await readFile(path.join(dir, archive), 'utf8'), 'previous ciphertext');
+});
+
 test('lock rejects concurrent runs; release permits subsequent execution', async t => {
   const dir = await workspace(t); const release = await acquireLock(dir);
   await assert.rejects(acquireLock(dir), /LOCKED/); await release(); await (await acquireLock(dir))();
@@ -129,6 +139,22 @@ test('new accounting cannot resume an unverified production quota day after a le
   assert.equal(reservedReadsForDay(previous, during, 10000, true), 10000);
   assert.equal(reservedReadsForDay({ ...previous, readBudgetTimeZone: 'America/Los_Angeles' }, during, 10000, true), 6000);
   assert.equal(reservedReadsForDay(previous, new Date('2026-12-02T14:00:00Z'), 10000, true), 10000);
+});
+
+test('a missing, malformed, or future production ledger date cannot open the daily budget', () => {
+  const now = new Date('2026-12-01T20:00:00Z');
+  for (const readBudgetDate of [undefined, '2026-12-33', '2026-12-02']) {
+    assert.throws(() => reservedReadsForDay({ readBudgetDate, readBudgetTimeZone: 'America/Los_Angeles',
+      reservedReads: 10000 }, now, 10000, true), /INVALID_READ_BUDGET_LEDGER/);
+  }
+});
+
+test('status reveals that a legacy production ledger blocks the next capture', async t => {
+  const home = await workspace(t);
+  await json(path.join(home, 'state.json'), { readBudgetDate: '2026-12-01', reservedReads: 0 });
+  const view = await status({ projectId: PROD, home, notifications: false }, false, new Date('2026-12-01T20:00:00Z'));
+  assert.equal(view.suspended, true);
+  assert.equal(view.suspensionReason, 'QUOTA_MIGRATION_REQUIRED');
 });
 
 test('Firestore rejects an unexpected skipped result instead of certifying an incomplete page', async t => {
