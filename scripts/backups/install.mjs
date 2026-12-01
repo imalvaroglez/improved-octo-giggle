@@ -8,20 +8,22 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { command, DEFAULT_HOME, exists, privateDirectory, readJson } from './core.mjs';
 
-export function launchAgent(node, script, config) {
+export function launchAgent(node, script, config, { health = false } = {}) {
   const escape = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
   const home = path.dirname(config);
+  const label = health ? 'mx.store-os.backups.health' : 'mx.store-os.backups';
+  const log = health ? 'health' : 'agent';
+  const calendar = '<key>StartCalendarInterval</key><dict><key>Hour</key><integer>21</integer><key>Minute</key><integer>0</integer></dict>\n';
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>Label</key><string>mx.store-os.backups</string>
-<key>ProgramArguments</key><array>${[node, script, 'run', '--config', config].map(v => `<string>${escape(v)}</string>`).join('')}</array>
+<key>Label</key><string>${label}</string>
+<key>ProgramArguments</key><array>${[node, script, health ? 'check' : 'run', '--config', config].map(v => `<string>${escape(v)}</string>`).join('')}</array>
 <key>RunAtLoad</key><true/>
-<key>StartInterval</key><integer>900</integer>
-<key>StartCalendarInterval</key><dict><key>Hour</key><integer>21</integer><key>Minute</key><integer>0</integer></dict>
-<key>EnvironmentVariables</key><dict><key>TZ</key><string>America/Mexico_City</string><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
-<key>StandardOutPath</key><string>${escape(path.join(home, 'agent.out.log'))}</string>
-<key>StandardErrorPath</key><string>${escape(path.join(home, 'agent.err.log'))}</string>
+<key>StartInterval</key><integer>${health ? 300 : 900}</integer>
+${health ? '' : calendar}<key>EnvironmentVariables</key><dict><key>TZ</key><string>America/Mexico_City</string><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+<key>StandardOutPath</key><string>${escape(path.join(home, `${log}.out.log`))}</string>
+<key>StandardErrorPath</key><string>${escape(path.join(home, `${log}.err.log`))}</string>
 <key>ProcessType</key><string>Background</string>
 </dict></plist>\n`;
 }
@@ -35,6 +37,10 @@ async function main() {
   if (config.home !== DEFAULT_HOME) throw new Error('El instalador requiere el directorio local predeterminado.');
   const destination = path.join(DEFAULT_HOME, 'runtime');
   if (await exists(destination)) throw new Error('Ya existe runtime. Desactiva el agente y sigue la guía de actualización.');
+  const agents = path.join(homedir(), 'Library/LaunchAgents');
+  const plist = path.join(agents, 'mx.store-os.backups.plist');
+  const healthPlist = path.join(agents, 'mx.store-os.backups.health.plist');
+  if (await exists(plist) || await exists(healthPlist)) throw new Error('Ya existe un agente. Sigue la guía de actualización.');
   const stage = path.join(DEFAULT_HOME, 'runtime-install'); await privateDirectory(stage);
   try {
     await mkdir(path.join(stage, 'scripts'), { mode: 0o700 });
@@ -44,11 +50,10 @@ async function main() {
     for (const file of ['firebase.emulator.json', 'firestore.rules', 'storage.rules.emulator', 'package.json', 'package-lock.json']) await cp(path.join(root, file), path.join(stage, file));
     await command('/usr/bin/env', ['npm', 'ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: stage });
     await rename(stage, destination);
-    const agents = path.join(homedir(), 'Library/LaunchAgents'); await mkdir(agents, { recursive: true });
-    const plist = path.join(agents, 'mx.store-os.backups.plist');
-    if (await exists(plist)) throw new Error('El agente ya existe. Sigue la guía de actualización.');
+    await mkdir(agents, { recursive: true });
     await writeFile(plist, launchAgent(process.execPath, path.join(destination, 'scripts/backups/cli.mjs'), configFile), { mode: 0o600, flag: 'wx' });
-    console.log('Runtime y agente preparados. Revisa config.json, ejecuta el preflight y activa con launchctl según docs/BACKUPS.md.');
+    await writeFile(healthPlist, launchAgent(process.execPath, path.join(destination, 'scripts/backups/health-monitor.mjs'), configFile, { health: true }), { mode: 0o600, flag: 'wx' });
+    console.log('Runtime y agentes preparados. Revisa config.json, ejecuta el preflight y activa con launchctl según docs/BACKUPS.md.');
   } finally { await trash(stage); }
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch(() => { console.error('No se pudo instalar. Revisa requisitos y directorios en docs/BACKUPS.md; no se activó la tarea.'); process.exitCode = 1; });
