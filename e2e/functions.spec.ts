@@ -246,9 +246,11 @@ async function registerCut3(token: string, storeId: string, pointId: string, int
     commissionRate: 0.2,
     lines: [{ productId: `prod_${storeId}`, markedPriceCents: 68000, soldQty: 3 }],
     writeOffs: [],
+    expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: `pe_stk_${storeId}_0`, quantity: 3 }] }],
+    expectedWriteOffAllocations: [],
   }, token);
   const body = await res.json();
-  expect(res.ok).toBe(true);
+  expect(res.ok, JSON.stringify(body)).toBe(true);
   return body.result as { corteId: string };
 }
 
@@ -411,6 +413,8 @@ for (const action of ["reduce", "annul"] as const) {
         storeId, pointId, intentId: `s594_${action}_${index}`,
         effectiveDate: `2026-11-${25 + index}`, commissionRate: 0.2,
         lines: [{ productId, markedPriceCents: 68000, soldQty }], writeOffs: [],
+        expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: `pe_stk_${storeId}_0`, quantity: soldQty }] }],
+        expectedWriteOffAllocations: [],
       }, auth.token);
       expect(result.ok).toBe(true);
       cutIds.push((await result.json()).result.corteId as string);
