@@ -6,7 +6,7 @@ Background engineering guide. The normative workflow lives in root `LOOPS.md`; t
 
 "Done" is not "I wrote the code." Done means:
 
-- The **real user flow** works in a real browser, end to end.
+- The **affected user flow** works end to end in a real browser when applicable.
 - `build`, `test`, and `e2e` pass.
 - **Release blockers** are known and stated — none hidden.
 - **Risks** are reported honestly, including the ones you did not fix.
@@ -20,11 +20,11 @@ Five loops nest. Know which one you're running.
 - **Execution Loop** — the innermost cycle: **inspect → edit → validate → observe failure → fix → repeat.** Run this for every change, however small. Never declare a change done without one validation pass.
 - **Task Loop** — one bounded task: a **goal**, **acceptance criteria**, **validation commands**, **minimal fixes only**, and a **final report**. A task is one logical change, not a batch.
 - **Release QA Loop** — full verification **before Vercel**: real browser flows, bug classification (blocker / non-blocker), fix blockers, repeat until clean. See §4–§6.
-- **Product Loop** — **human decides capability → spec → agent implements → QA → deploy → feedback → next step.** No feature starts without a spec the human signed off on.
+- **Product Loop** — **human decides capability → spec → agent implements → QA → deploy → feedback → next step.** The approved issue holds the acceptance criteria and any explicit PO decisions.
 - **Oversight Loop** — **human-owned.** Sets goals, limits scope, stops runaway complexity. **The human stays in this loop.**
   Reconciliation (2026-11-08): the PO granted the agent standing release
-  authority under hard gates (full green CI, context-free independent review
-  per PR, release guard). The loop keeps its goal/limit role; releases no
+  authority under hard gates (full green CI, independent Testing approval
+  for the current SHA, release guard). The loop keeps its goal/limit role; releases no
   longer require per-release human approval.
 
 > Scope creep stops here: if a change starts pulling in a new capability, halt and return to the Product Loop for a spec.
@@ -51,22 +51,13 @@ npm run deploy:rules     # writes only to store-os-dev; production uses the appr
 
 > **`npm run verify` does NOT exist in this repo.** If asked to run it, **report that it is not defined** — do not pretend success and do not invent a substitute. The closest real equivalent is `npm run build && npm run test && npm run e2e`. Same rule for any other missing script: **say it's missing, don't fake it.**
 
-## 4. Draft PR ready for human review
+## 4. Development handoff and independent Testing
 
-A draft PR is reviewable only when CI (`build-test` + `rules-and-e2e`) is green and this checklist holds:
-
-- `npm run build` passes
-- `npm run test` passes
-- `npm run e2e` passes
-- App runs locally (`npm run dev`)
-- **No release blockers** (see §5)
-- Admin flows work (stores, products, customers, orders)
-- Public catalog works (`/catalogo/:slug` against the dev emulator)
-- Store isolation works (no cross-store leak)
-- No secrets committed (no keys, tokens, service accounts in the diff)
-- Env requirements documented (which vars Vercel needs)
-
-If any one fails, report the exact blocker. The only successful verdict is **DRAFT PR GREEN — READY FOR HUMAN REVIEW**.
+Follow [the root delivery loop](../LOOPS.md) for the handoff and the CI gate.
+Development opens a draft PR, starts CI and moves the issue to Testing when
+its focused checks pass and the evidence is available. Testing reviews the
+candidate independently, exercises the affected workflows and regressions,
+and confirms full green CI before approving it for release.
 
 ### Environment synchronization (STRICT, non-negotiable)
 
@@ -87,8 +78,8 @@ release destination:
 - **The promotion order is fixed and linear:** local development → Preview
   (validated by Fer as a real user) → Production. Reconciliation (2026-11-08):
   releases go through CI only — by a person, or by the agent under the PO's
-  standing release authority with its hard gates (full green CI, context-free
-  independent review per PR, release guard). Data is never promoted.
+  standing release authority with its hard gates (full green CI, independent
+  Testing approval for the current SHA, release guard). Data is never promoted.
 - **Data is never promoted.** Test data and seeds stay in dev
   (`scripts/seed-dev.cjs`, which aborts unless `projectId === 'store-os-dev'`).
   Production is never seeded.
@@ -226,6 +217,6 @@ Required flows: <the §6 list, checked off>
 Bug severity:
   - blocker: <must fix before deploy, see §5>
   - non-blocker: <log, ship, report>
-Fix policy: fix blockers with minimal diffs; do not expand scope
-Final verdict: DRAFT PR GREEN — READY FOR HUMAN REVIEW / <exact blocker>
+Fix policy: return reproducible blockers to Development in the original PR
+Final verdict: record independent QA evidence and CI for the reviewed SHA
 ```

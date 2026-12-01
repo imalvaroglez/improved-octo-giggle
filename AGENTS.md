@@ -2,40 +2,23 @@
 
 Guía para trabajar en Store OS. Lee esto antes de empezar.
 
-## Modelo operativo multiagente (acuerdo del PO, 2026-11-18)
+## Lean SDLC
 
-**Asignación preferida:** Codex funciona como **Tech Lead / Product Architect** para descubrir y aterrizar necesidades del negocio en una issue verificable; ZCode actúa como **implementador TDD**, **QA/Testing en una sesión independiente de la implementación** y **Release Manager en su propia sesión de entrega**. Son roles y límites de responsabilidad, **no modelos o versiones obligatorios**. La issue aprobada es la fuente de verdad: debe transmitir objetivos, reglas, recorrido y contrato visual cuando aplique, casos de aceptación, riesgos y decisiones pendientes **sin depender del chat previo**.
+**Development** implementa con TDD y lleva a Testing todo el trabajo ejecutable de **En progreso** y **Por iniciar** dentro de su objetivo. **Testing**, en una sesión distinta de la que implementó, revisa candidatos en lote y reúne código, UX, pruebas funcionales, regresiones y CI en un veredicto por issue y commit. **Release** verifica la aprobación, el CI completo, las compuertas aplicables y la publicación. El procedimiento y la Definition of Done de Development viven en [LOOPS.md](LOOPS.md).
 
-**Handoff y gates:** el implementador trabaja solo issues elegibles, conserva rama + draft PR y no se autoaprueba. La sesión de QA recibe issue, diff y contexto técnico mínimo, **no las conclusiones del autor**; ejecuta pruebas funcionales/UX/regresión y deja evidencia. Los dos revisores independientes read-only de Code y UX siguen siendo obligatorios según las reglas actuales. El Release Manager verifica CI, revisiones, aprobaciones, release guard y despliegue vía GitHub Actions; QA mueve la historia de Testing a Por liberar tras aprobarla. La publicación verificada cierra la historia. Nunca se inventan reglas de dinero, existencias, accesos o privacidad.
+Codex suele actuar como Tech Lead / Product Architect. ZCode suele asumir Development, Testing y Release en sus respectivas sesiones. La separación de responsabilidades aplica con cualquier herramienta. El [modelo operativo](docs/agent-operating-model.md) describe el contrato de la issue y los roles.
 
-**Contrato detallado:** [docs/agent-operating-model.md](docs/agent-operating-model.md). Complementa, sin sustituir, las compuertas y autorizaciones de este archivo, `LOOPS.md` y el README vigente del tablero Store OS.
+## Flujo de entrega y tablero
 
-## Memoria técnica y reflexiones editoriales (acuerdo del PO, 2026-11-18)
+Un cambio = una rama desde `main` = un draft PR. La issue aprobada contiene el objetivo, las reglas, el recorrido, los criterios verificables y las decisiones pendientes. La spec de archivo es excepcional y viaja con el cambio. Antes de tomar trabajo, revisa la issue, las dependencias y los PRs previos. Registra responsable, rama y worktree al tomarlo. Corrige en el PR existente. Nunca inventes reglas de dinero, inventario, accesos o privacidad.
 
-Cuando una decisión, experimento, error o hallazgo produzca un aprendizaje de ingeniería significativo, el agente registra una reflexión breve en el MCP `store-os-memory` configurado **si está disponible**: problema, alternativas, decisión, evidencia, resultado observado (distinguiéndolo de hipótesis) y aprendizaje transferible. Identifica el registro como **candidato editorial no aprobado**, sin forzar notas rutinarias ni interrumpir entregas por fallos de memoria. La issue, el PR y el tablero siguen siendo las fuentes operativas de verdad; la sesión de QA mantiene su independencia y no hereda las reflexiones del implementador sobre la entrega que revisa.
+El [README del tablero Store OS](https://github.com/users/imalvaroglez/projects/1) gobierna la cola. Usa el Status nativo: **Pendientes → Por iniciar → En progreso → Testing → Por liberar → Done**. Development mueve a Testing al cumplir su Definition of Done. Testing devuelve bloqueantes a En progreso y promueve aprobados a Por liberar. Release registra la publicación verificada y cierra la historia. Los defectos posteriores se trabajan en issues nuevas. Usa `gh project` / `gh issue` para consultar y actualizar el tablero.
 
-Estas reflexiones podrán alimentar, cada 2–3 días, propuestas personales para X; **ningún agente publica, comparte externamente ni presupone autorización del PO**. Nunca registrar para divulgación secretos, datos personales o de clientas, información comercial privada, detalles internos de IBM/clientes o configuraciones de seguridad sensibles. Antes de redactar o publicar, verificar hechos y privacidad; la aprobación humana es obligatoria. Protocolo completo en [docs/agent-operating-model.md](docs/agent-operating-model.md).
+La autorización permanente del PO (2026-11-08) para merge y liberación requiere aprobación independiente, CI completo en verde, compuertas explícitas, release guard (versión y notas) y verificación de producción por GitHub Actions. Todo merge se hace por PR. El trabajo de desarrollo excluye operaciones sobre datos productivos.
 
-## Flujo de entrega
+## Memoria técnica y reflexiones editoriales
 
-Un cambio = una rama desde `main` = un draft PR (la spec, si la hay, viaja dentro del mismo PR). Ver `LOOPS.md`. Autonomía permitida: rama, commits, push de rama, draft PR, CI, Preview, y —bajo la autorización permanente del PO (2026-11-08)— merge y liberación a producción, siempre con CI completo en verde, revisión independiente sin contexto del PR y release guard (versión + notas). Nunca push directo a `main` ni leer/escribir datos productivos.
-
-## Gestión del trabajo
-
-El acuerdo vigente del proceso está en el README del tablero Store OS. Prevalece
-sobre documentos históricos para organización, estados y evidencias. El feedback
-se refina en issues, sin PR de documentación por cada solicitud; las áreas son
-permanentes y las épicas tienen objetivos finitos. Solo se asignan historias
-Listo; al tomar una se registra responsable y worktree. QA mueve la historia de Testing a Por liberar tras aprobarla; la liberación a producción cierra la historia como
-Hecho, sin ronda adicional de aceptación. Defectos o ajustes posteriores nacen
-como items nuevos.
-
-La cola vive en el tablero "Store OS" de [GitHub Projects](https://github.com/users/imalvaroglez/projects/1)
-(issues + PRs; Status nativo con estados en español / Prioridad / Tipo / Ciclo). La issue es la unidad de
-trabajo: criterios de aceptación en su cuerpo. La spec de archivo es excepcional
-(decisiones de arquitectura o reglas de negocio) y viaja dentro del PR. Los agentes
-consultan y actualizan el tablero con `gh project` / `gh issue`; si `gh` falla,
-preguntan. Ver `docs/superpowers/specs/2026-11-01-github-projects-board-design.md`.
+Si surge un aprendizaje significativo, deja una reflexión breve en `store-os-memory` cuando esté disponible: decisión, evidencia, resultado observado y lección. Identifica el material editorial como candidato pendiente de aprobación. La reflexión es no bloqueante y queda fuera del contexto de Testing. Protege secretos, datos de clientas y detalles privados del negocio, IBM y sus clientes. Toda publicación requiere autorización del PO. Consulta el [protocolo existente](docs/agent-operating-model.md#memoria-técnica-y-reflexiones-editoriales).
 
 ## Qué es Store OS
 
@@ -57,7 +40,7 @@ npm run emulators      # Auth + Firestore + Storage + Functions emuladores en lo
 npm run preview        # build de producción
 ```
 
-No declares algo "listo" sin evidencia: antes de abrir el PR, `npm run typecheck && npm run test && npm run build` en verde, y e2e cuando el diff lo amerite.
+En Development, ejecuta las pruebas enfocadas, las regresiones relacionadas y las comprobaciones técnicas acordes al riesgo. El draft PR inicia CI. Testing verifica el CI completo antes de promover a Por liberar. Los comandos de arriba se eligen según el cambio.
 
 ## Validación de Preview
 
@@ -65,7 +48,7 @@ Para validar la interfaz, las rutas y el flujo público usa el build de producci
 
 ## Promoción de Preview a producción
 
-`store-os-dev` es el único destino para desarrollo, pruebas y Preview. `store-os-f7cf8` es producción y normalmente recibe releases vía CI — ejecutados por una persona o por el agente bajo la autorización permanente del PO (2026-11-08), con CI completo en verde, revisión independiente sin contexto y release guard. En la vía normal se libera el commit revisado e integrado en `main`. Si una validación o reparación actualiza proyecciones públicas en dev, documenta el paso equivalente para la liberación. Nunca copies el seed ni datos sintéticos de dev a producción.
+`store-os-dev` es el único destino para desarrollo, pruebas y Preview. `store-os-f7cf8` es producción y normalmente recibe releases vía CI — ejecutados por una persona o por el agente bajo la autorización permanente del PO (2026-11-08), con CI completo en verde, aprobación de Testing independiente y release guard. En la vía normal se libera el commit revisado e integrado en `main`. Si una validación o reparación actualiza proyecciones públicas en dev, documenta el paso equivalente para la liberación. Nunca copies el seed ni datos sintéticos de dev a producción.
 
 **Excepción Sev-1 (declarada por el PO; ver [runbook](docs/runbook-sev1-hotfix.md)):** si el PO autoriza expresamente la vía directa, se puede publicar un parche acotado de la aplicación sobre el commit que sirve producción sin esperar CI global ni merge. Requiere reproducción y prueba enfocada, build, versión y notas, comprobación del despliegue y registro del commit para incorporar el arreglo a `main`. La vía directa es exclusivamente para parches de aplicación: reglas Firestore o índices requieren su ruta separada con CI y paridad, y toda reparación de datos requiere alcance exacto, respaldo verificado y autorización expresa separada. Si el commit exacto de `main` ya pasó ambas suites, también se puede usar `sev1_reuse_ci=true` para evitar repetirlas. La vía normal conserva sus compuertas.
 
@@ -118,7 +101,7 @@ Para validar la interfaz, las rutas y el flujo público usa el build de producci
 - **Responsive por recomposición:** usar anchos flexibles y prioridad de contenido. En móvil, si realmente no caben varias columnas, reorganizar de forma legible; jamás resolver la densidad con tipografía diminuta, objetivos táctiles reducidos, texto cortado, solapamientos o scroll horizontal. En escritorio, no desperdiciar ancho disponible ni estirar artificialmente cada campo.
 - **Equilibrio evaluado, no píxeles arbitrarios:** comparar tarea real, información visible por pantalla, scroll necesario, facilidad de escaneo, alineación, lectura, errores y accesibilidad en ~390px y ~1280px, con pocos/muchos registros, nombres largos, variantes y estados excepcionales. No imponer cifras mágicas de padding, altura o número máximo de tarjetas.
 
-**Gate de revisión UX independiente:** para toda feature visual nueva o rediseño, además del recorrido completo, el revisor debe responder «¿qué espacio desperdicia esta UI?», «¿qué bloques o mensajes son redundantes?», «¿qué datos se podrían alinear en una fila?», «¿la compacidad sigue siendo legible, accesible y segura?». La fricción o el scroll evitables y significativos del recorrido principal son hallazgos de UX; no exigir rediseñar superficies fuera del alcance sin evidencia.
+**Revisión UX en Testing:** para toda feature visual nueva o rediseño, además del recorrido completo, Testing debe responder «¿qué espacio desperdicia esta UI?», «¿qué bloques o mensajes son redundantes?», «¿qué datos se podrían alinear en una fila?», «¿la compacidad sigue siendo legible, accesible y segura?». La fricción o el scroll evitables y significativos del recorrido principal son hallazgos de UX; no exigir rediseñar superficies fuera del alcance sin evidencia.
 
 **Acabado de interfaz:** las acciones equivalentes comparten alineación, altura y variante visual. Las etiquetas explican la acción y la ayuda opcional aparece con cursor o teclado. El movimiento da feedback sin retrasar la tarea. La revisión UX verifica estos puntos según [la guía de diseño](docs/DESIGN.md#acciones-ayuda-y-movimiento).
 
@@ -135,18 +118,11 @@ Nació del incidente 1.11.0 (Estrategia de precios/Reglas: técnicamente correct
 7. **La tarea frecuente manda:** el uso habitual es fácil de descubrir y ejecutar; lo avanzado, excepcional y técnico no domina el recorrido principal.
 8. **Seguridad antes que velocidad:** minimizar interacciones nunca justifica aplicar precios, mover inventario, cobrar o cambiar datos sensibles sin autorización. Se quita trabajo mecánico, no decisiones humanas.
 
-### Doble revisión independiente obligatoria por item implementado
+### Evidencia UX en Testing
 
-Cuando el autor considere terminada una issue y antes de integrarla o marcarla Hecho, **lanza dos subagentes distintos, de solo lectura y sin contexto previo del autor ni entre sí**, idealmente en paralelo. Cada uno recibe solamente la issue y sus decisiones/criterios actuales, el diff/PR, las guías del repositorio y el contexto de código/Preview estrictamente necesario. No hereda conversaciones, defensas del diseño ni conclusiones del otro revisor.
+Testing ejecuta el recorrido afectado como persona operadora a partir del objetivo de la issue y con datos sintéticos representativos. En cambios de interfaz, usa el build de producción local en móvil (~390px) y escritorio (~1280px), con toque y teclado según corresponda. En cambios sin interfaz, evalúa el impacto indirecto o justifica que UX no aplica.
 
-1. **Code reviewer:** busca bugs, regresiones, inconsistencias de negocio, precisión monetaria, aislamiento por tienda, Auth/reglas, seguridad, concurrencia, idempotencia, persistencia y pruebas insuficientes. Entrega hallazgos reproducibles con severidad, ubicación y escenario; CI verde no sustituye su aprobación.
-2. **UX reviewer — misión de operadora:** actúa como una dueña o colaboradora real, no como revisor visual. Recibe (de los criterios de la issue o del coordinador, nunca del implementador) un **objetivo concreto de negocio** — p. ej. «Fer necesita aplicar una estrategia de precios solo a la categoría Reloj, con 283 SKUs en catálogo» — y **ejecuta el recorrido de principio a fin sin instrucciones del autor**, en build/Preview local con datos sintéticos (~390px móvil y ~1280px escritorio, toque/teclado según aplique). Su informe responde, como mínimo: ¿completó el objetivo sin que le explicaran cómo?; ¿cuántas interacciones relevantes necesitó?; ¿qué trabajo repetitivo evitó el sistema?; ¿qué pasa con un volumen representativo de registros?; ¿qué información, navegación o acciones faltaron?; ¿es igual de comprensible en móvil y escritorio?; ¿hay errores, estados vacíos o pasos siguientes confusos?; ¿qué impedimentos son bloqueantes y cuáles mejoras menores? Sin métricas inventadas ni presupuestos arbitrarios de clics: evidencia del recorrido ejecutado y evaluación justificada de su fricción.
-
-Cada uno publica su veredicto independiente: **APROBADO, BLOQUEADO o NO APLICA justificado**. Si el UX reviewer encuentra que una tarea frecuente exige esfuerzo manual claramente evitable, emite **BLOQUEADO** explicando la alternativa. El UX reviewer también se convoca en trabajos sin interfaz: evalúa impacto indirecto sobre la operación o explica NO APLICA. Si el flujo afectado no pudo probarse, registra validación pendiente/BLOQUEADO, jamás afirma que lo probó.
-
-**Los hallazgos críticos o mayores de código, y la fricción evitable significativa en el flujo principal afectado, bloquean merge y cierre** hasta corregir y repetir la revisión pertinente. Hallazgos menores fuera del alcance se documentan sin rediseños no autorizados. El implementador corrige; los revisores no modifican código. Registrar evidencia y veredictos en PR/issue. Estas revisiones se suman a CI, release guard y compuertas explícitas de Fer, no las sustituyen.
-
-**Evidencia de UX en cada PR:** además de los checks, el PR documenta brevemente su validación UX — objetivo de negocio ejecutado, recorrido (pasos/pantallas), volumen de datos probado y veredicto del UX reviewer con su evidencia. Un CI verde no reemplaza esa evaluación.
+En el PR, registra brevemente objetivo, recorrido, volumen, resultado y fricción observada. Incluye interacciones relevantes, trabajo repetitivo, navegación, estados vacíos o errores cuando influyan en el resultado. La fricción significativa y evitable en una tarea frecuente bloquea la aprobación. El veredicto de Testing y el retorno a Development se rigen por [LOOPS.md](LOOPS.md).
 
 ## Convenciones (importantes)
 
@@ -181,40 +157,13 @@ Cada uno publica su veredicto independiente: **APROBADO, BLOQUEADO o NO APLICA j
 - Tras integrar o cerrar el PR, retira el worktree con `git worktree remove` cuando hayas verificado que sus commits, cambios y archivos locales necesarios están a salvo. Para rutas que ya desaparecieron, revisa primero `git worktree prune --dry-run --verbose`.
 - Indica en la entrega el estado del worktree: limpio y conservado, retirado o con trabajo pendiente documentado.
 
-## Aplicación del feedback y continuidad
+## Feedback y continuidad
 
-- Antes de preguntar o implementar, revisa el contexto accesible del proyecto: instrucciones, specs, backlog, issues, PRs y decisiones previas. Trata las correcciones y preferencias explícitas del usuario como criterios persistentes para cambios relacionados; no vuelvas a pedir confirmación de algo ya resuelto.
-- Antes de abrir trabajo, revisa la rama y los PRs existentes. Continúa o corrige el trabajo relacionado que ya existe y evita duplicar una implementación.
-- Cuando el usuario autorice continuar, completa el trabajo hasta dejar un resultado revisable. No pauses por permisos ya concedidos; aísla únicamente la parte que dependa de una decisión de negocio sin resolver sobre dinero, existencias, acceso, privacidad o producción, y avanza el resto.
-- Valida el recorrido de la persona operadora en dev/emuladores cuando corresponda y comunica la evidencia concreta. CI en verde acredita checks técnicos, no por sí solo la aceptación funcional.
-- Mantén los avances y el cierre concisos: qué cambió, qué se verificó y qué decisión real sigue pendiente.
+Antes de preguntar o implementar, revisa instrucciones, issues, PRs y decisiones previas. Incorpora las correcciones explícitas del PO a los criterios de la issue y continúa el trabajo existente.
 
-## Delegación continua: la ambigüedad de alcance se resuelve hacia más autonomía
+Development retoma En progreso y toma Por iniciar hasta llevar a Testing todo lo ejecutable de su objetivo. La espera de CI, revisión o release de una historia no detiene otras. Un diagnóstico o plan no completa una implementación. Los defectos técnicos conocidos se corrigen dentro del alcance o se retoman en la cola.
 
-Regla dura nacida de un incidente real (2026-11-05): una delegación explícita de "continúa con todo lo que puedas hasta agotar el backlog o recibir otra instrucción" se tradujo en "entrego borradores y espero", con ~8 horas de avance perdidas por una interpretación arbitraria de "alcance acotado". No se repite.
-
-- Una delegación de continuidad ("sigue con lo que puedas", "continúa con otras tres", "hasta que termines o te dé otra instrucción") es una **orden vigente, no una invitación**: se monta un ciclo de trabajo (tareas/loop, frente tras frente) y se agotan **todos** los frentes ejecutables. Las únicas paradas válidas son las condiciones de paro que el PO definió y las reglas duras de este archivo.
-- La ambigüedad sobre el alcance de una autorización se resuelve **siempre hacia más autonomía**. Si la única razón para detenerse es la propia interpretación del alcance, esa interpretación es el defecto: se documenta la lectura adoptada y se continúa. Se pide confirmación únicamente cuando falta una decisión de negocio/dinero/datos que nadie ha tomado.
-- Un frente bloqueado **no detiene la tanda**: se avanza con todo lo demás y el bloqueo se reporta con precisión (qué falta, quién lo resuelve). Nunca es justificación de inactividad ni de un informe final temprano.
-- La revisión independiente del trabajo propio es **parte del avance**, no un alto: subagentes read-only rápidos + CI, y merge/liberación si la delegación vigente los cubre. No se espera a un humano que dijo que no estaría disponible.
-- Límites que NO cambian: no inventar reglas de negocio/dinero; respetar compuertas explícitas registradas por el PO en issues (p. ej. validación de Fer antes de publicar cambios visuales); no operar datos productivos ni sembrar producción; cero costos.
-
-### Estándar de UX (Definition of Done, PO 2026-11-09)
-
-Válido para TODA funcionalidad de StoreOS, no solo precios. Una entrega técnicamente correcta con CI verde NO está lista si la experiencia falla; el incidente de 1.11.0 (cientos de registros sin filtro ni lote, pasos desvinculados) es el contraejemplo que originó esta compuerta.
-
-1. **Diseñar tareas, no pantallas.** Antes de implementar: quién usa esto, qué quiere lograr y el recorrido completo más natural. Los componentes no valen aislados.
-2. **Sin operaciones manuales repetitivas.** Si la persona debe repetir la misma acción sobre muchos registros: lote, valores por defecto, selección contextual revisable. Nunca selección individual cuando basta una contextual.
-3. **Navegación eficiente de colecciones.** Con volúmenes reales: búsqueda, filtros relevantes, orden (priorizando lo pendiente), estados distinguibles, selección múltiple. Una lista interminable sin filtro no es una interfaz terminada.
-4. **Preservar el contexto entre pasos.** Si viene de configurar una categoría, el paso siguiente ya está en esa categoría; nadie rebusca lo mismo dos veces.
-5. **Acciones orientadas a resultados.** Estados vacíos que dicen qué falta y ofrecen la acción siguiente; errores que previenen la confusión, no solo técnicamente correctos.
-6. **Escalar con el negocio.** Probar con datos representativos (tienda nueva, pocos productos, cientos de registros). Los E2E no se limitan al fixture conveniente de 2 objetos.
-7. **Priorizar la tarea frecuente.** Lo habitual, visible y fácil; lo avanzado y las excepciones, fuera del recorrido principal.
-8. **Seguridad antes que velocidad.** Menos trabajo mecánico JAMÁS significa aplicar precios, mover inventario, cobrar o cambiar datos sensibles sin autorización humana explícita. Se quita fricción mecánica, no decisiones.
-
-**Compuerta de revisión UX (independiente, por issue):** además del revisor de diseño existente, un subagente independiente actúa como persona operadora REAL: recibe solo un objetivo de negocio y ejecuta el recorrido de principio a fin en la app (emulador), sin instrucciones de quien implementó. Su informe debe responder: ¿completó el objetivo sin ayuda?, ¿cuántas interacciones relevantes necesitó?, ¿qué trabajo repetitivo evitó el sistema?, ¿cómo se comportó con volumen representativo?, ¿qué navegación/acciones faltaron?, ¿es igual de claro en móvil y escritorio?, ¿estados vacíos/errores confusos?, ¿bloqueantes vs mejoras? Si una tarea frecuente exige esfuerzo manual claramente evitable, emite **BLOQUEADO** con la alternativa. Sin métricas inventadas: evidencia del recorrido ejecutado y fricción justificada. El CI verde NO sustituye esta evaluación.
-
-**Evidencia por PR:** cada PR de funcionalidad documenta en su cuerpo el objetivo de negocio del recorrido validado, cómo se ejecutó (escenario + volumen) y el veredicto del revisor UX (o por qué no aplica).
+Solo justifican detener un item una decisión reservada al PO, una dependencia externa irresoluble dentro del alcance, otra sesión comprobablemente activa o un límite técnico efectivo. Registra evidencia y siguiente paso en la issue y continúa con los demás items. Antes de terminar, comprueba la cola del objetivo y distingue lo transferido a Testing de los bloqueos verificables.
 
 ## Out of scope (todavía)
 
