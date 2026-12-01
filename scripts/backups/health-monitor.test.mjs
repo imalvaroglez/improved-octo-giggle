@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { atomicJson, sha256 } from './core.mjs';
 import { inspectArchive, monitor, probeUpload } from './health-monitor.mjs';
 import { beginCaptureAttempt, captureActivity, finishCaptureAttempt } from './capture-attempt.mjs';
@@ -59,6 +61,41 @@ test('does not hash a placeholder and keeps Foundation failures sanitized', asyn
     assert.deepEqual(await probeUpload(archive, async () => JSON.stringify({ cloud, locallyCurrent: null })), { cloud, locallyCurrent: null });
   }
   assert.equal((await probeUpload(archive, async () => '{"cloud":"uploaded"}')).cloud, 'inconclusive');
+});
+
+test('macOS Foundation probe cannot confirm a plain local file or a missing path', { skip: process.platform !== 'darwin' }, async t => {
+  const { archive } = await workspace(t);
+  const script = fileURLToPath(new URL('./icloud-status.jxa', import.meta.url));
+  for (const candidate of [archive, archive + '.missing']) {
+    const output = execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', script, candidate], { encoding: 'utf8', timeout: 10000 });
+    assert.deepEqual(JSON.parse(output), { cloud: 'inconclusive', locallyCurrent: null });
+  }
+});
+
+test('Foundation upload classification requires explicit positive evidence and prioritizes reported failures', async () => {
+  const source = await readFile(new URL('./icloud-status.jxa', import.meta.url), 'utf8');
+  const uploadStatus = runInNewContext(source + '\nuploadStatus', { ObjC: { import() {} } });
+  const reported = { ubiquitous: true, uploaded: true, uploading: false };
+  assert.equal(uploadStatus(reported), 'uploaded');
+  assert.equal(uploadStatus({ ...reported, ubiquitous: false }), 'inconclusive');
+  assert.equal(uploadStatus({ ...reported, uploading: null }), 'inconclusive');
+  assert.equal(uploadStatus({ ...reported, uploading: true }), 'pending');
+  assert.equal(uploadStatus({ ...reported, uploadError: 'permission' }), 'permission');
+  assert.equal(uploadStatus({ ...reported, conflict: true }), 'failed');
+});
+
+test('a denied local path keeps its permission error when Foundation has no upload evidence', { skip: process.getuid?.() === 0 }, async t => {
+  const { config } = await workspace(t);
+  const restricted = path.join(config.home, 'restricted');
+  await mkdir(restricted);
+  const archive = path.join(restricted, 'synthetic.age');
+  await writeFile(archive, 'synthetic');
+  await chmod(restricted, 0o000);
+  try {
+    assert.deepEqual(await inspectArchive(archive, sha256('synthetic')), { integrity: 'permission', cloud: 'inconclusive' });
+  } finally {
+    await chmod(restricted, 0o700);
+  }
 });
 
 test('persists the incident and notification failure during network loss and sends recovery once connectivity returns', async t => {

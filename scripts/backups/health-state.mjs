@@ -16,12 +16,15 @@ function nextScheduledAt(now) {
 }
 
 export function captureEvidence(state, now) {
-  const captured = Date.parse(backupTime(state?.lastArchive ?? ''));
+  if (typeof state?.lastArchive !== 'string') return null;
+  const captured = Date.parse(backupTime(state.lastArchive));
   const completed = Date.parse(state?.lastSuccess);
   if (!Number.isFinite(captured) || !Number.isFinite(completed) || captured > completed || completed > now ||
       !/^[0-9a-f]{64}$/.test(state.sha256 ?? '') || !hasVerifiedBackup(state)) return null;
   return new Date(captured).toISOString();
 }
+
+const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 
 function lastRun(state, attempt, completed, activity) {
   if (attempt?.startAt && Date.parse(attempt.endAt ?? attempt.startAt) >= Math.max(Date.parse(state.lastFailure) || 0, completed || 0)) {
@@ -36,9 +39,11 @@ function lastRun(state, attempt, completed, activity) {
 
 function reconcile(previous, active, now) {
   const incidents = {};
+  const lastResolved = { ...previous.lastResolved };
   let outbox = [...(previous.outbox ?? [])];
   for (const [id, old] of Object.entries(previous.incidents ?? {})) {
     if (active.has(id)) continue;
+    lastResolved[id] = { ...old, resolvedAt: now };
     outbox = outbox.filter(event => event.incident !== id || event.phase !== 'reminder');
     outbox.push({ incident: id, phase: 'recovered', at: now });
   }
@@ -51,7 +56,7 @@ function reconcile(previous, active, now) {
       outbox.push({ incident: id, phase: 'reminder', at: now });
     }
   }
-  return { incidents, outbox };
+  return { incidents, lastResolved, outbox };
 }
 
 export function evaluateHealth({ now, checkpoint, config, archive = {}, attempt, activity, previous = {} }) {
@@ -78,12 +83,12 @@ export function evaluateHealth({ now, checkpoint, config, archive = {}, attempt,
   const suspended = Boolean(approved && [state.suspendedForApproval, state.suspendedForVerification].includes(approved));
   const quotaZone = state.readBudgetTimeZone === 'America/Los_Angeles' ? 'America/Los_Angeles' : ZONE;
   const quotaDay = quotaZone === ZONE ? localDate(now)
-    : new Intl.DateTimeFormat('en-CA', { timeZone: quotaZone, dateStyle: 'short' }).format(now);
-  const used = state.readBudgetDate === quotaDay ? state.reservedReads ?? 0 : 0;
-  const limit = config.maxDailyFirestoreReads;
-  const perAttempt = config.maxFirestoreReads;
-  const budgetExhausted = Number.isSafeInteger(limit) && Number.isSafeInteger(perAttempt) &&
-    limit > 0 && perAttempt > 0 && used + perAttempt > limit;
+    : new Intl.DateTimeFormat('en-CA', { timeZone: quotaZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  const reserved = count(state.reservedReads) ?? 0;
+  const used = state.readBudgetDate === quotaDay ? reserved : 0;
+  const limit = count(config.maxDailyFirestoreReads);
+  const perAttempt = count(config.maxFirestoreReads);
+  const budgetExhausted = limit > 0 && perAttempt > 0 && used + perAttempt > limit;
   const active = new Set();
   const keep = (...ids) => { for (const id of ids) if (previous.incidents?.[id]) active.add(id); };
 
@@ -94,7 +99,8 @@ export function evaluateHealth({ now, checkpoint, config, archive = {}, attempt,
     if (error) active.add(NETWORK_ERROR.test(error) ? 'CAPTURE_NETWORK' : 'CAPTURE_FAILED');
     if (error) keep('CAPTURE_NETWORK', 'CAPTURE_FAILED');
     if (suspended) active.add('CAPTURE_SUSPENDED');
-    if (BUDGET_ERROR.test(error) || (!runningScheduled && (!scheduled || scheduled < dueDate(now)) && budgetExhausted)) active.add('READ_BUDGET');
+    const needsBudget = attempt?.outcome === 'budget' || (!runningScheduled && (!scheduled || scheduled < dueDate(now)));
+    if (BUDGET_ERROR.test(error) || (needsBudget && budgetExhausted)) active.add('READ_BUDGET');
     if ((currentAttempt && activity === 'exited') ||
         (previous.incidents?.CAPTURE_INTERRUPTED && (!completed || completed < Date.parse(previous.incidents.CAPTURE_INTERRUPTED.openedAt)))) {
       active.add('CAPTURE_INTERRUPTED');
@@ -116,16 +122,20 @@ export function evaluateHealth({ now, checkpoint, config, archive = {}, attempt,
     }
   }
   if (ageHours === null || ageHours > 26) active.add('BACKUP_OVERDUE');
-  const { incidents, outbox } = reconcile(previous, active, at);
+  const { incidents, lastResolved, outbox } = reconcile(previous, active, at);
   return {
-    heartbeat, incidents, outbox, notification: previous.notification ?? {},
+    heartbeat, incidents, lastResolved, outbox, notification: previous.notification ?? {},
     summary: {
       checkedAt: at, lastRun: checkpoint === null ? previous.summary?.lastRun ?? null : lastRun(state, attempt, completed, activity),
       lastValidAt, lastConfirmedInCloudAt: heartbeat?.capturedAt ?? null, ageHours,
-      restore: capturedAt ? { verifiedAt: state.verification.verifiedAt, durationMs: state.verification.durationMs ?? null } : null,
+      restore: capturedAt ? { verifiedAt: state.verification.verifiedAt, durationMs: count(state.verification.durationMs) } : null,
       nextScheduledAt: nextScheduledAt(now), scheduledCycle: scheduled, integrity, cloud, captureError: error,
-      usage: { budgetDay: state.readBudgetDate ?? null, budgetTimeZone: quotaZone, reservedReads: state.reservedReads ?? 0,
-        readLimit: limit ?? null, encryptedBytes: state.bytes ?? null },
+      usage: {
+        budgetDay: state.readBudgetDate ?? null, budgetTimeZone: quotaZone, reservedReads: reserved, readLimit: limit,
+        readBudgetRemaining: limit === null ? null : Math.max(0, limit - used), encryptedBytes: count(state.bytes),
+        firestoreReads: count(state.usage?.firestoreReads), storageDownloadedObjects: count(state.usage?.storageDownloadedObjects),
+        storageDownloadedBytes: count(state.usage?.storageDownloadedBytes),
+      },
       health: active.size ? 'incident' : confirmed ? 'healthy' : 'pending',
     },
   };

@@ -99,6 +99,7 @@ test('deduplicates unsent alerts, reminds 24 hours after delivery and queues rec
   assert.equal(nudge.outbox[0].phase, 'reminder');
   const recovered = evaluate({ previous: nudge });
   assert.equal(recovered.incidents.ARCHIVE_CORRUPT, undefined);
+  assert.equal(recovered.lastResolved.ARCHIVE_CORRUPT.resolvedAt, now.toISOString());
   assert.deepEqual(recovered.outbox.map(event => event.phase), ['recovered']);
 });
 
@@ -118,4 +119,28 @@ test('an evicted or inaccessible local copy does not hide a stalled corroboratio
   const localAgain = evaluate({ previous: result, now: late });
   assert.equal(localAgain.incidents.ARCHIVE_UNCONFIRMED, undefined);
   assert.ok(localAgain.outbox.some(event => event.incident === 'ARCHIVE_UNCONFIRMED' && event.phase === 'recovered'));
+});
+
+test('malformed archive checkpoint cannot be mistaken for a usable current copy', () => {
+  const result = evaluate({ checkpoint: { ...checkpoint, lastArchive: { private: 'invalid' } } });
+  assert.equal(result.heartbeat, null);
+  assert.equal(result.summary.integrity, 'unverified');
+});
+
+test('uses the timezone and actual usage reported by an updated capture checkpoint', () => {
+  const result = evaluate({ now: time('2026-12-02T06:45:00Z'), checkpoint: { ...checkpoint,
+    readBudgetDate: '2026-12-01', readBudgetTimeZone: 'America/Los_Angeles', reservedReads: 19,
+    usage: { firestoreReads: 12, storageDownloadedObjects: 4, storageDownloadedBytes: 108 },
+  } });
+  assert.equal(result.summary.usage.readBudgetRemaining, 1);
+  assert.equal(result.summary.usage.firestoreReads, 12);
+  assert.equal(result.summary.usage.storageDownloadedBytes, 108);
+});
+
+test('a manual attempt blocked by the budget is visible after the nightly cycle is satisfied', () => {
+  const attempt = { startAt: now.toISOString(), kind: 'manual', outcome: 'budget' };
+  const state = { ...checkpoint, readBudgetDate: '2026-12-01', reservedReads: 19 };
+  const blocked = evaluate({ checkpoint: state, attempt });
+  assert.ok(blocked.incidents.READ_BUDGET);
+  assert.equal(evaluate({ previous: blocked, now: time('2026-12-02T06:00:00Z'), checkpoint: state, attempt }).incidents.READ_BUDGET, undefined);
 });

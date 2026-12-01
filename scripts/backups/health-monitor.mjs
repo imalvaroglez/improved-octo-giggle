@@ -13,7 +13,7 @@ import { captureEvidence, evaluateHealth, recordDelivery } from './health-state.
 
 const exec = promisify(execFile);
 const HEALTH_FILE = 'health.json';
-const ICLOUD_STATUS = fileURLToPath(new URL('./icloud-status', import.meta.url));
+const ICLOUD_STATUS = fileURLToPath(new URL('./icloud-status.jxa', import.meta.url));
 const UPLOAD_STATES = new Set(['uploaded', 'pending', 'permission', 'inconclusive', 'failed']);
 const UNKNOWN_UPLOAD = { cloud: 'inconclusive', locallyCurrent: null };
 const INCIDENT_MESSAGES = {
@@ -33,7 +33,7 @@ const INCIDENT_MESSAGES = {
   READ_BUDGET: 'El presupuesto de lecturas impide capturar el respaldo.',
   SCHEDULE_MISSED: 'La corrida programada del respaldo quedó pendiente.',
 };
-const PHASE_LABELS = { opened: 'Incidencia', reminder: 'Recordatorio', recovered: 'Recuperación' };
+const PHASE_LABELS = { opened: 'Incidencia', reminder: 'Recordatorio', recovered: 'Incidencia resuelta. Aviso anterior' };
 
 async function readObject(file, missingValue) {
   try {
@@ -47,7 +47,7 @@ async function readObject(file, missingValue) {
 }
 
 async function foundation(file) {
-  const { stdout } = await exec(ICLOUD_STATUS, [file], { timeout: 10000, maxBuffer: 4096 });
+  const { stdout } = await exec('/usr/bin/osascript', ['-l', 'JavaScript', ICLOUD_STATUS, file], { timeout: 10000, maxBuffer: 4096 });
   return stdout;
 }
 

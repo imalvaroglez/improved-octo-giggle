@@ -1,0 +1,60 @@
+// Run by macOS osascript. Read NSURL metadata without requesting a download.
+ObjC.import('Foundation');
+
+function hasValue(object) {
+  return object && !object.isNil();
+}
+
+function permissionError(error) {
+  for (let depth = 0; depth < 4 && hasValue(error); depth++) {
+    const domain = ObjC.unwrap(error.domain);
+    const code = Number(error.code);
+    if (domain === 'NSCocoaErrorDomain' &&
+        [Number($.NSFileReadNoPermissionError), Number($.NSFileWriteNoPermissionError)].includes(code)) return true;
+    // Darwin POSIX EPERM and EACCES.
+    if (domain === 'NSPOSIXErrorDomain' && [1, 13].includes(code)) return true;
+    error = error.userInfo.objectForKey($.NSUnderlyingErrorKey);
+  }
+  return false;
+}
+
+function uploadStatus({ ubiquitous, uploaded, uploading, uploadError, conflict, excluded }) {
+  if (uploadError) return uploadError;
+  if (conflict || excluded) return 'failed';
+  if (ubiquitous !== true) return 'inconclusive';
+  if (uploading === true || uploaded === false) return 'pending';
+  return uploaded === true && uploading === false ? 'uploaded' : 'inconclusive';
+}
+
+function run(args) {
+  const unknown = { cloud: 'inconclusive', locallyCurrent: null };
+  if (args.length !== 1) return JSON.stringify(unknown);
+  const keys = {
+    ubiquitous: $.NSURLIsUbiquitousItemKey,
+    uploaded: $.NSURLUbiquitousItemIsUploadedKey,
+    uploading: $.NSURLUbiquitousItemIsUploadingKey,
+    error: $.NSURLUbiquitousItemUploadingErrorKey,
+    download: $.NSURLUbiquitousItemDownloadingStatusKey,
+    conflict: $.NSURLUbiquitousItemHasUnresolvedConflictsKey,
+    excluded: $.NSURLUbiquitousItemIsExcludedFromSyncKey,
+  };
+  const error = Ref();
+  const url = $.NSURL.fileURLWithPath(args[0]);
+  const values = url.resourceValuesForKeysError(Object.values(keys), error);
+  if (!hasValue(values)) return JSON.stringify({ ...unknown, cloud: permissionError(error[0]) ? 'permission' : 'inconclusive' });
+  const value = key => values.objectForKey(keys[key]);
+  const flag = key => {
+    const number = value(key);
+    return hasValue(number) ? number.boolValue : null;
+  };
+  const failure = value('error');
+  const download = ObjC.unwrap(value('download'));
+  return JSON.stringify({
+    cloud: uploadStatus({
+      ubiquitous: flag('ubiquitous'), uploaded: flag('uploaded'), uploading: flag('uploading'),
+      uploadError: hasValue(failure) ? (permissionError(failure) ? 'permission' : 'failed') : null,
+      conflict: flag('conflict'), excluded: flag('excluded'),
+    }),
+    locallyCurrent: typeof download === 'string' ? download === ObjC.unwrap($.NSURLUbiquitousItemDownloadingStatusCurrent) : null,
+  });
+}
