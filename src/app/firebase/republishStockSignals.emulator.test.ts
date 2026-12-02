@@ -265,8 +265,20 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
 
     await projectPublicForStore(store, staleMemory, []);
 
+    // #547 r2: the publication now serves through the SEGMENTED manifest —
+    // fresh availability must live in the active segments, not in a legacy
+    // inline array, and the retired route stays pruned.
     const catalog = (await getDoc(doc(db, "publicCatalogs", store.slug))).data();
-    expect(catalog?.products).toEqual([
+    expect(Array.isArray(catalog?.segments)).toBe(true);
+    const segmentProducts = (
+      await Promise.all(
+        ((catalog?.segments ?? []) as Array<{ id: string }>).map(async (meta) => {
+          const segment = (await getDoc(doc(db, "publicCatalogSegments", meta.id))).data();
+          return (segment?.products ?? []) as Array<Record<string, unknown>>;
+        })
+      )
+    ).flat();
+    expect(segmentProducts).toEqual([
       expect.objectContaining({ productSlug: product.slug, stockSignal: "disponible" }),
     ]);
     expect((await getDoc(doc(db, detailPath))).data()).toMatchObject({ price: 80, stockSignal: "disponible" });

@@ -2348,6 +2348,36 @@ export async function republishStockSignals(
     const [activeStore, catalog] = await Promise.all([currentStore(tx), tx.get(catalogRef)]);
     if (!activeStore) return;
     const summaries = catalog.data()?.products as Array<Record<string, unknown>> | undefined;
+    const segmentMetas = catalog.data()?.segments as Array<{ id: string; index: number }> | undefined;
+
+    if (Array.isArray(segmentMetas)) {
+      // #547 r2 (revisión): a SEGMENTED manifest keeps its summaries in
+      // publicCatalogSegments — rebuilding a legacy inline doc here would
+      // REPLACE the manifest (losing version/segments) and a large catalog
+      // would run into the document-size limit again on the next update.
+      // Availability refresh rewrites the ACTIVE version's segments in place;
+      // a summary missing from the manifest waits for the next full
+      // publication (repacking mid-transaction is not size-safe).
+      const current = await Promise.all(targets.map((previous) => currentProduct(tx, previous)));
+      const currentBySlug = new Map(current.flatMap((product) => (product?.slug ? [[product.slug, product] as const] : [])));
+      for (const meta of segmentMetas) {
+        const segmentRef = doc(db, "publicCatalogSegments", meta.id);
+        const segmentSnap = await tx.get(segmentRef);
+        const segmentProducts = segmentSnap.get("products") as Array<Record<string, unknown>> | undefined;
+        if (!Array.isArray(segmentProducts)) continue;
+        let touched = false;
+        const next = segmentProducts.map((summary) => {
+          const product = typeof summary.productSlug === "string" ? currentBySlug.get(summary.productSlug) : undefined;
+          if (!product) return summary;
+          const patch = publicStockPatch(product, summary, store.type);
+          if (!Object.keys(patch).length) return summary;
+          touched = true;
+          return { ...summary, ...patch };
+        });
+        if (touched) tx.update(segmentRef, { products: next });
+      }
+      return;
+    }
 
     if (!Array.isArray(summaries)) {
       // candidates ⊆ published; orphans extend the rebuild set beyond memory.

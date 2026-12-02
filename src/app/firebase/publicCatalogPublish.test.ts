@@ -155,3 +155,36 @@ describe("projectPublicForStore — publicación segmentada (#547)", () => {
     for (const id of beforeSegments) expect(docs.get(`publicCatalogSegments/${id}`)).toBeUndefined();
   });
 });
+
+describe("republishStockSignals — manifiesto segmentado preservado (#547 r2, hallazgo de revisión)", () => {
+  it("una actualización de disponibilidad NO reconstruye un doc legado: parchea los segmentos activos en la MISMA versión", async () => {
+    const products = Array.from({ length: 8 }, (_, i) => product(i));
+    for (const p of products) docs.set(`products/${(p as { id: string }).id}`, p as Doc);
+    // republishStockSignals revalida contra la tienda canónica antes de tocar
+    // el catálogo: sin este doc la rama de reconstrucción no se ejercita.
+    docs.set("stores/s1", STORE as Doc);
+    await projectPublicForStore(STORE, products, [] as never, { limits: TIGHT, versionId: "v1" });
+    const manifestBefore = structuredclone(docs.get("publicCatalogs/olivia")!);
+
+    // Una recepción en otro dispositivo actualiza el stock canónico de pieza-3.
+    docs.set("products/p3", { ...(products[3] as Doc), quantityOnHand: 5 });
+    const { republishStockSignals } = await import("./firestoreData");
+    await republishStockSignals(STORE, [products[3]] as never, [] as never, ["p3"]);
+
+    const manifestAfter = docs.get("publicCatalogs/olivia")!;
+    // El puntero y su forma segmentada quedan INTACTOS: sin version flip y sin
+    // array legado que sustituya al manifiesto (un catálogo grande volvería a
+    // chocar con el límite de documento).
+    expect(manifestAfter.version).toBe("v1");
+    expect(manifestAfter.segments).toEqual(manifestBefore.segments);
+    expect(Array.isArray(manifestAfter.products)).toBe(false);
+
+    // La señal fresca vive en el segmento ACTIVO y coincide con el detalle.
+    const summaries = (manifestAfter.segments as Array<{ id: string }>)
+      .flatMap((meta) => (docs.get(`publicCatalogSegments/${meta.id}`)!.products as Array<Doc>));
+    const summary = summaries.find((entry) => entry.productSlug === "pieza-3")!;
+    const detail = docs.get("publicProducts/s1__pieza-3")!;
+    expect(summary.stockSignal).toBe(detail.stockSignal);
+    expect(summary.stockSignal).not.toBe("agotada");
+  });
+});

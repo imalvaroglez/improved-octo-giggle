@@ -889,8 +889,17 @@ service cloud.firestore {
     // is counted in the visit budget. Incremental edits rewrite a segment
     // UNDER ITS OWN version (never flipping the pointer here).
     match /publicCatalogSegments/{id} {
-      allow get: if resource.data.version is string
-        && get(/databases/$(database)/documents/publicCatalogs/$(resource.data.storeSlug)).data.version == resource.data.version;
+      // #547 r2 (QA): staged segments are verified by their signed-in owner
+      // BEFORE the manifest exists (first publication) and while the pointer
+      // still names the previous version — the anonymous-only form crashed
+      // with a Null value error on the missing manifest (get().data.version)
+      // and blocked every first publication. Signed-in get matches the
+      // existing list exposure; anonymous reads keep requiring the manifest
+      // to exist AND name this segment's version as active.
+      allow get: if isSignedIn()
+        || (resource.data.version is string
+          && exists(/databases/$(database)/documents/publicCatalogs/$(resource.data.storeSlug))
+          && get(/databases/$(database)/documents/publicCatalogs/$(resource.data.storeSlug)).data.version == resource.data.version);
       allow list: if isSignedIn();
       allow create: if canOperateStore(request.resource.data.storeId)
         && ownsStoreSlug(request.resource.data.storeId, request.resource.data.storeSlug);
