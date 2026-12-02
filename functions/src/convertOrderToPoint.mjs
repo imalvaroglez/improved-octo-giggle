@@ -98,6 +98,12 @@ export const convertOrderToFirstSurtido = onCall(
       const opRef = db.collection("pointOperations").doc(opId);
       const savedOp = await tx.get(opRef);
       if (savedOp.exists) {
+        // #568 r2 (hallazgo Testing × #617): the idempotent retry must prove
+        // the SAME store, point AND order — finding conv_${intentId} alone
+        // blessed a foreign conversion's data as «already converted».
+        if (savedOp.get("storeId") !== storeId || savedOp.get("pointId") !== pointId || savedOp.get("orderId") !== orderId) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
         return { converted: false, alreadyConverted: true, pointId: savedOp.get("pointId") };
       }
 
@@ -182,7 +188,9 @@ export const convertOrderToFirstSurtido = onCall(
       // #568 (contrato 28-nov): with a delivery ledger, the save itself must
       // carry Fer's explicit confirmation — the state and the quantities do
       // NOT prove the pieces stayed at the point. Without it, nothing moves.
-      if (hasDeliveries && piecesStayedAtPoint !== true) {
+      // #568 r2 (hallazgo Testing): «Entregado» WITHOUT a ledger proves even
+      // less — an empty deliveries array is not destination evidence either.
+      if ((hasDeliveries || order.orderStatus === "delivered") && piecesStayedAtPoint !== true) {
         throw new HttpsError(
           "failed-precondition",
           "Confirma que todas las piezas quedaron en este punto para venderse después; sin esa confirmación el pedido no se convierte."

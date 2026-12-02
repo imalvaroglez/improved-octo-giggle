@@ -515,7 +515,8 @@ export function PointsOfSaleScreen() {
   );
   // #568 (contrato 28-nov): the preview asks for the destination confirmation
   // exactly when the order carries delivery evidence.
-  const needsPiecesStayed = (surtidoOrder?.deliveries ?? []).length > 0;
+  // #568 r2: delivered WITHOUT a ledger needs the confirmation too.
+  const needsPiecesStayed = (surtidoOrder?.deliveries ?? []).length > 0 || surtidoOrder?.orderStatus === "delivered";
 
   async function confirmConversion() {
     if (!surtidoOrder || !openPoint) return;
@@ -535,7 +536,10 @@ export function PointsOfSaleScreen() {
     // quantities alone prove nothing — the save carries Fer's explicit
     // confirmation or it does not happen at all.
     const hasDeliveryLedger = (surtidoOrder.deliveries ?? []).length > 0;
-    if (hasDeliveryLedger && !piecesStayed) {
+    // #568 r2: «Entregado» sin registro de entregas tampoco prueba destino —
+    // la confirmación explícita se exige igual (hallazgo Testing 2-dic).
+    const needsStayConfirmation = hasDeliveryLedger || surtidoOrder.orderStatus === "delivered";
+    if (needsStayConfirmation && !piecesStayed) {
       toast.error("Confirma que todas las piezas quedaron en este punto para venderse después.");
       return;
     }
@@ -547,7 +551,7 @@ export function PointsOfSaleScreen() {
         orderId: surtidoOrder.id,
         physicalDate,
         intentId,
-        ...(hasDeliveryLedger ? { piecesStayedAtPoint: true } : {}),
+        ...(needsStayConfirmation ? { piecesStayedAtPoint: true } : {}),
       });
       toast.success(
         result.converted
@@ -1414,19 +1418,22 @@ export function PointsOfSaleScreen() {
             <TextField label="Fecha física de entrega" inputMode="numeric" placeholder="AAAA-MM-DD" value={physicalDate} onChange={(e) => setPhysicalDate(e.target.value)} />
             <p className="text-sm text-on-surface-soft">
               Destino: <span className="font-semibold text-on-surface">{openPoint.name}</span> · pedido {orderReference(surtidoOrder.id)}.
-              El pedido deja de contar como comprometido y por cobrar; el almacén no vuelve a descontar.
+              La reserva deja de contar como comprometida; el saldo del pedido y sus cobros se conservan. El almacén no vuelve a descontar.
             </p>
             {/* #568 (PO 28-nov): the delivered-pieces scenario — reconcile the
                 delivery ledger IN the preview: every piece is counted once
                 (reservation → point merchandise) and the history survives.
                 The destination of the pieces is NOT implied by the ledger:
                 Fer confirms it explicitly before the save. */}
-            {(surtidoOrder.deliveries ?? []).length > 0 ? (
+            {needsPiecesStayed ? (
               <div className="space-y-2 rounded-xl bg-surface p-3 text-xs text-on-surface ring-1 ring-edge">
                 <p>
-                  Este pedido registra entregas ({orderItems(surtidoOrder).filter((item) => item.productId).reduce((sum, item) => sum + item.quantity, 0)} piezas).
+                  {(surtidoOrder.deliveries ?? []).length > 0
+                    ? `Este pedido registra entregas (${orderItems(surtidoOrder).filter((item) => item.productId).reduce((sum, item) => sum + item.quantity, 0)} piezas).`
+                    : "Este pedido está marcado «Entregado» sin registro de entregas."}{" "}
                   Con el surtido, la reserva completa se vuelve mercancía del punto — cada pieza se cuenta una sola
-                  vez — y el historial de entregas queda consultable en el pedido.
+                  vez — y el historial de entregas queda consultable en el pedido. El destino de las piezas no se deduce del
+                  estado: confírmalo explícitamente.
                 </p>
                 <CheckboxField
                   label="Confirmo que todas las piezas quedaron en este punto para venderse después"

@@ -241,6 +241,8 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
     // Conciliación visible: entregas registradas, una sola cuenta, historial.
     expect(screen.getByText(/registra entregas \(5 piezas\)/)).toBeTruthy();
+    expect(document.body.textContent).toContain("el saldo del pedido y sus cobros se conservan");
+    expect(document.body.textContent).not.toContain("El pedido deja de contar como comprometido y por cobrar");
     expect(screen.getByText(/cada pieza se cuenta una sola vez/)).toBeTruthy();
     expect(screen.getByText(/historial de entregas queda consultable/)).toBeTruthy();
     // La confirmación explícita gobierna el guardado: sin ella, el botón no
@@ -291,6 +293,28 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(mocks.convertOrderToFirstSurtido).toHaveBeenCalledTimes(1);
     expect(mocks.convertOrderToFirstSurtido.mock.calls[0][0]).toMatchObject({
       orderId: "order-flujo",
+      piecesStayedAtPoint: true,
+    });
+  });
+
+  it("#568 r2: un pedido «Entregado» sin historial también exige confirmación de destino", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.orders = [orderDoc("order-delivered-no-ledger", { orderStatus: "delivered" }) as Order];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
+    expect(screen.getByText(/Entregado» sin registro de entregas/)).toBeTruthy();
+    const surtir = screen.getByRole("button", { name: /Surtir 5 piezas/ });
+    expect(surtir).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /quedaron en este punto para venderse después/ }));
+    expect(screen.getByRole("button", { name: /Surtir 5 piezas/ })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /Surtir 5 piezas/ }));
+    await screen.findByText(/Surtido inicial listo/i);
+    expect(mocks.convertOrderToFirstSurtido.mock.calls[0][0]).toMatchObject({
+      orderId: "order-delivered-no-ledger",
       piecesStayedAtPoint: true,
     });
   });

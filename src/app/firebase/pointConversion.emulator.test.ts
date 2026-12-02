@@ -6,7 +6,7 @@
 // conversion (order link + entries + operation evidence) lands atomically.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { connectFirestoreEmulator, doc, getDoc, initializeFirestore, setDoc } from "firebase/firestore";
+import { connectFirestoreEmulator, doc, getDoc, getFirestore, initializeFirestore, setDoc } from "firebase/firestore";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
@@ -344,5 +344,97 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
     });
     expect(retry.data).toMatchObject({ converted: false, alreadyConverted: true });
     expect((await getDoc(doc(holder.db, "pointEntries/pe_int-flujo_0"))).data()!.quantity).toBe(2);
+  });
+});
+
+// #568 r2 (hallazgos Testing adversarial, 2-dic): «Entregado» SIN registro
+// de entregas también exige la confirmación de Fer (el estado vacío no
+// prueba destino), y la repetición de un intento comprueba tienda, punto y
+// pedido antes de bendecir «ya convertido».
+async function convertR2(app: import("firebase/app").FirebaseApp, data: Record<string, unknown>) {
+  const { getFunctions, httpsCallable, connectFunctionsEmulator } = await import("firebase/functions");
+  const fns = getFunctions(app, "us-east1");
+  const [fnHost, fnPort] = (process.env.FUNCTIONS_EMULATOR_HOST ?? "127.0.0.1:5001").split(":");
+  connectFunctionsEmulator(fns, fnHost, Number(fnPort));
+  return httpsCallable(fns, "convertOrderToFirstSurtido")(data);
+}
+
+describe("#568 r2 — confirmación e idempotencia con identidad (callables)", () => {
+  let r2env: RulesTestEnvironment;
+  let op: { app: import("firebase/app").FirebaseApp; uid: string };
+  let opA: { app: import("firebase/app").FirebaseApp; uid: string };
+  let opB: { app: import("firebase/app").FirebaseApp; uid: string };
+  beforeAll(async () => {
+    r2env = await initializeTestEnvironment({
+      projectId: "store-os-dev",
+      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+    });
+    op = await emulatedClientApp(`r2-op-${Date.now()}`);
+    opA = await emulatedClientApp(`r2b-a-${Date.now()}`);
+    opB = await emulatedClientApp(`r2b-b-${Date.now()}`);
+    await r2env.clearFirestore();
+    await r2env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "users/tx-user2"), { role: "member" });
+      await setDoc(doc(fs, "adminStores/r2-store"), { ownerUid: "tx-user2", memberUids: ["tx-user2", op.uid] });
+      await setDoc(doc(fs, "products/r2p"), { storeId: "r2-store", name: "Collar r2", category: "jewelry", quantityOnHand: 2, isPublic: true, createdAt: NOW, updatedAt: NOW });
+      await setDoc(doc(fs, "points/r2-store__pto"), { id: "r2-store__pto", storeId: "r2-store", name: "Punto r2", active: true, createdAt: NOW, updatedAt: NOW });
+      await setDoc(doc(fs, "orders/r2-order"), {
+        id: "r2-order", storeId: "r2-store", customerId: "c1", deposit: 0,
+        orderStatus: "delivered", paymentStatus: "unpaid",
+        items: [{ lineId: "l1", productId: "r2p", productName: "Collar r2", quantity: 2, unitPrice: 100, subtotal: 200 }],
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "users/ua"), { role: "member" });
+      await setDoc(doc(fs, "users/ub"), { role: "member" });
+      await setDoc(doc(fs, "adminStores/storeA"), { ownerUid: "ua", memberUids: ["ua", opA.uid] });
+      await setDoc(doc(fs, "adminStores/storeB"), { ownerUid: "ub", memberUids: ["ub", opB.uid] });
+      for (const storeId of ["storeA", "storeB"]) {
+        await setDoc(doc(fs, `products/${storeId}_p`), { storeId, name: `Pieza ${storeId}`, category: "jewelry", quantityOnHand: 1, isPublic: true, createdAt: NOW, updatedAt: NOW });
+        await setDoc(doc(fs, `points/${storeId}__pto`), { id: `${storeId}__pto`, storeId, name: `Punto ${storeId}`, active: true, createdAt: NOW, updatedAt: NOW });
+        await setDoc(doc(fs, `orders/${storeId}_order`), {
+          id: `${storeId}_order`, storeId, customerId: "c1", deposit: 0,
+          orderStatus: "confirmed", paymentStatus: "unpaid",
+          items: [{ lineId: "l1", productId: `${storeId}_p`, productName: `Pieza ${storeId}`, quantity: 1, unitPrice: 100, subtotal: 100 }],
+          createdAt: NOW, updatedAt: NOW,
+        });
+      }
+      await setDoc(doc(fs, "orders/storeA_otro"), {
+        id: "storeA_otro", storeId: "storeA", customerId: "c1", deposit: 0,
+        orderStatus: "confirmed", paymentStatus: "unpaid",
+        items: [{ lineId: "l1", productId: "storeA_p", productName: "Pieza A", quantity: 1, unitPrice: 100, subtotal: 100 }],
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+  });
+  afterAll(async () => { await r2env?.cleanup(); });
+
+  it("«Entregado» SIN entregas NO convierte sin la confirmación explícita (repro QA)", async () => {
+    // Fixtures sembrados en beforeAll: r2-order está «Entregado» SIN entregas.
+    const readOrder = async () => (await getDoc(doc(getFirestore(op.app), "orders/r2-order"))).data();
+    expect(await readOrder()).toBeDefined();
+    await expect(
+        convertR2(op.app, { storeId: "r2-store", pointId: "r2-store__pto", orderId: "r2-order", physicalDate: "2026-12-01", intentId: "r2-sin-confirmar" })
+      ).rejects.toThrow(/Confirma que todas las piezas quedaron en este punto/);
+      const order = await readOrder();
+      expect(order).toBeDefined();
+      expect(order!.convertedToPointId).toBeUndefined();
+      // Con la confirmación explícita, convierte.
+      const res = await convertR2(op.app, { storeId: "r2-store", pointId: "r2-store__pto", orderId: "r2-order", physicalDate: "2026-12-01", intentId: "r2-confirmado", piecesStayedAtPoint: true });
+      expect(res.data).toMatchObject({ converted: true, units: 2 });
+  });
+
+  it("la repetición de un intento comprueba tienda, punto y pedido — nunca bendice datos ajenos", async () => {
+      const first = await convertR2(opA.app, { storeId: "storeA", pointId: "storeA__pto", orderId: "storeA_order", physicalDate: "2026-12-01", intentId: "r2-shared" });
+      expect(first.data).toMatchObject({ converted: true, units: 1 });
+      // Mismo intentId desde la tienda B (pedido y punto propios): rechazo.
+      await expect(
+        convertR2(opB.app, { storeId: "storeB", pointId: "storeB__pto", orderId: "storeB_order", physicalDate: "2026-12-01", intentId: "r2-shared" })
+      ).rejects.toMatchObject({ code: "functions/already-exists" });
+      // Mismo intentId, misma tienda pero OTRO pedido: también rechazo
+      // (sembrado en beforeAll).
+      await expect(
+        convertR2(opA.app, { storeId: "storeA", pointId: "storeA__pto", orderId: "storeA_otro", physicalDate: "2026-12-01", intentId: "r2-shared" })
+      ).rejects.toMatchObject({ code: "functions/already-exists" });
   });
 });
