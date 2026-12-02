@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   draftOwnerId: undefined as string | undefined,
   loadLatestClose: vi.fn(async () => null as unknown),
   loadCloseReconciliation: vi.fn(async () => null as unknown),
+  loadStoreProfitDistributions: vi.fn(async () => [] as unknown),
   saveCloseReconciliation: vi.fn(async (doc_: unknown) => doc_),
   authorizeMonthlyClose: vi.fn(),
 }));
@@ -30,6 +31,7 @@ vi.mock("../../app/firebase/firestoreData", () => ({
   authorizeMonthlyClose: mocks.authorizeMonthlyClose,
   loadCloseReconciliation: mocks.loadCloseReconciliation,
   saveCloseReconciliation: mocks.saveCloseReconciliation,
+  loadStoreProfitDistributions: mocks.loadStoreProfitDistributions,
 }));
 
 // The CURRENT CDMX month is dynamic; fixtures are built relative to it so the
@@ -72,6 +74,7 @@ beforeEach(() => {
   mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue(payments);
   mocks.loadLatestClose.mockReset().mockResolvedValue(null);
   mocks.loadCloseReconciliation.mockReset().mockResolvedValue(null);
+  mocks.loadStoreProfitDistributions.mockReset().mockResolvedValue([]);
   mocks.saveCloseReconciliation.mockReset().mockImplementation(async (doc_: unknown) => doc_);
   mocks.authorizeMonthlyClose.mockReset().mockResolvedValue({ id: "x", version: 1 });
 });
@@ -555,5 +558,77 @@ describe("#458 r2 — sellados y divergencia", () => {
     expect(screen.getAllByText("$500.00").length).toBeGreaterThanOrEqual(1); // sellado (héroe y fila)
     expect(screen.getByText(/difiere del periodo sellado/)).toBeTruthy();
 
+  });
+});
+
+describe("#631 r2 — invalidación al cambiar orígenes y cruce de identidad", () => {
+  beforeEach(() => {
+    mocks.draftOwnerId = "u_owner";
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+  });
+  afterEach(() => {
+    delete (mocks.activeStore as { ownerUid?: string }).ownerUid;
+    mocks.draftOwnerId = undefined;
+  });
+
+  it("una conciliación guardada cuya huella de cobros ya no coincide se declara INVALIDADA y bloquea el cierre", async () => {
+    // Revisión guardada sobre otros cobros (huella vieja) — el periodo es
+    // limpio, pero la verificación quedó obsoleta: no puede presentarse
+    // como íntegra ni habilitar «Cerrar».
+    mocks.loadCloseReconciliation.mockResolvedValue({
+      id: "s1__2026-10", storeId: "s1", period: "2026-10", revision: 2,
+      observed: { cashCents: 30000, transferCents: 0 },
+      sourceFingerprint: "fp_de_otros_cobros",
+      updatedBy: "u_owner", updatedAt: "2026-11-30T10:00:00.000Z",
+    });
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    expect(await screen.findByText(/Invalidada/)).toBeTruthy();
+    expect(screen.getAllByText(/cobros cambiaron despu[eé]s de cotejarse/i).length).toBeGreaterThanOrEqual(2); // aviso + impedimento
+    // El impedimento humano reemplaza «Periodo íntegro y verificado» y el CTA.
+    expect(screen.queryByText(/Periodo íntegro y verificado/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
+  });
+
+  it("el guardado sella la huella de los cobros cotejados y una recarga con esa huella sigue «Guardada»", async () => {
+    mocks.loadCloseReconciliation.mockResolvedValue(null);
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    fireEvent.change(await screen.findByLabelText("Observado (efectivo)"), { target: { value: "300" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
+    await waitFor(() => expect(mocks.saveCloseReconciliation).toHaveBeenCalledTimes(1));
+    const saved = mocks.saveCloseReconciliation.mock.calls[0][0] as { sourceFingerprint?: string; revision: number };
+    expect(typeof saved.sourceFingerprint).toBe("string");
+    expect(saved.sourceFingerprint!.length).toBeGreaterThan(0);
+    // Recarga con EXACTAMENTE el doc guardado: la revisión sigue vigente.
+    mocks.loadCloseReconciliation.mockResolvedValue({ ...saved, revision: 1 }); // el guardado real sella revisión 1
+    cleanup();
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    await waitFor(() => expect(screen.getByText(/Guardada · revisión 1/)).toBeTruthy());
+    expect(screen.queryByText(/Invalidada/)).toBeNull();
+  });
+
+  it("cambiar de mes durante la carga no permite guardar el contexto anterior bajo la identidad nueva", async () => {
+    mocks.loadCloseReconciliation.mockResolvedValueOnce({
+      id: "s1__cur", storeId: "s1", period: "cur", revision: 1,
+      observed: { cashCents: 99900 },
+      sourceFingerprint: "fp_x",
+      updatedBy: "u_owner", updatedAt: "2026-11-30T10:00:00.000Z",
+    });
+    let resolvePrevious: ((value: unknown) => void) | undefined;
+    mocks.loadCloseReconciliation.mockImplementationOnce(
+      () => new Promise((resolve) => { resolvePrevious = resolve; })
+    );
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    // El mes en curso cargó su conciliación ($999 observado en efectivo).
+    await waitFor(() => expect(screen.getByLabelText("Observado (efectivo)")).toHaveValue("999"));
+    fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+    // Mientras carga la identidad nueva: sin borradores viejos y sin guardado.
+    await waitFor(() => expect(screen.getByLabelText("Observado (efectivo)")).toHaveValue(""));
+    const save = screen.getByRole("button", { name: "Guardar conciliación" });
+    expect(save).toHaveAttribute("disabled");
+    resolvePrevious?.(null);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Guardar conciliación" })).not.toHaveAttribute("disabled"));
   });
 });

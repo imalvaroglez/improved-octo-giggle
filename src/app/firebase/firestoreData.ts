@@ -541,6 +541,17 @@ export async function loadClosesForStore(storeId: string): Promise<Array<CloseSn
 }
 
 /** #459: the period's authorized profit distributions (history + cap). */
+/** #631 r2: ALL of the store's repartos (any period) — resolving a
+ * prior-distribution transfer needs the period it pays out, not just the
+ * current one. Read-only, store-scoped by rule. */
+export async function loadStoreProfitDistributions(
+  storeId: string
+): Promise<Array<ProfitDistributionDoc & { id: string }>> {
+  const { db } = getFirebase();
+  return getDocs(query(collection(db, "profitDistributions"), where("storeId", "==", storeId)))
+    .then((snap) => snap.docs.map((d) => ({ ...(d.data() as ProfitDistributionDoc), id: d.id })));
+}
+
 export async function loadProfitDistributions(
   storeId: string,
   period: string

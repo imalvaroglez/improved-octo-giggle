@@ -87,3 +87,62 @@ describe("reconcileCollections (#631)", () => {
     expect(result.unresolvedDistributionLinks).toEqual(["tr2"]);
   });
 });
+
+describe("reconcileCollections — atribución y desglose (#631 r2, hallazgos Testing)", () => {
+  const transfer = (id: string, amountCents: number, distributionId?: string) => ({
+    id, date: "2026-11-08", amountCents, medium: "transfer" as const,
+    ...(distributionId ? { distributionId } : {}),
+    confirmedBy: "u_owner", confirmedAt: "2026-12-01T10:00:00.000Z",
+  });
+
+  it("la diferencia de transferencia cubierta por repartos previos ENLAZADOS queda conciliada por atribución, no como cobro del periodo", () => {
+    const result = reconcileCollections({
+      registered: { cashCents: 30000, transferCents: 60000, undatedCents: 0 },
+      observed: { cashCents: 30000, transferCents: 260000 },
+      priorDistributionTransfers: [transfer("tr1", 150000, "dist_oct"), transfer("tr2", 50000, "dist_oct2")],
+      distributions: [distribution("dist_oct"), distribution("dist_oct2")],
+    });
+    const transferRow = result.media.find((row) => row.medium === "transfer")!;
+    expect(transferRow.status).toBe("cuadra");
+    expect(transferRow.attributedCents).toBe(200000);
+    expect(result.attributedPeriods).toEqual(["2026-10"]);
+    expect(result.notes.some((note) => note.includes("atribuida") && note.includes("2026-10"))).toBe(true);
+  });
+
+  it("transferencias que enlazadas al mismo reparto superan su importe autorizado NO concilian: duplicaría el pago", () => {
+    const octubre = { ...distribution("dist_oct"), authorizedAmountCents: 150000 };
+    const result = reconcileCollections({
+      registered: { cashCents: 0, transferCents: 60000, undatedCents: 0 },
+      observed: { cashCents: 0, transferCents: 260000 },
+      priorDistributionTransfers: [transfer("tr1", 150000, "dist_oct"), transfer("tr3", 100000, "dist_oct")],
+      distributions: [octubre],
+    });
+    const transferRow = result.media.find((row) => row.medium === "transfer")!;
+    expect(transferRow.status).toBe("diferencia_pendiente");
+    expect(transferRow.attributedCents).toBe(0);
+    expect(result.overattributedDistributionLinks.sort()).toEqual(["tr1", "tr3"]);
+    expect(result.notes.some((note) => note.includes("más que el reparto"))).toBe(true);
+  });
+
+  it("la atribución nunca silencia una diferencia mayor: el resto queda pendiente", () => {
+    const result = reconcileCollections({
+      registered: { cashCents: 0, transferCents: 60000, undatedCents: 0 },
+      observed: { cashCents: 0, transferCents: 400000 },
+      priorDistributionTransfers: [transfer("tr1", 150000, "dist_oct")],
+      distributions: [distribution("dist_oct")],
+    });
+    const transferRow = result.media.find((row) => row.medium === "transfer")!;
+    expect(transferRow.status).toBe("diferencia_pendiente");
+    expect(transferRow.differenceCents).toBe(340000);
+    expect(transferRow.attributedCents).toBe(150000);
+  });
+
+  it("los ajustes correctivos sin medio explican su parte del total registrado", () => {
+    const result = reconcileCollections({
+      registered: { cashCents: 30000, transferCents: 60000, undatedCents: 0, adjustmentsCents: -15000 },
+      observed: { cashCents: 30000, transferCents: 60000 },
+    });
+    expect(result.registered.adjustmentsCents).toBe(-15000);
+    expect(result.notes.some((note) => note.includes("ajustes correctivos"))).toBe(true);
+  });
+});

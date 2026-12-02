@@ -102,7 +102,7 @@ export type MonthlyClose = {
   /** #631: the period's dated collections split by MEDIUM — what Fer
    * reconciles against her observed statement totals. Undated ones stay out
    * (visible in coverage), never guessed into a medium. */
-  collectionsByMedium: { cashCents: number; transferCents: number; undatedCents: number };
+  collectionsByMedium: { cashCents: number; transferCents: number; undatedCents: number; adjustmentsCents: number };
   /** #524: sales split by channel — delivered orders vs physical points —
    * reconciling to salesCents exactly. */
   salesByChannel: Array<{ channel: "pedidos" | "puntos_fisicos"; label: string; totalCents: number }>;
@@ -184,6 +184,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   let cashCollectionsCents = 0;
   let transferCollectionsCents = 0;
   let undatedCollectionsCents = 0;
+  let adjustmentsWithoutMediumCents = 0;
   const details: CloseDetails = { sales: [], costs: [], expenses: [], collections: [], excludedCollections: [] };
   const groupTotals = new Map<CollectionGroupKey, { totalCents: number; count: number }>();
 
@@ -276,6 +277,12 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         if (monthKeyOf({ year: Number(payment.date.slice(0, 4)), month: Number(payment.date.slice(5, 7)) }) === monthKey) {
           const amount = signedCents(payment.amount);
           collectionsCents += amount;
+          // #631 r2: a dated adjustment belongs to the by-medium cotejo too —
+          // otherwise the per-medium rows cannot explain the period's total.
+          // An unknowable medium is reported apart, never guessed.
+          if (payment.method === "transfer") transferCollectionsCents += amount;
+          else if (payment.method === "cash") cashCollectionsCents += amount;
+          else adjustmentsWithoutMediumCents += amount;
           details.collections.push({
             date: payment.date,
             kind: "collection",
@@ -550,7 +557,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       count: bucket.count,
     })),
     costCoverage: { partialByMissingCost: coverage.linesWithoutCost.length > 0 || coverage.pointCortesWithoutCost.length > 0 },
-    collectionsByMedium: { cashCents: cashCollectionsCents, transferCents: transferCollectionsCents, undatedCents: undatedCollectionsCents },
+    collectionsByMedium: { cashCents: cashCollectionsCents, transferCents: transferCollectionsCents, undatedCents: undatedCollectionsCents, adjustmentsCents: adjustmentsWithoutMediumCents },
     salesByChannel: [
       { channel: "pedidos", label: "Pedidos entregados", totalCents: salesCents - pointSalesCents },
       { channel: "puntos_fisicos", label: "Puntos de venta", totalCents: pointSalesCents },
