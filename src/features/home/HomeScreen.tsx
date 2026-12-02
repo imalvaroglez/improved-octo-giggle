@@ -154,87 +154,14 @@ export function HomeScreen() {
         }
       />
 
-      <Reveal>
-        <div className="grid grid-cols-2 gap-4 mb-5">
-          <Card>
-            <StatRow label="Falta cobrar" tone="danger">
-              {/* #406 r2: while orders load, a dash — never a $0 that looks
-                  final. The first real value paints directly (no 0-count). */}
-              {stateStatus !== "ready"
-                ? <span aria-label="Cargando" className="serif-display tnum text-[1.6rem] leading-tight">—</span>
-                : <AnimatedNumber value={toPay} format="currency" className="text-[1.6rem] leading-tight" />}
-            </StatRow>
-          </Card>
-          <Card>
-            <StatRow label="Ganancia esperada" tone="success">
-              {stateStatus !== "ready"
-                ? <span aria-label="Cargando" className="serif-display tnum text-[1.6rem] leading-tight">—</span>
-                : <AnimatedNumber value={expectedProfit} format="currency" className="text-[1.6rem] leading-tight" />}
-            </StatRow>
-          </Card>
-        </div>
-      </Reveal>
-
-      <Reveal>
-        <FinancialPositionCard />
-      </Reveal>
-
-      {iconicRenewals.length > 0 && (
-        <Card className="mb-5 bg-terracotta-soft/60! ring-terracotta/20">
-          <h3 className="font-semibold text-terracotta text-sm">⏳ Iconic por renovar</h3>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {iconicRenewals.map(({ customer, status }) => (
-              <Badge key={customer.id} tone="warning">
-                {customer.name} · vence {formatDate(status!.until)}
-              </Badge>
-            ))}
-          </div>
-          <Button variant="ghost" className="mt-2 px-0!" onClick={() => navigate("/clientes")}>
-            Ver clientas →
-          </Button>
-        </Card>
-      )}
-
-      {rankingPendingReview && (
-        <Card className="mb-5">
-          <div className="flex items-baseline justify-between gap-3">
-            <div>
-              <h3 className="font-semibold text-ink text-sm">🏆 Top emprendedoras listo para tu revisión</h3>
-              <p className="text-xs text-on-surface-soft mt-0.5">
-                El ranking del mes pasado está listo: revísalo y confirma el resultado antes de comunicar incentivos.
-              </p>
-            </div>
-            <Button size="sm" variant="ghost" onClick={() => navigate("/productos/ranking")}>Ver top →</Button>
-          </div>
-        </Card>
-      )}
-
-      {restock.length > 0 && (
-        <Card className="mb-5">
-          <div className="flex items-baseline justify-between">
-            <h3 className="font-semibold text-ink text-sm">⚠️ Por surtir</h3>
-            {/* #337: the count is PRODUCTS in alert, not missing pieces — say so,
-                or a store with 40 products / 280 missing pieces reads backwards. */}
-            <span className="text-xs text-ink-soft/70">
-              {restock.length} {restock.length === 1 ? "producto" : "productos"}
-            </span>
-          </div>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {restock.map((p) => (
-              <Badge key={p.id} tone={stockAlertLevel(p) === "out" ? "danger" : "warning"}>
-                {p.name} · {stockAlertText(p)}
-              </Badge>
-            ))}
-          </div>
-          <Button variant="ghost" full onClick={() => navigate("/productos")} className="py-2 mt-3">
-            Ver catálogo →
-          </Button>
-        </Card>
-      )}
-
       <div className="flex items-baseline justify-between mb-2 mt-1">
         <h2 className="serif-display text-lg font-semibold text-ink">Pedidos activos</h2>
-        <span className="text-xs text-ink-soft/70">{active.length}</span>
+        {/* #665: the count is a FIGURE tied to the header — not a faint
+            ornament; it names its own unit. */}
+        <span className="inline-flex items-baseline gap-1 rounded-full bg-surface-muted px-2.5 py-0.5 text-sm font-semibold text-ink">
+          <span className="tnum">{active.length}</span>
+          <span className="text-xs font-normal text-on-surface-soft">{active.length === 1 ? "pedido" : "pedidos"}</span>
+        </span>
       </div>
       <div className="rule mb-5" />
       {active.length === 0 ? (
@@ -326,13 +253,21 @@ export function HomeScreen() {
                       </Button>
                     ) : null}
                   </div>
-                  {/* The wide row earns its width: money up front, not a void. */}
-                  <div className="mt-2 grid grid-cols-2 gap-3">
+                  {/* #665: the SAME triple Pedidos shows — Total, Pagado (o
+                      Recibido) y Saldo (o A favor) — same names, order, exact
+                      values and source (orderTotals). */}
+                  <div className="mt-2 grid grid-cols-3 gap-3">
                     <StatRow label="Total">
-                      <Money amount={totals.estimatedTotal} />
+                      <Money exact amount={totals.estimatedTotal} />
                     </StatRow>
-                    <StatRow label="Saldo" tone={totals.balance > 0 ? "danger" : "success"}>
-                      <Money amount={totals.balance} />
+                    <StatRow label={typeof o.paymentsReceivedCents === "number" ? "Recibido" : "Pagado"}>
+                      <Money exact amount={totals.paid} />
+                    </StatRow>
+                    <StatRow
+                      label={totals.availableCredit > 0 ? "A favor" : "Saldo"}
+                      tone={totals.balance > 0 ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
+                    >
+                      <Money exact amount={totals.availableCredit > 0 ? totals.availableCredit : totals.balance} />
                     </StatRow>
                   </div>
                 </Card>
@@ -351,6 +286,85 @@ export function HomeScreen() {
           )}
         </div>
       )}
+
+
+      {iconicRenewals.length > 0 && (
+        <Card className="mb-5 bg-terracotta-soft/60! ring-terracotta/20">
+          <h3 className="font-semibold text-terracotta text-sm">⏳ Iconic por renovar</h3>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {iconicRenewals.map(({ customer, status }) => (
+              <Badge key={customer.id} tone="warning">
+                {customer.name} · vence {formatDate(status!.until)}
+              </Badge>
+            ))}
+          </div>
+          <Button variant="ghost" className="mt-2 px-0!" onClick={() => navigate("/clientes")}>
+            Ver clientas →
+          </Button>
+        </Card>
+      )}
+
+      {rankingPendingReview && (
+        <Card className="mb-5">
+          <div className="flex items-baseline justify-between gap-3">
+            <div>
+              <h3 className="font-semibold text-ink text-sm">🏆 Top emprendedoras listo para tu revisión</h3>
+              <p className="text-xs text-on-surface-soft mt-0.5">
+                El ranking del mes pasado está listo: revísalo y confirma el resultado antes de comunicar incentivos.
+              </p>
+            </div>
+            <Button size="sm" variant="ghost" onClick={() => navigate("/productos/ranking")}>Ver top →</Button>
+          </div>
+        </Card>
+      )}
+
+      {restock.length > 0 && (
+        <Card className="mb-5">
+          <div className="flex items-baseline justify-between">
+            <h3 className="font-semibold text-ink text-sm">⚠️ Por surtir</h3>
+            {/* #337: the count is PRODUCTS in alert, not missing pieces — say so,
+                or a store with 40 products / 280 missing pieces reads backwards. */}
+            <span className="text-xs text-ink-soft/70">
+              {restock.length} {restock.length === 1 ? "producto" : "productos"}
+            </span>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {restock.map((p) => (
+              <Badge key={p.id} tone={stockAlertLevel(p) === "out" ? "danger" : "warning"}>
+                {p.name} · {stockAlertText(p)}
+              </Badge>
+            ))}
+          </div>
+          <Button variant="ghost" full onClick={() => navigate("/productos")} className="py-2 mt-3">
+            Ver catálogo →
+          </Button>
+        </Card>
+      )}
+
+      <Reveal>
+        <div className="grid grid-cols-2 gap-4 mb-5">
+          <Card>
+            <StatRow label="Falta cobrar" tone="danger">
+              {/* #406 r2: while orders load, a dash — never a $0 that looks
+                  final. The first real value paints directly (no 0-count). */}
+              {stateStatus !== "ready"
+                ? <span aria-label="Cargando" className="serif-display tnum text-[1.6rem] leading-tight">—</span>
+                : <AnimatedNumber value={toPay} format="currency" className="text-[1.6rem] leading-tight" />}
+            </StatRow>
+          </Card>
+          <Card>
+            <StatRow label="Ganancia esperada" tone="success">
+              {stateStatus !== "ready"
+                ? <span aria-label="Cargando" className="serif-display tnum text-[1.6rem] leading-tight">—</span>
+                : <AnimatedNumber value={expectedProfit} format="currency" className="text-[1.6rem] leading-tight" />}
+            </StatRow>
+          </Card>
+        </div>
+      </Reveal>
+
+      <Reveal>
+        <FinancialPositionCard />
+      </Reveal>
 
     </Screen>
       {deliveryOrderId && (() => {
