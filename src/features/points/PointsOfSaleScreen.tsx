@@ -5,7 +5,7 @@
 // prices (from the order, exact cents), and the TRUSTED callable does the
 // whole movement in one transaction. Cortes/cobros/anulación and manual
 // Surtir/Retirar arrive in later cuts.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
@@ -38,6 +38,27 @@ import { REGULAR_TIER_ID, tiersForStore } from "../../lib/pricing";
 /** Does any sellable row still have pieces? (drives «Registrar corte»). */
 function summaryHasStock(rows: Array<{ left: number }>): boolean {
   return rows.some((row) => row.left > 0);
+}
+
+/** #609: a point row's identity — the product name wraps (never truncates)
+ * and the variant reads IN FULL next to the row's own figure, so two
+ * variants of the same long-named product are told apart at a glance
+ * instead of by their piece count. */
+function PointRowIdentity({ name, variant, detail }: {
+  name: string;
+  variant?: string;
+  detail: ReactNode;
+}) {
+  return (
+    <div className="min-w-0 flex-1">
+      <p className="break-words text-sm font-medium text-on-surface">{name}</p>
+      <p className="break-words text-xs text-on-surface-soft">
+        {variant ? <span className="font-medium text-on-surface">{variant}</span> : null}
+        {variant ? " · " : ""}
+        {detail}
+      </p>
+    </div>
+  );
 }
 
 /** One sellable row per product + color + marked price with pieces left —
@@ -405,7 +426,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // Point rows for «Retirar»: per product + color (any price), pieces left.
   const withdrawRows = useMemo(() => {
     if (!withdrawing) return [];
-    const byDimension = new Map<string, { key: string; productId: string; variantId?: string; label: string; left: number }>();
+    const byDimension = new Map<string, { key: string; productId: string; variantId?: string; productName: string; variantColor?: string; left: number }>();
     for (const row of cutRows) {
       const key = `${row.entry.productId}|${row.entry.variantId ?? ""}`;
       const existing = byDimension.get(key);
@@ -415,7 +436,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           key,
           productId: row.entry.productId,
           ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
-          label: row.label,
+          productName: row.entry.productName,
+          ...(row.entry.variantColor ? { variantColor: row.entry.variantColor } : {}),
           left: row.left,
         });
     }
@@ -1344,12 +1366,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     })
                     .map((row) => (
                       <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
-                          <p className="text-xs text-on-surface-soft">
-                            {row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} />
-                          </p>
-                        </div>
+                        <PointRowIdentity
+                          name={row.entry.productName}
+                          variant={row.entry.variantColor ?? undefined}
+                          detail={<>{row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} /></>}
+                        />
                         <div className="w-24">
                           <TextField
                             label="Vendidas"
@@ -1991,12 +2012,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 })
                 .map((row) => (
                   <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
-                      <p className="text-xs text-on-surface-soft">
-                        {reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} />
-                      </p>
-                    </div>
+                    <PointRowIdentity
+                      name={row.entry.productName}
+                      variant={row.entry.variantColor ?? undefined}
+                      detail={<>{reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} /></>}
+                    />
                     <div className="w-28">
                       <TextField
                         label="Vendidas"
@@ -2100,10 +2120,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         <div className="max-h-80 space-y-1 overflow-y-auto">
           {withdrawRows.map((row) => (
             <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
-                <p className="text-xs text-on-surface-soft">{row.left} en el punto</p>
-              </div>
+              <PointRowIdentity name={row.productName} variant={row.variantColor} detail={<>{row.left} en el punto</>} />
               <div className="w-24">
                 <TextField
                   label="Piezas"
