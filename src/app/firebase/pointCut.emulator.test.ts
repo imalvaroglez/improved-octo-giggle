@@ -881,9 +881,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     // Restoring a cut hands pieces back. When an entry's counter does not
     // match what the point's movements hold, those pieces may be backing
     // another cut or withdrawal: the release is refused before any write.
-    const PIECES_HELD_BY_OTHERS = {
+    const COUNTER_MISMATCH_REQUIRES_SUPPORT = {
       code: "functions/failed-precondition",
-      message: expect.stringMatching(/otras ventas o retiros/i),
+      message: expect.stringMatching(/no se realizó.*revisión de soporte/i),
     };
 
     it("releasing pieces another cut still holds is refused: counter, cut and evidence stay as they are", async () => {
@@ -896,8 +896,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       await withAdmin("pointEntries/pe594p", { consumedQty: 2 });
       const before = await pointState(point);
 
-      await expect(annul(point, "corte_p0", "p_annul")).rejects.toMatchObject(PIECES_HELD_BY_OTHERS);
-      await expect(recapture(point, "corte_p0", "p_fix", 1, "Era una pieza")).rejects.toMatchObject(PIECES_HELD_BY_OTHERS);
+      await expect(annul(point, "corte_p0", "p_annul")).rejects.toMatchObject(COUNTER_MISMATCH_REQUIRES_SUPPORT);
+      await expect(recapture(point, "corte_p0", "p_fix", 1, "Era una pieza")).rejects.toMatchObject(COUNTER_MISMATCH_REQUIRES_SUPPORT);
 
       // Nothing moved: the counter still says two, the first cut still waits
       // for its cobro and no anulación exists.
@@ -918,12 +918,34 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       await withAdmin("pointEntries/pe594q", { consumedQty: 2 });
       const before = await pointState(point);
 
-      await expect(annul(point, "corte_q0", "q_annul")).rejects.toMatchObject(PIECES_HELD_BY_OTHERS);
+      await expect(annul(point, "corte_q0", "q_annul")).rejects.toMatchObject(COUNTER_MISMATCH_REQUIRES_SUPPORT);
 
       expect(await pointState(point)).toEqual(before);
       expect((await entryOf("pe594q")).consumedQty).toBe(2);
       expect(await opOf("corte_q0")).toMatchObject({ status: "pendiente_de_cobro" });
       expect(await opExists("anul_q_annul")).toBe(false);
+    });
+
+    it("#619: inconsistent consumed count refuses annulment with support guidance and no writes", async () => {
+      const point = await seedPoint("pt619a", [{ id: "pe619a", entryDate: "2026-12-01", quantity: 10 }]);
+      expect(resData(await sell(point, "619a0", "2026-12-10", 4))).toMatchObject({ registered: true });
+      expect(resData(await sell(point, "619a1", "2026-12-11", 3))).toMatchObject({ registered: true });
+      expect((await entryOf("pe619a")).consumedQty).toBe(7);
+
+      // Synthetic discrepancy: both cuts still allocate seven pieces, but the
+      // stored counter says six. The operator must not be asked to repair it.
+      await withAdmin("pointEntries/pe619a", { consumedQty: 6 });
+      const before = await pointState(point);
+
+      await expect(annul(point, "corte_619a0", "619a_annul")).rejects.toMatchObject({
+        code: "functions/failed-precondition",
+        message: expect.stringMatching(/No se realizó.*revisión de soporte/i),
+      });
+
+      expect(await pointState(point)).toEqual(before);
+      expect((await entryOf("pe619a")).consumedQty).toBe(6);
+      expect(await opOf("corte_619a0")).toMatchObject({ status: "pendiente_de_cobro" });
+      expect(await opExists("anul_619a_annul")).toBe(false);
     });
 
     it("consistent control: voiding the first cut is accepted and leaves the other cut's piece consumed", async () => {
