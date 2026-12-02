@@ -345,7 +345,7 @@ export async function loginAsFirstAdmin(page: Page, password = "password123") {
 // Wait for the explicit test fixture, then normalize on Santi.
 export async function waitForCloudSeed(page: Page) {
   await gotoClean(page);
-  await expect(page.getByText(/¿Qué necesitas hacer hoy en (Santi|Joyería)\?/)).toBeVisible({
+  await expect(page.getByText(/¿Qué necesitas hacer hoy en (Olivia|Santi|Joyería)\?/)).toBeVisible({
     timeout: 20000,
   });
   // If Joyería (or anything else) is active, switch to Santi.

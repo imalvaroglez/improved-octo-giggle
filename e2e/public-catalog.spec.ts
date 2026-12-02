@@ -106,12 +106,26 @@ async function seedPublicProjection() {
     const res = await fetch(`${FS}/${path}`, { method: "PATCH", headers: auth, body: JSON.stringify(body) });
     if (!res.ok) throw new Error(`seed write failed for ${path}: ${res.status} ${await res.text()}`);
   };
+  const reserveSlug = async (store: (typeof stores)[number]) => {
+    const path = `slugs/${store.slug}`;
+    const existing = await fetch(`${FS}/${path}`, { headers: auth });
+    if (existing.ok) {
+      const document = await existing.json() as { fields?: { storeId?: { stringValue?: string } } };
+      if (document.fields?.storeId?.stringValue !== store.storeId) {
+        throw new Error(`fixture slug ${store.slug} belongs to another store`);
+      }
+      return;
+    }
+    if (existing.status !== 404) throw new Error(`could not read fixture slug ${store.slug}: ${existing.status}`);
+    await patch(path, { fields: toFields({ storeId: store.storeId, ownerUid: seed.uid, claimedAt: 0 }) });
+  };
   await patch(`users/${seed.uid}`, { fields: toFields({ email: ADMIN_EMAIL, emailNormalized: ADMIN_EMAIL.toLowerCase(), emailVerified: true, role: "super_admin" }) });
   for (const store of stores) {
     await patch(`adminStores/${store.storeId}`, {
       fields: toFields({ ...store, ownerUid: seed.uid, memberUids: [seed.uid], pendingInvites: [] }),
     });
     await patch(`stores/${store.storeId}`, { fields: toFields({ ...store, ownerUid: seed.uid, memberUids: [seed.uid] }) });
+    await reserveSlug(store);
   }
   for (const s of stores) await patch(`publicStores/${s.slug}`, { fields: toFields(s) });
   for (const c of catalogs) await patch(`publicCatalogs/${c.slug}`, { fields: toFields(c) });
