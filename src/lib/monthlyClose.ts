@@ -540,17 +540,27 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     if (order.storeId !== storeId) continue;
     if ((order.deliveries ?? []).length > 0 || effectiveOrderStatus(order) !== "delivered") continue;
     if (typeof order.promisedDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(order.promisedDate)) continue;
+    // #629 r2 (revisión, menor): a promise must be a REAL calendar date —
+    // «2026-02-31» is not February evidence; the order stays a pending.
+    {
+      const [year, month, day] = order.promisedDate.split("-").map(Number);
+      const calendar = new Date(Date.UTC(year, month - 1, day));
+      if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) continue;
+    }
     if (cdmxMonthKey(order.promisedDate) !== monthKey) continue;
     const items = orderItems(order);
     let sales: number | null = 0;
     let cost: number | null = 0;
     for (const item of items) {
-      if (typeof item.unitPrice !== "number" || !Number.isFinite(item.unitPrice) || !Number.isInteger(item.quantity) || item.quantity <= 0) {
+      // #629 r2 (revisión, importante): damaged legacy figures must degrade
+      // the ESTIMATE, never abort the whole close — a negative price/cost
+      // fails orderAmountCents with RangeError and took the screen down.
+      if (typeof item.unitPrice !== "number" || !Number.isFinite(item.unitPrice) || item.unitPrice < 0 || !Number.isInteger(item.quantity) || item.quantity <= 0) {
         sales = null;
         continue;
       }
       if (sales !== null) sales += orderAmountCents(item.unitPrice, item.quantity);
-      if (cost !== null && typeof item.cost === "number" && Number.isFinite(item.cost)) {
+      if (cost !== null && typeof item.cost === "number" && Number.isFinite(item.cost) && item.cost >= 0) {
         cost += orderAmountCents(item.cost, item.quantity);
       } else {
         cost = null;

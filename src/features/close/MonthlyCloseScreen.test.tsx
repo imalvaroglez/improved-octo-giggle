@@ -540,3 +540,35 @@ describe("#458 r2 — sellados y divergencia", () => {
 
   });
 });
+
+describe("#629 r2 — la cola conserva su contexto y explica el camino de evidencia", () => {
+  it("cerrar y reabrir «Revisar» conserva la búsqueda y la posición de la cola (repro QA: #T00001 se perdía)", async () => {
+    const gaps = { ...contractOrder, id: "order_d1", deliveries: undefined, orderStatus: "delivered" } as unknown as Order;
+    const otro = { ...contractOrder, id: "order_d2", deliveries: undefined, orderStatus: "delivered" } as unknown as Order;
+    mocks.state.orders = [gaps, otro];
+    mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue({});
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText(/Hay información pendiente de revisar/i);
+    fireEvent.click(screen.getAllByRole("button", { name: "Revisar" })[0]);
+    const buscar = screen.getByLabelText(/Buscar por folio, clienta o producto/);
+    fireEvent.change(buscar, { target: { value: "d1" } });
+    // Debe seguir filtrada (menos filas que sin filtro).
+    expect(screen.getAllByRole("button", { name: /Ver este pedido/ }).length).toBe(1);
+    // Cierra (vuelve del detalle) y reabre: la búsqueda sigue ahí.
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Revisar" })[0]);
+    expect(screen.getByLabelText(/Buscar por folio, clienta o producto/)).toHaveValue("d1");
+    expect(screen.getAllByRole("button", { name: /Ver este pedido/ }).length).toBe(1);
+  });
+
+  it("la cola de pedidos explica el camino con evidencia: «Entregar» registra la fecha real de entrega", async () => {
+    const gaps = { ...contractOrder, id: "order_d1", deliveries: undefined, orderStatus: "delivered" } as unknown as Order;
+    mocks.state.orders = [gaps];
+    mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue({});
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText(/Hay información pendiente de revisar/i);
+    fireEvent.click(screen.getAllByRole("button", { name: "Revisar" })[0]);
+    expect(screen.getByText(/«Entregar»/)).toBeTruthy();
+    expect(screen.getByText(/fecha real \(hoy o anterior\)/i)).toBeTruthy();
+  });
+});

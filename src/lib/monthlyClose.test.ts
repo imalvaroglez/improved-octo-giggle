@@ -749,3 +749,42 @@ describe("#629 — impacto estimado de pedidos heredados con fecha prometida", (
     expect(dic.estimatedLegacyDeliveries.rows).toHaveLength(0);
   });
 });
+
+describe("#629 r2 — resiliencia de la estimación heredada (hallazgos de revisión)", () => {
+  it("un costo NEGATIVO en datos heredados dañados no revienta el cierre: la estimación queda sin costo, el periodo sigue calculando", () => {
+    // Repro del revisor: pedido delivered sin entregas, promesa del mes y
+    // items[0].cost = -1 → orderAmountCents lanzaba RangeError y ABORTABA
+    // todo el cálculo del cierre.
+    const danado = order({
+      id: "o_danado",
+      orderStatus: "delivered",
+      promisedDate: "2026-12-05",
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 150, subtotal: 150, cost: -1 }],
+      createdAt: "2026-11-01T00:00:00.000Z",
+      updatedAt: "2026-11-01T00:00:00.000Z",
+    });
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [danado],
+    }));
+    expect(dic.estimatedLegacyDeliveries.rows).toEqual([
+      expect.objectContaining({ orderId: "o_danado", salesCents: 15000, costCents: null }),
+    ]);
+    expect(dic.estimatedLegacyDeliveries.costCents).toBeNull();
+  });
+
+  it("una fecha promesa IMPOSIBLE (2026-02-31) no se atribuye a febrero: queda sin referencia estimada", () => {
+    const imposible = order({
+      id: "o_feb31",
+      orderStatus: "delivered",
+      promisedDate: "2026-02-31",
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 150, subtotal: 150, cost: 80 }],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const feb = monthlyClose(inputs({ month: { year: 2026, month: 2 }, orders: [imposible] }));
+    expect(feb.estimatedLegacyDeliveries.rows).toHaveLength(0);
+    // El pedido no desaparece: sigue como pendiente por determinar.
+    expect(feb.coverage.deliveredWithoutDate.length).toBeGreaterThanOrEqual(1);
+  });
+});

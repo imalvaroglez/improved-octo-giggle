@@ -164,17 +164,22 @@ function FigureDetailSheet({
  * hash feeds. Search + state/affectation filters + progressive load; the
  * counts never claim a false zero («desconocido» ≠ «no afecta»). */
 function QueueSheet({
-  open, onClose, title, queue,
+  open, onClose, title, queue, periodKey, evidenceHint,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   queue: Queue;
+  /** #629 r2: filters survive closing/reopening the SAME period's queue —
+   * the operator returns from an origin and finds her place, not row 1. */
+  periodKey: string;
+  /** #629 r2: the evidence-backed path this queue's rows resolve through. */
+  evidenceHint?: string;
 }) {
   const [query, setQuery] = useState("");
   const [affectation, setAffectation] = useState<"todas" | "desconocido">("todas");
   const [visible, setVisible] = useState(20);
-  useEffect(() => { setQuery(""); setAffectation("todas"); setVisible(20); }, [open]);
+  useEffect(() => { setQuery(""); setAffectation("todas"); setVisible(20); }, [periodKey]);
   const filtered = queue.rows.filter((row) => {
     if (affectation !== "todas" && row.affectsMonth !== affectation) return false;
     if (!query.trim()) return true;
@@ -219,7 +224,8 @@ function QueueSheet({
         )}
         {filtered.length === 0 && <p className="text-sm text-on-surface-soft">Sin registros con esos criterios.</p>}
       </div>
-      <p className="mt-3 text-xs text-ink-soft">
+      {evidenceHint && <p className="mt-3 text-xs text-ink-soft">{evidenceHint}</p>}
+      <p className="mt-1 text-xs text-ink-soft">
         Las correcciones se registran en la entidad de origen con evidencia; nada se inventa para «poner en verde».
       </p>
     </Sheet>
@@ -744,9 +750,16 @@ export function MonthlyCloseScreen() {
         rows={[...close.details.sales, ...close.details.costs, ...close.details.expenses]} kindFilter
       />
       {/* #457 review queues — same task, filtered and searchable. */}
-      <QueueSheet open={queue === "pedidos"} onClose={() => setQueue(null)} title="Pedidos entregados sin fecha" queue={queues.pedidosSinFecha} />
-      <QueueSheet open={queue === "cobros"} onClose={() => setQueue(null)} title="Cobros sin fecha" queue={queues.cobrosSinFecha} />
-      <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title="Productos sin costo" queue={queues.sinCosto} />
+      <QueueSheet
+        open={queue === "pedidos"}
+        onClose={() => setQueue(null)}
+        title="Pedidos entregados sin fecha"
+        queue={queues.pedidosSinFecha}
+        periodKey={periodKey}
+        evidenceHint="«Ver este pedido» abre el editor: el botón «Entregar» registra la entrega con su fecha real (hoy o anterior) y resuelve la excepción de este periodo."
+      />
+      <QueueSheet open={queue === "cobros"} onClose={() => setQueue(null)} title="Cobros sin fecha" queue={queues.cobrosSinFecha} periodKey={periodKey} />
+      <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title="Productos sin costo" queue={queues.sinCosto} periodKey={periodKey} />
 
       <FigureDetailSheet
         open={detail === "collections"} onClose={() => setDetail(null)}
