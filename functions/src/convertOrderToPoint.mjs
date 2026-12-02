@@ -199,6 +199,35 @@ export const convertOrderToFirstSurtido = onCall(
           "Confirma que todas las piezas quedaron en este punto para venderse después; sin esa confirmación el pedido no se convierte."
         );
       }
+      // #568 QA: do not create point stock retroactively in an authorized
+      // close. Read closes INSIDE this transaction so a close authorized while
+      // conversion is in flight is honored. Delivery dates and the stock
+      // entry's physical date both affect the closed month.
+      const closedPeriodsSnap = await tx.get(
+        db.collection("closes").where("storeId", "==", storeId)
+      );
+      const closedPeriods = new Set(
+        closedPeriodsSnap.docs
+          .map((close) => close.get("period") ?? close.get("month"))
+          .filter((period) => typeof period === "string")
+      );
+      const periodDates = [physicalDate];
+      for (const delivery of Array.isArray(order.deliveries) ? order.deliveries : []) {
+        const deliveredAt = delivery?.deliveredAt;
+        if (typeof deliveredAt !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(deliveredAt)) {
+          throw new HttpsError(
+            "failed-precondition",
+            "La fecha de entrega del pedido requiere revisión antes de convertirlo."
+          );
+        }
+        periodDates.push(deliveredAt.slice(0, 10));
+      }
+      if (periodDates.some((date) => closedPeriods.has(date.slice(0, 7)))) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Ese mes ya está cerrado y autorizado; no se puede convertir la entrega del pedido."
+        );
+      }
       const products = new Map();
       for (const raw of items) {
         const item = raw ?? {};

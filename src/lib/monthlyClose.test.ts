@@ -54,6 +54,25 @@ describe("cdmxMonthKey / monthKeyOf (#129)", () => {
 });
 
 describe("monthlyClose (#129 etapa lista)", () => {
+  it("#568: una entrega convertida a punto no vuelve a sumar venta ni costo del pedido", () => {
+    const converted = order({
+      id: "o-converted",
+      orderStatus: "delivered",
+      convertedToPointId: "s1__mostrador",
+      items: [{ lineId: "l1", productId: "p1", productName: "Reloj", quantity: 2, unitPrice: 1400, subtotal: 2800, cost: 900 }],
+      deliveries: [{
+        id: "d-converted", orderId: "o-converted", storeId: "s1", deliveredAt: "2026-10-14",
+        recordedAt: "2026-10-14T12:00:00.000Z", by: "u1", lines: [{ productId: "p1", quantity: 2 }],
+      }],
+    });
+    const close = monthlyClose(inputs({ month: { year: 2026, month: 10 }, orders: [converted] }));
+    expect(close.salesCents).toBe(0);
+    expect(close.costCents).toBe(0);
+    expect(close.details.sales).toEqual([]);
+    expect(close.details.costs).toEqual([]);
+    expect(close.coverage.deliveredWithoutDate).toEqual([]);
+  });
+
   it("el caso del contrato: $500 entregados en diciembre con costo $200; cobros en sus meses reales", () => {
     const o = order({
       id: "o1",

@@ -239,6 +239,16 @@ describe("orderConversionImpediments — «Usar como surtido inicial»", () => {
     expect(partialDelivered.reasons.join(" ")).toContain("4 piezas por registrar su entrega");
   });
 
+  it("#568 (dictamen QA): «Entregado» sin registro también exige confirmar el destino", () => {
+    const order = confirmedOrder({ orderStatus: "delivered" });
+    const withoutConfirmation = orderConversionImpediments(order, [product(), variantProduct()]);
+    expect(withoutConfirmation.canConvert).toBe(false);
+    expect(withoutConfirmation.reasons.join(" ")).toContain("Confirma que todas las piezas quedaron en este punto");
+
+    const confirmed = orderConversionImpediments(order, [product(), variantProduct()], { piecesStayedAtPoint: true });
+    expect(confirmed.canConvert).toBe(true);
+  });
+
   it("rechaza un pedido ya convertido (solo una vez)", () => {
     const check = orderConversionImpediments(confirmedOrder({ convertedToPointId: "pt1" }), [product(), variantProduct()]);
     expect(check.canConvert).toBe(false);

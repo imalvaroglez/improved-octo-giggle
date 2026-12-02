@@ -93,7 +93,7 @@ export function orderConversionImpediments(
   // and the delivered quantities do NOT prove the destination of the pieces —
   // Fer's explicit confirmation is part of the save-time guard, both for
   // «Confirmado» with a complete ledger and for «Entregado».
-  if (hasDeliveryLedger && opts.piecesStayedAtPoint !== true) {
+  if ((hasDeliveryLedger || order.orderStatus === "delivered") && opts.piecesStayedAtPoint !== true) {
     reasons.push(
       "Confirma que todas las piezas quedaron en este punto para venderse después; sin esa confirmación el pedido no se convierte."
     );

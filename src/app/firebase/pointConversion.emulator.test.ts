@@ -116,6 +116,22 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
           },
         ],
       }));
+      await setDoc(doc(fs, "closes/pt-store__2026-10__v1"), {
+        id: "pt-store__2026-10__v1", storeId: "pt-store", period: "2026-10",
+        authorizedByUid: "tx-user", authorizedAt: "2026-11-01T12:00:00.000Z", version: 1,
+      });
+      await setDoc(doc(fs, "orders/order-delivery-closed"), orderDoc("order-delivery-closed", {
+        orderStatus: "delivered",
+        deliveries: [{
+          id: "dev-closed", orderId: "order-delivery-closed", storeId: "pt-store",
+          deliveredAt: "2026-10-14", recordedAt: NOW, by: "tx-user",
+          lines: [{ productId: "p1", quantity: 2 }, { productId: "p2", variantId: "v-cafe", quantity: 3 }],
+        }],
+      }));
+      await setDoc(doc(fs, "points/pt-store__closed-period"), {
+        id: "pt-store__closed-period", storeId: "pt-store", name: "Vitrina cierre", active: true,
+        createdAt: NOW, updatedAt: NOW,
+      });
       await setDoc(doc(fs, "points/pt-store__vitrina"), {
         id: "pt-store__vitrina", storeId: "pt-store", name: "Vitrina sur", active: true,
         createdAt: NOW, updatedAt: NOW,
@@ -220,6 +236,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
     ).rejects.toThrow(/4 piezas por registrar su entrega/);
     const order = (await getDoc(doc(holder.db, "orders/order-parcial"))).data()!;
     expect(order.convertedToPointId).toBeUndefined();
+  });
+
+  it("#568 QA: una entrega en mes cerrado no puede convertirse retroactivamente", async () => {
+    await expect(convert(operator.app, {
+      storeId: "pt-store", pointId: "pt-store__closed-period", orderId: "order-delivery-closed",
+      physicalDate: "2026-11-21", intentId: "int-delivery-closed", piecesStayedAtPoint: true,
+    })).rejects.toThrow(/mes (ya )?está cerrado y autorizado/i);
+    const order = (await getDoc(doc(holder.db, "orders/order-delivery-closed"))).data()!;
+    expect(order.convertedToPointId).toBeUndefined();
+    expect((await getDoc(doc(holder.db, "pointOperations/conv_int-delivery-closed"))).exists()).toBe(false);
+    expect((await getDoc(doc(holder.db, "pointEntries/pe_int-delivery-closed_0"))).exists()).toBe(false);
   });
 
   it("#568: entrega COMPLETA convierte — cada pieza una sola vez y el historial se conserva", async () => {
