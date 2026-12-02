@@ -45,6 +45,18 @@ Catálogo público → proyección pública de Firebase (lectura anónima)
 - **Aislamiento entre tiendas:** las pantallas nunca filtran `state.products` directo; usan selectores (`productsForStore`, `ordersForStore`, etc. en `src/lib/selectors.ts`) que filtran por `storeId`.
 - **Datos iniciales:** no se crean tiendas ficticias al abrir la app. El script `scripts/seed-dev.cjs` prepara datos de trabajo únicamente en `store-os-dev`.
 
+## Registros confirmados y correcciones auditables
+
+Los registros operativos confirmados se corrigen con una nueva operación vinculada al original. Aplica a compras, pedidos, inventario, puntos de venta, cobros y cierres mensuales. La regla protege la historia; no crea permisos ni autoriza por sí sola una corrección. Cada dominio define elegibilidad, aprobaciones, fechas y efectos.
+
+- **Conservar hechos:** no borrar ni reemplazar los hechos confirmados del original (identidad, líneas, cantidades, variantes, precios, costos, tasas, importes, responsable y fechas). Si el modelo marca el original como corregido, reemplazado o anulado, debe conservar su contenido factual y enlazar la nueva operación.
+- **Registrar la corrección:** incluir referencia al original, motivo, responsable, fecha efectiva, fecha de registro del servidor y diferencias exactas antes/después. Usar enteros en centavos para importes y cantidades enteras para existencias; no sustituir costos históricos por el catálogo actual.
+- **Aplicar una sola vez:** escribir el evento de corrección y actualizar sus proyecciones (existencias, saldos, estados derivados) en una operación atómica. Revalidar permisos, tienda, elegibilidad y concurrencia; una intención repetida devuelve el resultado existente sin duplicar efectos. Un rechazo o pérdida de respuesta no deja cambios parciales.
+- **Conservar invariantes:** las existencias no se duplican ni quedan negativas; los movimientos de mercancía conservan cantidades por tienda/producto/variante; los cambios monetarios concilian con pagos y cortes originales. No alterar operaciones posteriores independientes; bloquear si no se puede probar la independencia o la trazabilidad.
+- **Respetar cierres y aislamiento:** no modificar periodos cerrados fuera de la política explícita del dominio. Toda lectura y escritura queda limitada a la tienda autorizada; nunca se publica información privada.
+
+La evidencia original y el evento correctivo permiten reconstruir qué se confirmó, qué cambió, quién lo autorizó y cuándo tuvo efecto y quedó registrado. Las reglas de este apartado son transversales; no sustituyen el contrato ni las autorizaciones particulares de cada operación.
+
 ### Acceso de plataforma y aislamiento
 
 - `super_admin` es un rol privilegiado de plataforma con acceso operativo global a las tiendas actuales y a sus datos de operación: productos, categorías, proveedores, compras, clientes, pedidos, inventario, costos, fotos y configuración de WhatsApp.
