@@ -98,11 +98,12 @@ export function HomeScreen() {
         .sort((a, b) => a.status!.until.localeCompare(b.status!.until))
     : [];
 
-  /** Opens the EXACT order and remembers Inicio as the way back: the editor's
-   * back action returns here (#463 origin contract), not to the orders list. */
+  /** #668: touching the card OPENS the exact order in a read-only
+   * consultation (nothing is edited by consulting); Inicio stays the way
+   * back. The consultation offers the explicit «Editar pedido». */
   function openOrder(orderId: string) {
     setReturnOrigin(orderId, "/");
-    navigate(`/pedidos/${orderId}`);
+    navigate(`/pedidos/${orderId}/ver`);
   }
 
   // The order the «Preparar» confirmation names. One that left the store

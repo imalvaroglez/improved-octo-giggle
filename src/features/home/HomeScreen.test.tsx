@@ -505,7 +505,7 @@ describe("#539 Inicio → pedido exacto y «Preparar» con confirmación", () =>
     const openCard = await screen.findByRole("button", { name: /Aro luna/ });
     fireEvent.click(openCard);
     expect(navigateMock).toHaveBeenCalledTimes(1);
-    expect(navigateMock).toHaveBeenCalledWith("/pedidos/ord-539");
+    expect(navigateMock).toHaveBeenCalledWith("/pedidos/ord-539/ver"); // #668: consulta sin edición
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
   });
 
@@ -528,7 +528,7 @@ describe("#539 Inicio → pedido exacto y «Preparar» con confirmación", () =>
     // QA minor 2: the money half looked tappable and did nothing.
     fireEvent.click(screen.getByText("Saldo"));
     expect(navigateMock).toHaveBeenCalledTimes(1);
-    expect(navigateMock).toHaveBeenCalledWith("/pedidos/ord-539");
+    expect(navigateMock).toHaveBeenCalledWith("/pedidos/ord-539/ver"); // #668: consulta sin edición
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
