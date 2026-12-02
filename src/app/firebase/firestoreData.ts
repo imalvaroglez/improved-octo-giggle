@@ -154,14 +154,18 @@ export function subscribeCloudState(
       : query(collection(db, "stores"), where("memberUids", "array-contains", user.uid));
 
   let tornDown = false;
+  // loadCloudState has already confirmed an empty directory with the server;
+  // don't mistake the listener's initial empty cache snapshot for an outage.
+  let directoryServerConfirmedEmpty = initialState.stores.length === 0;
 
   const unsubscribers: Unsubscribe[] = [];
   unsubscribers.push(onSnapshot(
     storesQ,
     (snap) => {
       if (tornDown) return;
+      if (!snap.metadata.fromCache) directoryServerConfirmedEmpty = snap.empty;
       if (emptySnapshotFromCacheIsFailure(snap)) {
-        onError?.(new Error(STARTUP_LOAD_ERROR));
+        if (!directoryServerConfirmedEmpty) onError?.(new Error(STARTUP_LOAD_ERROR));
         return;
       }
       const stores = snap.docs.map((record) => ({ ...(record.data() as Store), id: record.id }));

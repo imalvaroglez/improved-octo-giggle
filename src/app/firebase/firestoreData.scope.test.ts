@@ -33,11 +33,11 @@ const entityCollections = [
   "supplierLinks", "rankingConfirmations", "points", "pointEntries", "pointOperations", "pointExhibitors",
 ];
 
-function snapshot(rows: Array<{ id: string; [key: string]: unknown }>) {
+function snapshot(rows: Array<{ id: string; [key: string]: unknown }>, fromCache = false) {
   return {
     docs: rows.map(({ id, ...data }) => ({ id, data: () => data })),
     empty: rows.length === 0,
-    metadata: { fromCache: false },
+    metadata: { fromCache },
   };
 }
 
@@ -141,5 +141,31 @@ describe("loadCloudState store scope (#658)", () => {
     const stopListeners = mocks.onSnapshot.mock.results.map((result) => result.value as ReturnType<typeof vi.fn>);
     unsubscribe();
     expect(stopListeners.every((stop) => stop.mock.calls.length === 1)).toBe(true);
+  });
+
+  it("preserves a server-confirmed empty directory during cache-only listener snapshots", () => {
+    const user: AppUser = { uid: "new-member", email: "new@example.test", role: "member" };
+    const onError = vi.fn();
+    const onStoresChange = vi.fn();
+    const initialState = stateForStore([], null);
+
+    subscribeCloudState(user, initialState, vi.fn(), onError, onStoresChange);
+    const storesListener = mocks.onSnapshot.mock.calls[0][1] as (value: ReturnType<typeof snapshot>) => void;
+
+    storesListener(snapshot([], true));
+    expect(onError).not.toHaveBeenCalled();
+    expect(onStoresChange).not.toHaveBeenCalled();
+
+    storesListener(snapshot([], false));
+    expect(onError).not.toHaveBeenCalled();
+    expect(onStoresChange).toHaveBeenCalledWith([]);
+
+    storesListener(snapshot([], true));
+    expect(onError).not.toHaveBeenCalled();
+
+    storesListener(snapshot([storeA], false));
+    expect(onStoresChange).toHaveBeenLastCalledWith([storeA]);
+    storesListener(snapshot([], true));
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 });
