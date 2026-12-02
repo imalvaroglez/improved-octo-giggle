@@ -74,9 +74,10 @@ jobs:
           while IFS= read -r file; do
             case "$file" in
               docs/*|*.md) ;;
-              .github/workflows/ci.yml|scripts/migrate-backlog-to-projects.cjs)
-                # Validate these changes before merge, but don't run app suites
-                # or deploy the dev runtime from a tooling-only main push.
+              .github/workflows/ci.yml|scripts/migrate-backlog-to-projects.cjs|.codex/agents/store-os-reviewer.toml)
+                # Validate these workflow, board, and agent-guidance changes
+                # before merge, but don't run app suites or deploy the dev
+                # runtime from a tooling-only main push.
                 if [ "$EVENT_NAME" = "pull_request" ] || [ "$REF_NAME" != "main" ]; then
                   app_changed=true
                 fi
