@@ -36,7 +36,7 @@ export function Button({
 }: Props) {
   return (
     <button
-      className={`rounded-xl font-semibold tracking-tight transition-all active:translate-y-px active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100 disabled:active:translate-y-0 ${VARIANTS[variant]} ${SIZES[size]} ${full ? "w-full" : ""} ${className}`}
+      className={`cursor-pointer rounded-xl font-semibold tracking-tight transition-all active:translate-y-px active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100 disabled:active:translate-y-0 ${VARIANTS[variant]} ${SIZES[size]} ${full ? "w-full" : ""} ${className}`}
       {...rest}
     >
       {children}
@@ -60,7 +60,7 @@ export function IconButton({
   };
   return (
     <button
-      className={`h-10 w-10 rounded-xl flex items-center justify-center text-xl font-bold transition-all active:scale-95 ${styles[variant]} ${className}`}
+      className={`h-10 w-10 rounded-xl flex items-center justify-center text-xl font-bold transition-all cursor-pointer active:scale-95 ${styles[variant]} ${className}`}
       {...rest}
     >
       {children}

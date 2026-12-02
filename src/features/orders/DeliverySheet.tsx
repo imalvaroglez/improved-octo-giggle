@@ -147,7 +147,10 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
             </>
           )}
         </div>
-        <Button full disabled={saving || pending.length === 0} onClick={() => void submit()}>
+        {/* #667: full-width keeps the comfortable mobile target; on desktop
+            the action sizes to its content instead of stretching across the
+            whole sheet. */}
+        <Button full className="sm:w-auto sm:self-end" disabled={saving || pending.length === 0} onClick={() => void submit()}>
           {saving ? "Registrando…" : "Registrar entrega"}
         </Button>
         <Dialog
@@ -155,11 +158,11 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
           title="Entregar con saldo pendiente"
           onClose={() => setBalanceConfirmCents(null)}
           footer={
-            <div className="flex w-full flex-col gap-2">
-              <Button full onClick={() => { setBalanceConfirmCents(null); void submit(true); }}>
+            <div className="flex w-full flex-col gap-2 sm:flex-row sm:justify-end">
+              <Button full className="sm:w-auto" onClick={() => { setBalanceConfirmCents(null); void submit(true); }}>
                 Entregar y registrar autorización
               </Button>
-              <Button full variant="secondary" onClick={() => setBalanceConfirmCents(null)}>Cancelar</Button>
+              <Button full className="sm:w-auto" variant="secondary" onClick={() => setBalanceConfirmCents(null)}>Cancelar</Button>
             </div>
           }
         >

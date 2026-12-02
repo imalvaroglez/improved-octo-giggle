@@ -171,3 +171,15 @@ describe("DeliverySheet (#333)", () => {
     expect(screen.getByText("Pendientes")).toBeTruthy();
   });
 });
+
+// #667 — la hoja de entrega y sus acciones con dimensiones proporcionadas:
+// el botón primario conserva el ancho cómodo en móvil pero NO se estira por
+// inercia a casi todo el ancho de la hoja en escritorio.
+describe("DeliverySheet geometría (#667)", () => {
+  it("«Registrar entrega» es de ancho completo en móvil y proporcional en escritorio", () => {
+    renderSheet();
+    const registrar = screen.getByRole("button", { name: "Registrar entrega" });
+    expect(registrar.className).toContain("w-full");
+    expect(registrar.className).toContain("sm:w-auto");
+  });
+});
