@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { MonthlyCloseScreen } from "./MonthlyCloseScreen";
 import type { LooseExpense, Order, OrderPayment, PointOperation, PointOfSale } from "../../types";
+import { monthlyClose } from "../../lib/monthlyClose";
+import { collectionsSourcesFingerprint } from "../../lib/closeAuthorization";
 
 // #129 stage: the read-only preview renders the monthly close from the store's
 // own data — the $500/$150/$350 contract case must read correctly on screen.
@@ -586,6 +588,35 @@ describe("#631 r2 — invalidación al cambiar orígenes y cruce de identidad", 
     expect(await screen.findByText(/Invalidada/)).toBeTruthy();
     expect(screen.getAllByText(/cobros cambiaron despu[eé]s de cotejarse/i).length).toBeGreaterThanOrEqual(2); // aviso + impedimento
     // El impedimento humano reemplaza «Periodo íntegro y verificado» y el CTA.
+    expect(screen.queryByText(/Periodo íntegro y verificado/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
+  });
+
+  it("#631 QA: al sustituir el cobro por otro con el mismo total se invalida antes de cerrar", async () => {
+    const now = currentMonthIso(10).slice(0, 7).split("-").map(Number);
+    const previous = new Date(Date.UTC(now[0], now[1] - 2, 8));
+    const effectiveDate = previous.toISOString().slice(0, 10);
+    const period = effectiveDate.slice(0, 7);
+    const oldSource: PointOperation = {
+      id: "ad000000000000000000", storeId: "s1", pointId: "s1__p", kind: "cobro",
+      confirmedBy: "u_owner", confirmedAt: `${effectiveDate}T12:00:00.000Z`, date: effectiveDate,
+      method: "transfer", amountCents: 50000,
+    };
+    const newSource: PointOperation = { ...oldSource, id: "bE000000000000000000" };
+    const oldClose = monthlyClose({
+      storeId: "s1", month: { year: previous.getUTCFullYear(), month: previous.getUTCMonth() + 1 },
+      orders: [], paymentsByOrder: {}, expenses: [], pointOperations: [oldSource], points: [],
+    });
+    mocks.state.pointOperations = [newSource];
+    mocks.loadCloseReconciliation.mockResolvedValue({
+      id: `s1__${period}`, storeId: "s1", period, revision: 1,
+      observed: { transferCents: 50000 }, sourceFingerprint: collectionsSourcesFingerprint(oldClose),
+      updatedBy: "u_owner", updatedAt: "2026-12-01T12:00:00.000Z",
+    });
+
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    expect(await screen.findByText(/Invalidada/)).toBeTruthy();
     expect(screen.queryByText(/Periodo íntegro y verificado/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
   });

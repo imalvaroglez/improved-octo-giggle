@@ -46,6 +46,10 @@ export type CloseContribution = {
   kind: "sale" | "cost" | "expense" | "collection";
   reference: string;
   orderId?: string;
+  /** Exact source identity for a collection; not displayed in the close UI. */
+  sourceId?: string;
+  /** Per-source medium so compensating changes still invalidate a cotejo. */
+  collectionMethod?: "cash" | "transfer" | "unknown";
   /** #456 r2: the human behind the row (orders carry a clienta; gastos no). */
   customerName?: string;
   /** Product/concept legible (venta/costo/gasto) o método del cobro. */
@@ -74,7 +78,7 @@ export type CloseDetails = {
   expenses: CloseContribution[];
   collections: CloseContribution[];
   /** Money that STAYS OUT of every monthly total, with its explicit cause. */
-  excludedCollections: Array<{ reference: string; orderId: string; amountCents: number; cause: string }>;
+  excludedCollections: Array<{ reference: string; orderId: string; sourceId?: string; amountCents: number; cause: string }>;
 };
 
 export type MonthlyClose = {
@@ -288,6 +292,8 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
             kind: "collection",
             reference: orderReference(order),
             orderId: order.id,
+            sourceId: payment.id,
+            collectionMethod: payment.method,
             customerName: customerNameOf(order.customerId),
             concept: "Ajuste correctivo de cobros",
             amountCents: amount,
@@ -303,7 +309,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       if (!payment.date) {
         undatedCollectionsCents += signedCents(payment.amount);
         coverage.unconfirmedCollections.push({ orderId: order.id, reference: orderReference(order), paymentId: payment.id, amountCents: signedCents(payment.amount) });
-        details.excludedCollections.push({ reference: orderReference(order), orderId: order.id, amountCents: signedCents(payment.amount), cause: "sin fecha verificable" });
+        details.excludedCollections.push({ reference: orderReference(order), orderId: order.id, sourceId: payment.id, amountCents: signedCents(payment.amount), cause: "sin fecha verificable" });
         continue;
       }
       if (monthKeyOf({ year: Number(payment.date.slice(0, 4)), month: Number(payment.date.slice(5, 7)) }) === monthKey) {
@@ -330,6 +336,8 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           kind: "collection",
           reference: orderReference(order),
           orderId: order.id,
+          sourceId: payment.id,
+          collectionMethod: payment.method,
           customerName: customerNameOf(order.customerId),
           concept: COLLECTION_GROUP_LABELS[group],
           amountCents: amount,
@@ -407,6 +415,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           kind: "collection",
           reference: orderReference(order),
           orderId: order.id,
+          sourceId: execEvent.id,
           customerName: customerNameOf(order.customerId),
           concept: "Reembolso de posventa entregado",
           amountCents: -cents,
@@ -430,7 +439,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         paymentId: "anticipo_sin_recibo",
         amountCents: orderAmountCents(order.deposit),
       });
-      details.excludedCollections.push({ reference: orderReference(order), orderId: order.id, amountCents: orderAmountCents(order.deposit), cause: "anticipo sin recibo (sin fecha verificable)" });
+      details.excludedCollections.push({ reference: orderReference(order), orderId: order.id, sourceId: "anticipo_sin_recibo", amountCents: orderAmountCents(order.deposit), cause: "anticipo sin recibo (sin fecha verificable)" });
     }
   }
 
@@ -523,6 +532,8 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         date: op.date,
         kind: "collection",
         reference: op.id,
+        sourceId: op.id,
+        collectionMethod: op.method,
         concept: `${COLLECTION_GROUP_LABELS.cobros_de_puntos} · ${METHOD_LABEL[op.method ?? ""] ?? ""}`.trim(),
         amountCents: op.amountCents,
         evidence: "verified",
