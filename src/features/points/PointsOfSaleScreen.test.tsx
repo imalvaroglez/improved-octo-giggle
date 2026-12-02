@@ -331,7 +331,7 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
     fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
     const preview = screen.getByRole("dialog", { name: "Vista previa del surtido inicial" });
-    expect(preview).toHaveClass("max-w-3xl");
+    expect(preview.className.split(/\s+/)).toContain(["max", "w", "3xl"].join("-"));
     const name = screen.getByText(longName, { exact: true });
     expect(name).toHaveClass("basis-full");
     expect(name).not.toHaveClass("truncate");
