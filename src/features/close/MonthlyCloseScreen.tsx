@@ -4,6 +4,7 @@ import { navigate } from "../../lib/router";
 import {
   authorizeMonthlyClose,
   loadCloseReconciliation,
+  loadStoreProfitDistributions,
   loadLatestClose,
   loadOrderPaymentsDocs,
   saveCloseReconciliation,
@@ -15,12 +16,13 @@ import {
   type PersonalCardCharge,
   type PriorDistributionTransfer,
 } from "../../lib/collectionReconciliation";
+import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
 import { parseAmount } from "../../lib/money";
 import { uid } from "../../lib/ids";
 import { formatDate, todayIso } from "../../lib/dates";
 import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth } from "../../lib/monthlyClose";
 import { pendingQueues, type Queue } from "../../lib/closeQueues";
-import { buildCloseSnapshot, closeStatus, nextCloseVersion, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import { buildCloseSnapshot, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { Dialog } from "../../design-system/Dialog";
 import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact } from "../../lib/money";
@@ -400,10 +402,34 @@ export function MonthlyCloseScreen() {
   const [reconSaveError, setReconSaveError] = useState<string | null>(null);
   // #632: the BUSINESS total of the shared card statement Fer confirms.
   const [cardStatementText, setCardStatementText] = useState("");
+  // #631 r2 (revisión): the identity whose reconciliation FINISHED loading —
+  // drafts never survive an identity switch, and saving is disabled until the
+  // load of the CURRENT store+period resolves (no crossing contexts).
+  const [reconLoadedId, setReconLoadedId] = useState<string | null>(null);
+  // The store's repartos, to resolve prior-distribution transfer links.
+  const [distributions, setDistributions] = useState<ProfitDistributionDoc[]>([]);
   useEffect(() => {
     let alive = true;
     if (!activeStoreId) return;
+    loadStoreProfitDistributions(activeStoreId)
+      .then((docs) => { if (alive) setDistributions(docs); })
+      .catch(() => { if (alive) setDistributions([]); });
+    return () => { alive = false; };
+  }, [activeStoreId]);
+  useEffect(() => {
+    let alive = true;
+    const identity = `${activeStoreId}__${periodKey}`;
+    if (!activeStoreId) return;
+    // Reset FIRST: the previous period's doc/drafts must not render nor save
+    // under this identity while its own load is in flight.
     setReconError(false);
+    setReconciliation(null);
+    setObservedCashText("");
+    setObservedTransferText("");
+    setPersonalCharges([]);
+    setPriorTransfers([]);
+    setCardStatementText("");
+    setReconLoadedId(null);
     loadCloseReconciliation(activeStoreId, periodKey)
       .then((doc_) => {
         if (!alive) return;
@@ -413,8 +439,13 @@ export function MonthlyCloseScreen() {
         setPersonalCharges(doc_?.personalCardCharges ?? []);
         setPriorTransfers(doc_?.priorDistributionTransfers ?? []);
         setCardStatementText(typeof doc_?.cardStatement?.businessCents === "number" ? String(doc_.cardStatement.businessCents / 100) : "");
+        setReconLoadedId(identity);
       })
-      .catch(() => { if (alive) setReconError(true); });
+      .catch(() => {
+        if (!alive) return;
+        setReconError(true);
+        setReconLoadedId(identity);
+      });
     return () => { alive = false; };
   }, [activeStoreId, periodKey]);
 
@@ -490,6 +521,12 @@ export function MonthlyCloseScreen() {
     });
   }
 
+  // #631 r2: modifying an origin invalidates the affected verification — the
+  // saved doc stores the fingerprint of the cobros it cotejó; a mismatch (or
+  // a pre-fix doc without one) reads as INVALIDADA, never as «Guardada».
+  const sourcesFingerprint = collectionsSourcesFingerprint(close);
+  const reconciliationStale = !!reconciliation && reconciliation.sourceFingerprint !== sourcesFingerprint;
+
   // #458 r2: CDMX date (never the UTC slice — the UTC day rolls 6h early)
   // and the store's activation date: a mid-month activation makes the period
   // PARTIAL — never declared «íntegro» without an explicit PO policy.
@@ -499,6 +536,9 @@ export function MonthlyCloseScreen() {
     close,
     existing: existingClose ?? undefined,
     activationDate: activeStore.createdAt?.slice(0, 10),
+    // #631 r2: a saved reconciliation over OTHER sources is stale — the
+    // period cannot be declared íntegro on top of a dead verification.
+    reconciliationStale,
   });
   const isOwner = !!activeStore.ownerUid && activeStore.ownerUid === draftOwnerId;
   // Actor display: the owner reads as «la dueña» (platform users are not in
@@ -516,6 +556,7 @@ export function MonthlyCloseScreen() {
     },
     personalCardCharges: personalCharges,
     priorDistributionTransfers: priorTransfers,
+    distributions,
   });
 
   async function saveReconciliation() {
@@ -535,11 +576,13 @@ export function MonthlyCloseScreen() {
         ...(personalCharges.length > 0 ? { personalCardCharges: personalCharges } : {}),
         ...(priorTransfers.length > 0 ? { priorDistributionTransfers: priorTransfers } : {}),
         ...(parseAmount(cardStatementText) != null ? { cardStatement: { businessCents: Math.round((parseAmount(cardStatementText) ?? 0) * 100) } } : {}),
+        sourceFingerprint: collectionsSourcesFingerprint(close),
         revision: reconciliation?.revision ?? 0,
         updatedBy: draftOwnerId ?? "",
         updatedAt: new Date().toISOString(),
       });
       setReconciliation(saved);
+      setReconLoadedId(`${activeStore.id}__${periodKey}`);
     } catch (error) {
       setReconSaveError(error instanceof Error ? error.message : "No se pudo guardar la conciliación.");
     } finally {
@@ -690,8 +733,8 @@ export function MonthlyCloseScreen() {
                       </p>
                     )}
                     <span className="pb-2 text-xs">
-                      {row.status === "cuadra" && <Badge tone="success">cuadra</Badge>}
-                      {row.status === "diferencia_pendiente" && <Badge tone="warning">diferencia {signedMoney(row.differenceCents ?? 0)}</Badge>}
+                      {row.status === "cuadra" && <Badge tone="success">{row.attributedCents > 0 ? `cuadra · ${signedMoney(row.attributedCents)} de repartos previos` : "cuadra"}</Badge>}
+                      {row.status === "diferencia_pendiente" && <Badge tone="warning">diferencia {signedMoney(row.differenceCents ?? 0)}{row.attributedCents > 0 ? ` · ${signedMoney(row.attributedCents)} de repartos previos` : ""}</Badge>}
                       {row.status === "sin_cotejar" && <Badge>sin cotejar</Badge>}
                     </span>
                   </div>
@@ -702,6 +745,16 @@ export function MonthlyCloseScreen() {
                   Cobros «Fecha por confirmar» por {formatMoneyExact(close.collectionsByMedium.undatedCents / 100)} quedan fuera del cotejo hasta registrar su fecha.
                 </p>
               )}
+              {(close.collectionsByMedium.adjustmentsCents ?? 0) !== 0 && (
+                <p className="text-xs text-on-surface-soft">
+                  Ajustes correctivos sin medio por {signedMoney(close.collectionsByMedium.adjustmentsCents)} participan en el total registrado.
+                </p>
+              )}
+              {reconciliationView.notes
+                .filter((note) => note.includes("reparto") || note.includes("ajustes correctivos sin medio"))
+                .map((note) => (
+                  <p key={note} className="text-xs text-on-surface-soft">{note}</p>
+                ))}
             </div>
 
             {isOwner && (
@@ -746,11 +799,21 @@ export function MonthlyCloseScreen() {
 
             {isOwner && (
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                <Button size="sm" variant="secondary" disabled={savingRecon} onClick={saveReconciliation}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={savingRecon || reconLoadedId !== `${activeStoreId}__${periodKey}`}
+                  onClick={saveReconciliation}
+                >
                   {savingRecon ? "Guardando…" : "Guardar conciliación"}
                 </Button>
                 {reconSaveError && <p role="alert" className="text-sm text-danger">{reconSaveError}</p>}
-                {!reconSaveError && reconciliation && (
+                {!reconSaveError && reconciliationStale && (
+                  <p className="text-xs text-warning">
+                    Invalidada · los cobros cambiaron después de cotejarse (revisión {reconciliation?.revision}). Vuelve a cotejar y guarda.
+                  </p>
+                )}
+                {!reconSaveError && !reconciliationStale && reconciliation && (
                   <p className="text-xs text-on-surface-soft">Guardada · revisión {reconciliation.revision}</p>
                 )}
               </div>

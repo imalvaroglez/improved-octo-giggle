@@ -113,44 +113,27 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FROZEN_SHA: ${{ steps.candidate.outputs.sha }}
+        # #565: la correlación despacho→corrida vive en el script testeable
+        # (scripts/release-window-dispatch.mjs, suite src/lib/releaseWindowDispatch.test.ts
+        # contra gh simulado). Contrato: seguir el ID exacto de la URL que
+        # imprime ESTE despacho — nunca `run list .[0]`, que se enganchó a la
+        # corrida fallida anterior del mismo SHA (incidente 26-nov). El SHA
+        # congelado sigue siendo comprobación de seguridad, no identificador.
+        run: node scripts/release-window-dispatch.mjs
+
+      - name: Qué entró en esta versión
+        if: steps.candidate.outputs.skip_reason == '' && inputs.dry_run != true
+        env:
+          FROZEN_SHA: ${{ steps.candidate.outputs.sha }}
         run: |
           set -euo pipefail
-          # Por la RAMA main (los jobs deploy de ci.yml exigen
-          # ref_name == 'main'); el congelamiento se verifica abajo contra
-          # el run real: si main se movió, se cancela y falla cerrado.
-          gh workflow run ci.yml --ref main -f release_production=true
-          RUN_ID=""
-          RUN_SHA=""
-          for i in $(seq 1 30); do
-            RUN_JSON="$(gh run list --workflow=ci.yml --event workflow_dispatch --limit 3 --json databaseId,headSha,status 2>/dev/null || true)"
-            RUN_ID="$(echo "$RUN_JSON" | jq -r ".[0].databaseId // empty")"
-            RUN_SHA="$(echo "$RUN_JSON" | jq -r ".[0].headSha // empty")"
-            if [ -n "$RUN_ID" ] && [ "$RUN_SHA" = "$FROZEN_SHA" ]; then break; fi
-            # El run más reciente es de OTRO SHA: main se movió tras el
-            # congelamiento. Cancelar (fail-closed) y abortar la ventana.
-            if [ -n "$RUN_ID" ] && [ "$RUN_SHA" != "$FROZEN_SHA" ] && [ "$(echo "$RUN_JSON" | jq -r '.[0].status')" != "completed" ]; then
-              gh run cancel "$RUN_ID" || true
-              echo "### ✘ main se movió tras el congelamiento (esperaba $FROZEN_SHA, run en $RUN_SHA). Run cancelado; NADA se liberó. Reintentar con despacho manual." >> "$GITHUB_STEP_SUMMARY"
-              exit 1
-            fi
-            sleep 10
-          done
-          if [ -z "$RUN_ID" ] || [ "$RUN_SHA" != "$FROZEN_SHA" ]; then
-            echo "### ✘ No se pudo confirmar un run del SHA congelado. NADA se liberó." >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
-          echo "- Dispatch: run $RUN_ID sobre el SHA congelado. Esperando gates…" >> "$GITHUB_STEP_SUMMARY"
-          if ! gh run watch "$RUN_ID" --exit-status --interval 30; then
-            echo "### ✘ Un gate del run $RUN_ID falló — NO se liberó (fail-closed). Recuperación: docs/runbook-release-window.md" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          # Qué entró en esta versión (para la nota a Fer y la reconciliación).
+          # Para la nota a Fer y la reconciliación (sólo llega aquí si el
+          # dispatch vigiló y aprobó la corrida del SHA congelado).
           echo "#### En esta versión:" >> "$GITHUB_STEP_SUMMARY"
           if git rev-parse -q --verify "refs/tags/release/last" >/dev/null; then
             git log --oneline "$(git rev-parse release/last)..$FROZEN_SHA" | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY" || true
           else
-            git log -1 --oneline "$FROZEN_SHA" | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+            git log -1 --oneline "$FROZEN_SHA" | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY" || true
           fi
 
       - name: Verificar producción sirve la versión del candidato

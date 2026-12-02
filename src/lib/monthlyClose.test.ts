@@ -693,6 +693,50 @@ describe("#631 — cobros por medio para la conciliación", () => {
         ],
       },
     }));
-    expect(dic.collectionsByMedium).toEqual({ cashCents: 30000, transferCents: 60000, undatedCents: 17000 });
+    expect(dic.collectionsByMedium).toEqual({ cashCents: 30000, transferCents: 60000, undatedCents: 17000, adjustmentsCents: 0 });
+  });
+});
+
+describe("#631 r2 — ajustes correctivos en el desglose por medio", () => {
+  const M = (y: number, m: number) => ({ year: y, month: m });
+  const NOV = M(2026, 11);
+  const baseOrder = (): Order => ({
+    id: "order_adj", storeId: "s1", customerId: "c1",
+    items: [], deposit: 0, orderStatus: "confirmed", paymentStatus: "partial",
+    createdAt: "", updatedAt: "",
+  } as unknown as Order);
+
+  it("un ajuste con fecha y medio conocido participa FIRMADO en el desglose por medio", () => {
+    const close = monthlyClose({
+      storeId: "s1", month: NOV,
+      orders: [baseOrder()],
+      paymentsByOrder: {
+        order_adj: [
+          { id: "p1", orderId: "order_adj", storeId: "s1", date: "2026-11-05", method: "transfer", kind: "payment", amount: 6000, createdAt: "", createdBy: "u1" },
+          { id: "a1", orderId: "order_adj", storeId: "s1", date: "2026-11-06", method: "transfer", kind: "adjustment", amount: -1500, createdAt: "", createdBy: "u1" },
+          { id: "a2", orderId: "order_adj", storeId: "s1", date: "2026-11-06", method: "cash", kind: "adjustment", amount: -500, createdAt: "", createdBy: "u1" },
+        ],
+      },
+      expenses: [],
+    });
+    // El cotejo por medio debe explicar el total: 6000 − 1500 transfer, −500 efectivo.
+    expect(close.collectionsByMedium).toEqual({ cashCents: -50000, transferCents: 450000, undatedCents: 0, adjustmentsCents: 0 });
+    expect(close.collectionsCents).toBe(400000);
+  });
+
+  it("un ajuste sin medio conocible queda reportado aparte, nunca oculto en un medio", () => {
+    const close = monthlyClose({
+      storeId: "s1", month: NOV,
+      orders: [baseOrder()],
+      paymentsByOrder: {
+        order_adj: [
+          { id: "p1", orderId: "order_adj", storeId: "s1", date: "2026-11-05", method: "cash", kind: "payment", amount: 3000, createdAt: "", createdBy: "u1" },
+          { id: "a1", orderId: "order_adj", storeId: "s1", date: "2026-11-06", method: "unknown", kind: "adjustment", amount: -1500, createdAt: "", createdBy: "u1" },
+        ],
+      },
+      expenses: [],
+    });
+    expect(close.collectionsByMedium).toEqual({ cashCents: 300000, transferCents: 0, undatedCents: 0, adjustmentsCents: -150000 });
+    expect(close.collectionsCents).toBe(150000);
   });
 });
