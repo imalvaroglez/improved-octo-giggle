@@ -1,5 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
-import { loginAsFirstAdmin, gotoSantiHome, openCatalog, gotoClean, writeEmulatorDoc, ensureStoreActive } from "./helpers";
+import { FIRESTORE_REST, loginAsFirstAdmin, gotoSantiHome, openCatalog, gotoClean, ensureStoreActive } from "./helpers";
 
 // Real end-to-end smoke against the Firebase Emulator. Firebase Auth persists to
 // indexedDB, which Playwright's storageState does NOT capture — so the session
@@ -32,6 +32,16 @@ test("store owner edits Olivia's storefront in place and the public projection s
   const body = `Mensaje WYSIWYG ${Date.now()}`;
   await gotoClean(page);
   await ensureStoreActive(page, "Olivia");
+  // First cloud hydration can publish migrated store data in the background.
+  // Wait for both public documents so a transient 404 doesn't stick in the
+  // storefront's initial load state before the editing flow starts.
+  await expect.poll(async () => {
+    const statuses = await Promise.all(["publicStores/olivia", "publicCatalogs/olivia"].map(async (path) => {
+      const response = await fetch(`${FIRESTORE_REST}/${path}`);
+      return response.status;
+    }));
+    return statuses;
+  }, { message: "las proyecciones públicas de Olivia deben estar listas antes de abrir el editor", timeout: 25000 }).toEqual([200, 200]);
   await gotoClean(page, "/catalogo/olivia/editar");
   await page.getByRole("button", { name: "Editar sitio" }).click();
   // #386 family: the editor renders asynchronously after "Editar sitio"; under
