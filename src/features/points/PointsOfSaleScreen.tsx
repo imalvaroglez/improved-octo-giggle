@@ -25,7 +25,7 @@ import {
   TextField,
   useToast,
 } from "../../design-system";
-import { navigate } from "../../lib/router";
+import { navigate, setRouteGuard } from "../../lib/router";
 import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
@@ -227,6 +227,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // #524 corte capture: per-row sold quantities, write-off rows, live plan.
   const [cutOpen, setCutOpen] = useState(false);
   const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
+  // #608: leaving the ficha with a capture in progress asks before discarding.
+  // Every exit converges here: the «Volver a puntos» button, main navigation,
+  // «Tienda» and the browser's own back.
+  const [pendingExit, setPendingExit] = useState<{ kind: "button" } | { kind: "path"; path: string } | { kind: "back" } | null>(null);
+  // Declared above the under-order early return: the point-change reset
+  // effect needs it and that screen never reaches the intent group below.
+  const [cutIntentId, setCutIntentId] = useState("");
   // #581: «Editar punto» — the rename travels with the current rules (same
   // point, same stock/movements; a name change produces no new amounts).
   const [editingPoint, setEditingPoint] = useState<{ id: string; expectedName: string } | null>(null);
@@ -611,6 +618,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setCommissionPct("");
     setCutQuery("");
     setOnlyChanged(false);
+    // #608: the corte intent is scoped to its point server-side
+    // (`corte_${intentId}` + checkIntent), so it never travels to the next
+    // point — and neither does a custom effective date. The discard guard
+    // closes too: a native-back route change under it would leave the
+    // dialog asking about a capture that no longer exists.
+    setCutDate(todayIso());
+    setCutIntentId("");
+    setPendingExit(null);
     setStocking(false);
     setWithdrawing(false);
     setWithdrawQty({});
@@ -627,6 +642,25 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setExhibDate(todayIso());
     setExhibOpening(false);
     setPayMethod("cash");
+  }, [openPointId]);
+  // #608: while this ficha holds an unconfirmed capture the ROUTE is
+  // guarded — main navigation, «Tienda» and the browser's own back converge
+  // on the same discard decision instead of silently dumping the capture.
+  const cutHasInputRef = useRef(cutHasInput);
+  useEffect(() => {
+    cutHasInputRef.current = cutHasInput;
+  }, [cutHasInput]);
+  useEffect(() => {
+    if (openPointId === null) {
+      setRouteGuard(null);
+      return;
+    }
+    setRouteGuard({
+      guardedPath: window.location.pathname,
+      refuseLeave: () => cutHasInputRef.current,
+      onBlocked: (exit) => setPendingExit(exit.nativeBack ? { kind: "back" } : { kind: "path", path: exit.intendedPath }),
+    });
+    return () => setRouteGuard(null);
   }, [openPointId]);
   // #594: a refusal stays until the operator edits the capture again.
   useEffect(() => { setAnnulError(null); }, [annulMotive]);
@@ -672,6 +706,36 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       listReturn.current = { scope: listScope, pointId: "", scrollY: 0, focusId: LIST_SEARCH_ID };
       navigate("/ventas/puntos");
     }
+  }
+
+  /** #608: leaving the ficha wipes an unconfirmed corte capture (the route
+   * change resets it), so the operator decides first — silently dropping
+   * captured ventas or bajas is how a recapture after a lost response ends
+   * up registering the corte twice. */
+  function requestBackToPoints() {
+    if (cutHasInput) {
+      setPendingExit({ kind: "button" });
+      return;
+    }
+    backToPoints();
+  }
+
+  function discardCutCapture() {
+    setCutOpen(false);
+    setSoldByRow({});
+    setBajas([]);
+    setCommissionPct("");
+    setCutDate(todayIso());
+    setCutIntentId("");
+  }
+
+  function confirmDiscardAndLeave() {
+    const exit = pendingExit;
+    setPendingExit(null);
+    discardCutCapture();
+    if (exit?.kind === "path") navigate(exit.path, {}, false, true);
+    else if (exit?.kind === "back") window.history.back();
+    else backToPoints();
   }
 
   function closeCreation() {
@@ -750,7 +814,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // session mints a fresh one. Editing rows between attempts keeps the
   // intent: if the lost attempt committed, the retry refuses (never
   // double-applies).
-  const [cutIntentId, setCutIntentId] = useState("");
   const [payIntentId, setPayIntentId] = useState("");
   const [annulIntentId, setAnnulIntentId] = useState("");
   const [withdrawIntentId, setWithdrawIntentId] = useState("");
@@ -852,7 +915,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCutDate(todayIso());
       setCutIntentId("");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudo registrar el corte.");
+      // #608 UX: an infra failure shows what to DO (retry keeps the same
+      // intent and never charges twice), not the SDK's cryptic "internal [0]".
+      toast.error(corteRefusal(error, "No se pudo registrar el corte. Revisa tu conexión y reintenta: no se cobra dos veces."));
     } finally {
       setBusy(false);
     }
@@ -1150,7 +1215,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         {openPoint ? (
           <Card className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button variant="ghost" size="sm" onClick={backToPoints}>
+              <Button variant="ghost" size="sm" onClick={requestBackToPoints}>
                 Volver a puntos
               </Button>
               <Badge>{(() => { const oldest = summaries.get(openPoint.id)?.oldestEntryDate; return oldest ? `Pieza más antigua desde el ${formatDate(oldest)}` : "Ficha"; })()}</Badge>
@@ -1219,12 +1284,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               <Button
                 variant="secondary"
                 onClick={() => {
+                  // #608: a fresh capture mints its intent and today's date;
+                  // reopening a live one (data still there, maybe after a lost
+                  // response) keeps BOTH so a retry reuses the same intention
+                  // instead of risking a duplicate corte.
                   if (!cutOpen) {
-                    setCutIntentId(uid());
+                    if (!cutIntentId) {
+                      setCutIntentId(uid());
+                      setCutDate(todayIso());
+                    }
                     setFichaQuery("");
                   }
                   setCutOpen(!cutOpen);
-                  setCutDate(todayIso());
                 }}
               >
                 {cutOpen ? "Cerrar captura" : "Registrar corte"}
@@ -1644,6 +1715,24 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           </Card>
         ) : null}
       </div>
+
+      <Dialog
+        open={pendingExit !== null}
+        onClose={() => setPendingExit(null)}
+        title="¿Descartar la captura del corte?"
+        tone="danger"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setPendingExit(null)}>Seguir capturando</Button>
+            <Button variant="danger" onClick={confirmDiscardAndLeave}>Descartar y salir</Button>
+          </>
+        }
+      >
+        <p className="text-sm text-on-surface-soft">
+          Anotaste ventas o bajas de este punto que aún no se registran. Si sales ahora, esa captura se pierde:
+          el corte no se guarda solo. Si tu envío falló, quédate y reintenta — un reintento no cobra dos veces.
+        </p>
+      </Dialog>
 
       <Dialog
         open={creating}
