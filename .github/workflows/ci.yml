@@ -4,7 +4,7 @@ name: CI
 # build-test and rules-and-e2e pass.
 #   - PR / branch push → validation with dev credentials and Firebase emulators.
 #   - Push to main with runtime changes → dev functions (verified) → dev rules + Vercel Preview.
-#   - Governance/tooling-only changes → applicable CI, without deploying Store OS.
+#   - Governance/tooling-only changes → PR/branch validation, without a main-push deploy.
 #   - Manual main run with release_production=true → release guard →
 #     production functions (verified) → production rules + deploy.
 # If Vercel ever starts auto-deploying again (new deployments you didn't trigger
@@ -75,8 +75,11 @@ jobs:
             case "$file" in
               docs/*|*.md) ;;
               .github/workflows/ci.yml|scripts/migrate-backlog-to-projects.cjs)
-                # These changes need CI, but do not change the Store OS runtime.
-                app_changed=true
+                # Validate these changes before merge, but don't run app suites
+                # or deploy the dev runtime from a tooling-only main push.
+                if [ "$EVENT_NAME" = "pull_request" ] || [ "$REF_NAME" != "main" ]; then
+                  app_changed=true
+                fi
                 ;;
               *)
                 app_changed=true
