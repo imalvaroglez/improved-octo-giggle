@@ -153,7 +153,11 @@ describe("AppShell configuración de tienda", () => {
       </ThemeProvider>
     );
 
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Usuarios" })).toHaveLength(2));
+    // Desktop sidebar keeps its flat Usuarios button; the mobile bar (#582)
+    // carries it inside «Más» — never as its own column.
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Usuarios" })).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Más" }));
+    expect(screen.getByRole("menuitem", { name: "Usuarios" })).toBeTruthy();
     expect(await screen.findByRole("heading", { name: "No se pudo cargar la lista" })).toBeTruthy();
   });
 });
