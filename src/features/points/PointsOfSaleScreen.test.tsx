@@ -2357,3 +2357,76 @@ it("separa el inventario, los cortes y los exhibidores en la ficha", () => {
   expect(screen.getByText(/todavía no tiene exhibidores/i)).toBeInTheDocument();
   expect(screen.queryByText("Todavía no hay cortes")).toBeNull();
 });
+
+describe("#620 r2 — cortes navegables: orden por fecha efectiva, búsqueda y carga progresiva", () => {
+  const POINT = { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW };
+  const corte = (id: string, effectiveDate: string, confirmedAt: string, over: Record<string, unknown> = {}) => ({
+    id, storeId: "store_olivia", pointId: POINT.id, kind: "corte" as const, status: "pendiente_de_cobro" as const,
+    effectiveDate, commissionRate: 0.2, confirmedBy: "u1", confirmedAt,
+    lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 1 }],
+    writeOffs: [], saleAllocations: [], writeOffAllocations: [],
+    totals: { grossSaleCents: 68000, commissionCents: 13600, netCents: 54400, soldCostCents: 30000, pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 24400, remainingUnits: 9 },
+    ...over,
+  });
+
+  function withCortes(ops: Array<ReturnType<typeof corte>>) {
+    state.points = [POINT];
+    state.pointEntries = [
+      { id: "pe-cafe", storeId: "store_olivia", pointId: POINT.id, productId: "p2", variantId: "v-cafe", productName: "Cartera de piel", variantColor: "Café", entryDate: "2026-11-20", quantity: 30, consumedQty: 0, markedPriceCents: 68000, unitCostCents: 30000, createdAt: NOW, updatedAt: NOW } as never,
+    ];
+    state.pointOperations = ops as never;
+  }
+  function openCortes() {
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+  }
+
+  it("la lista ordena por la fecha EFECTIVA que lee la operadora (la más reciente primero), no por la de confirmación", () => {
+    // Confirmó PRIMERO el corte efectivo 20-sep y DESPUÉS el del 26-sep: la
+    // operadora lee las fechas efectivas y lo reciente va arriba (repro de la
+    // revisión: el orden por confirmación invertía lo que ella lee).
+    withCortes([
+      corte("c_20", "2026-09-20", "2026-09-20T10:00:00.000Z"),
+      corte("c_26", "2026-09-26", "2026-09-26T10:00:00.000Z"),
+    ]);
+    mount();
+    openCortes();
+    const rows = screen.getAllByText(/neto/);
+    const text = rows.map((row) => row.textContent ?? "").join("|");
+    const at26 = text.indexOf("26");
+    const at20 = text.indexOf("20 sep");
+    expect(at26).toBeGreaterThanOrEqual(0);
+    expect(at20).toBeGreaterThanOrEqual(0);
+    expect(at26).toBeLessThan(at20);
+  });
+
+  it("búsqueda por pieza y filtro por estado llevan al corte sin recorrer la lista", () => {
+    withCortes([
+      corte("c_cartera", "2026-09-20", "2026-09-20T10:00:00.000Z"),
+      { ...corte("c_perfume", "2026-09-21", "2026-09-21T10:00:00.000Z"), lines: [{ productId: "p1", variantId: "", markedPriceCents: 95000, soldQty: 1 }] },
+      { ...corte("c_cobrado", "2026-09-22", "2026-09-22T10:00:00.000Z", { status: "cobrado" }) },
+    ]);
+    mount();
+    openCortes();
+    // Búsqueda por pieza.
+    fireEvent.change(screen.getByLabelText(/Buscar/i), { target: { value: "perfume" } });
+    expect(screen.getByText(/Perfume/)).toBeTruthy();
+    expect(screen.queryByText(/Cartera de piel/)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Buscar/i), { target: { value: "" } });
+    // Filtro por estado: sólo pendientes de cobro (dos filas neto; el cobrado sale).
+    fireEvent.change(screen.getByLabelText(/Estado del corte/i), { target: { value: "pendiente_de_cobro" } });
+    expect(screen.getAllByText(/neto/).length).toBe(2);
+    expect(screen.getAllByText(/por cobrar/i).length).toBe(2);
+  });
+
+  it("con decenas de cortes, carga progresiva: 20 filas y «Cargar más» trae el resto", () => {
+    withCortes(
+      Array.from({ length: 25 }, (_, i) => corte(`c_${String(i).padStart(2, "0")}`, `2026-09-${String(i + 1).padStart(2, "0")}`, `2026-09-${String(i + 1).padStart(2, "0")}T10:00:00.000Z`))
+    );
+    mount();
+    openCortes();
+    expect(screen.getAllByRole("button", { name: /Corregir corte/ }).length).toBeLessThanOrEqual(20);
+    fireEvent.click(screen.getByRole("button", { name: /Cargar más/ }));
+    expect(screen.getAllByText(/neto/).length).toBe(25);
+  });
+});

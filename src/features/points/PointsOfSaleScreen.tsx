@@ -81,7 +81,6 @@ import { orderReference } from "../../lib/orders";
 import {
   buildFirstSurtidoFromOrder,
   corteUndoImpediments,
-  cutChain,
   orderConversionImpediments,
   planCorte,
   pointSummaries,
@@ -483,14 +482,20 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // first, each identified by date, status and net. Undo actions (corregir /
   // anular) live ON the registro, offered only when the shared eligibility
   // (mirror of the server guard) says the transaction will accept it.
-  // #620: date order — the list narrates the month as it happened; a corrected
-  // corte keeps the original's place instead of jumping to the top.
+  // #620 r2 (revisión P1): the order follows the EFFECTIVE date the operator
+  // READS (newest first — the frequent task is charging/correcting recent
+  // cuts), never the confirmation instant: registering a cut effective 20-sep
+  // after one effective 26-sep must not invert what she reads.
   const pointCortes = useMemo(() => {
-    const positionOf = (corte: (typeof pointOperations)[number]) => cutChain(corte.id, corte, new Map(pointOperations.map((op) => [op.id, op] as const))).positionAt;
     return pointOperations
       .filter((op) => op.kind === "corte")
       .slice()
-      .sort((a, b) => (positionOf(a) || a.confirmedAt || "").localeCompare(positionOf(b) || b.confirmedAt || ""));
+      .sort(
+        (a, b) =>
+          (b.effectiveDate ?? b.confirmedAt ?? "").localeCompare(a.effectiveDate ?? a.confirmedAt ?? "")
+          || (b.confirmedAt ?? "").localeCompare(a.confirmedAt ?? "")
+          || b.id.localeCompare(a.id)
+      );
   }, [pointOperations]);
   // #583: the undo motive (anulación o corrección) rides on the evidence op —
   // the registro keeps it consultable next to the corte it rewrote.
@@ -515,6 +520,26 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     if (color) return color;
     return pointEntries.find((entry) => entry.productId === productId && entry.variantId === variantId)?.variantColor ?? "";
   }, [catalogById, pointEntries]);
+  // #620 r2 (UX): a representative collection needs search, a state filter and
+  // progressive load — finding a recent cut must not scroll 60 rows.
+  const [corteQuery, setCorteQuery] = useState("");
+  const [corteStatus, setCorteStatus] = useState<"todos" | "pendiente_de_cobro" | "cobrado" | "anulado">("todos");
+  const [corteVisible, setCorteVisible] = useState(20);
+  const cortesNavegables = useMemo(() => {
+    const needle = corteQuery.trim().toLowerCase();
+    return pointCortes.filter((corte) => {
+      if (corteStatus !== "todos" && (corte.status ?? "") !== corteStatus) return false;
+      if (!needle) return true;
+      const piezas = [...(corte.lines ?? [])]
+        .filter((line) => line.soldQty > 0)
+        .map((line) => {
+          const variant = line.variantId ? variantLabelOf(line.productId, line.variantId) : "";
+          return `${variant} ${productNameOf(line.productId)}`;
+        })
+        .join(" ");
+      return `${formatDate(corte.effectiveDate ?? "")} ${piezas} ${corteStatusLabel(corte)}`.toLowerCase().includes(needle);
+    });
+  }, [pointCortes, corteQuery, corteStatus, productNameOf, variantLabelOf]);
   const correctTarget = pointOperations.find((op) => op.id === correcting) ?? null;
   const correctEligibility = correctTarget && corteUndoImpediments(correctTarget, pointOperations, sealedPeriods);
   const reductionOnly = correctEligibility?.reductionOnly ?? false;
@@ -1515,8 +1540,35 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             ) : pointTab === "cortes" ? (
               pointCortes.length > 0 ? (
               <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
-                <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
-                {pointCortes.map((corte) => {
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
+                  <p className="text-xs text-on-surface-soft">
+                    {cortesNavegables.length === pointCortes.length
+                      ? `${pointCortes.length} ${pointCortes.length === 1 ? "corte" : "cortes"}`
+                      : `${cortesNavegables.length} de ${pointCortes.length} cortes`}
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
+                  <TextField
+                    label="Buscar por fecha, pieza o estado"
+                    value={corteQuery}
+                    onChange={(event) => { setCorteQuery(event.target.value); setCorteVisible(20); }}
+                  />
+                  <div className="sm:w-56">
+                    <SelectField
+                      label="Estado del corte"
+                      value={corteStatus}
+                      onChange={(value) => { setCorteStatus(value === "cobrado" || value === "anulado" || value === "pendiente_de_cobro" ? value : "todos"); setCorteVisible(20); }}
+                      options={[
+                        { value: "todos", label: "Todos los estados" },
+                        { value: "pendiente_de_cobro", label: "Pendientes de cobro" },
+                        { value: "cobrado", label: "Cobrados" },
+                        { value: "anulado", label: "Anulados o corregidos" },
+                      ]}
+                    />
+                  </div>
+                </div>
+                {cortesNavegables.slice(0, corteVisible).map((corte) => {
                   // Cobro is SEPARATE (#583 code review): every pendiente_de_cobro
                   // corte keeps its payment path (the server only needs the payment's
                   // own month open — later movements never block charging).
@@ -1574,6 +1626,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     </div>
                   );
                 })}
+                {cortesNavegables.length > corteVisible && (
+                  <Button size="sm" variant="ghost" className="w-full" onClick={() => setCorteVisible((v) => v + 40)}>
+                    Cargar más ({cortesNavegables.length - corteVisible} restantes)
+                  </Button>
+                )}
+                {cortesNavegables.length === 0 && (
+                  <p className="text-sm text-on-surface-soft">Sin cortes con esos criterios.</p>
+                )}
               </div>
             ) : <EmptyState title="Todavía no hay cortes" subtitle="Los cortes registrados aparecerán aquí." />
             ) : (
