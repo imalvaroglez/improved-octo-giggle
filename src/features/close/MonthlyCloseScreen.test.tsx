@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   loadOrderPaymentsDocs: vi.fn(),
   draftOwnerId: undefined as string | undefined,
   loadLatestClose: vi.fn(async () => null as unknown),
+  loadAdoptedCostBases: vi.fn(async () => [] as unknown),
+  adoptCostBase: vi.fn(async (base: unknown) => base),
   authorizeMonthlyClose: vi.fn(),
 }));
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ state: mocks.state, activeStore: mocks.activeStore, stateStatus: "ready", draftOwnerId: mocks.draftOwnerId ?? "u_owner" }) }));
@@ -27,6 +29,8 @@ vi.mock("../../app/firebase/firestoreData", () => ({
   loadOrderPaymentsDocs: mocks.loadOrderPaymentsDocs,
   loadLatestClose: mocks.loadLatestClose,
   authorizeMonthlyClose: mocks.authorizeMonthlyClose,
+  loadAdoptedCostBases: mocks.loadAdoptedCostBases,
+  adoptCostBase: mocks.adoptCostBase,
 }));
 
 // The CURRENT CDMX month is dynamic; fixtures are built relative to it so the
@@ -69,6 +73,8 @@ beforeEach(() => {
   mocks.state.products = [];
   mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue(payments);
   mocks.loadLatestClose.mockReset().mockResolvedValue(null);
+  mocks.loadAdoptedCostBases.mockReset().mockResolvedValue([]);
+  mocks.adoptCostBase.mockReset().mockImplementation(async (base: unknown) => base);
   mocks.authorizeMonthlyClose.mockReset().mockResolvedValue({ id: "x", version: 1 });
 });
 
@@ -529,5 +535,62 @@ describe("#458 r2 — sellados y divergencia", () => {
     expect(screen.getAllByText("$500.00").length).toBeGreaterThanOrEqual(1); // sellado (héroe y fila)
     expect(screen.getByText(/difiere del periodo sellado/)).toBeTruthy();
 
+  });
+});
+
+describe("#630 r2 — la base adoptada se sella y congela", () => {
+  const legacyOrder: Order = {
+    id: "o_legacy",
+    storeId: "s1",
+    customerId: "c1",
+    items: [{ lineId: "l1", productId: "p_legado", productName: "Aro plata", quantity: 1, unitPrice: 150, subtotal: 150 }],
+    deposit: 0,
+    orderStatus: "delivered",
+    paymentStatus: "paid",
+    createdAt: "2026-10-01T00:00:00.000Z",
+    updatedAt: "2026-10-01T00:00:00.000Z",
+    deliveries: [{
+      id: "dl1", orderId: "o_legacy", storeId: "s1",
+      deliveredAt: currentMonthIso(10), recordedAt: currentMonthIso(10), by: "u1",
+      lines: [{ productId: "p_legado", quantity: 1 }],
+    }],
+  };
+  const legacyProduct = {
+    id: "p_legado", storeId: "s1", createdAt: "2026-10-05T10:00:00.000Z", cost: 80,
+    name: "Aro plata", category: "jewelry", slug: "aro-plata", status: "published", isPublic: true,
+  };
+
+  beforeEach(() => {
+    (mocks.state as { products?: unknown }).products = [legacyProduct];
+    mocks.state.orders = [legacyOrder];
+    mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue({});
+  });
+  afterEach(() => {
+    delete (mocks.state as { products?: unknown }).products;
+  });
+
+  it("al reconocer la línea heredada sella la base adoptada UNA vez con su procedencia", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/base heredada de transición/)).toBeTruthy());
+    await waitFor(() => expect(mocks.adoptCostBase).toHaveBeenCalled());
+    const sealed = mocks.adoptCostBase.mock.calls[0][0] as { id: string; unitCost: number; provenance: string; storeId: string };
+    expect(sealed).toMatchObject({ id: "s1__p_legado__-", unitCost: 80, provenance: "catalog_at_adoption", storeId: "s1" });
+    // Idempotente: el mismo cómputo no sella dos veces la misma dimensión.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(mocks.adoptCostBase.mock.calls.filter((call) => (call[0] as { id: string }).id === "s1__p_legado__-")).toHaveLength(1);
+  });
+
+  it("con la base ya sellada, editar el catálogo NO cambia el costo del cierre", async () => {
+    // Catálogo editado a $100 DESPUÉS de que la venta adoptó $80.
+    (mocks.state as { products?: unknown }).products = [{ ...legacyProduct, cost: 100 }];
+    mocks.loadAdoptedCostBases.mockResolvedValue([
+      { id: "s1__p_legado__-", storeId: "s1", productId: "p_legado", variantId: null, unitCost: 80, provenance: "catalog_at_adoption", adoptedAt: "2026-12-01T10:00:00.000Z", adoptedBy: "u_owner" },
+    ] as never);
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    // El costo heredado sigue en $80: la utilidad histórica no se reescribe.
+    await waitFor(() => expect(screen.getByText(/−\$80\.00/)).toBeTruthy());
+    expect(screen.queryByText(/−\$100\.00/)).toBeNull();
+    // Nada nuevo que sellar.
+    expect(mocks.adoptCostBase).not.toHaveBeenCalled();
   });
 });

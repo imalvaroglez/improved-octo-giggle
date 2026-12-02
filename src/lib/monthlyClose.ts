@@ -36,7 +36,7 @@ export type MonthlyCloseCoverage = {
    * merchandise was registered before the historical-cost policy existed and
    * no capture is ever coming. Informational (visible procedence), never a
    * pending: the PO-approved exception to #457 rule 4. */
-  linesWithInheritedCost: Array<{ orderId: string; reference: string; productName: string; quantity: number; unitCost: number }>;
+  linesWithInheritedCost: Array<{ orderId: string; reference: string; productName: string; quantity: number; unitCost: number; productId?: string; variantId?: string }>;
   /** false = hay vacíos a la vista; NO habilita un cierre oficial. */
   complete: boolean;
 };
@@ -126,6 +126,11 @@ export type CloseInputs = {
    * current cost). Never a price source, never a substitution for a captured
    * historical cost. */
   products?: Array<TransitionCostProduct>;
+  /** #630 r2 (hallazgo Testing): bases ALREADY ADOPTED for this store — a
+   * frozen (product, variant) → cost map. When present for a line's
+   * dimension it GOVERNS: editing the catalog afterwards never rewrites the
+   * utility of an already-recognized sale. */
+  adoptedCostBases?: Array<{ productId: string; variantId?: string; unitCost: number }>;
 };
 
 /** What #630 needs from a product to adopt a transition cost base. */
@@ -191,6 +196,7 @@ function orderReference(order: Order): string {
  * (the pending stands, per #457 rule 4). */
 function transitionCostBaseOf(
   products: TransitionCostProduct[] | undefined,
+  adopted: Array<{ productId: string; variantId?: string; unitCost: number }> | undefined,
   storeId: string,
   productId: string | undefined,
   variantId: string | undefined
@@ -198,6 +204,14 @@ function transitionCostBaseOf(
   if (!products || !productId) return undefined;
   const product = products.find((candidate) => candidate.id === productId && candidate.storeId === storeId);
   if (!product?.createdAt || product.createdAt.slice(0, 10) >= HISTORICAL_COST_POLICY_SINCE) return undefined;
+  // #630 r2: the ADOPTED base is frozen evidence — it governs over the live
+  // catalog so a later catalog edit never rewrites a recognized sale's cost.
+  const frozen = (adopted ?? []).find((base) =>
+    base.productId === productId && (base.variantId ?? undefined) === (variantId ?? undefined)
+  );
+  if (frozen && typeof frozen.unitCost === "number" && Number.isFinite(frozen.unitCost) && frozen.unitCost >= 0) {
+    return frozen.unitCost;
+  }
   const variants = product.variants ?? [];
   if (variants.length > 0) {
     const variant = variantId ? variants.find((candidate) => candidate.id === variantId) : undefined;
@@ -293,7 +307,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           // never have had a capturable cost — its EXISTING catalog cost is
           // the transition base (PO, 30-nov). Post-policy pieces keep rule 4:
           // a missing cost stays a pending incidence, never catalog-substituted.
-          const transitionCost = transitionCostBaseOf(inputs.products, storeId, line.productId, line.variantId);
+          const transitionCost = transitionCostBaseOf(inputs.products, inputs.adoptedCostBases, storeId, line.productId, line.variantId);
           if (transitionCost !== undefined) {
             const costAmount = orderAmountCents(transitionCost, line.quantity);
             costCents += costAmount;
@@ -303,6 +317,10 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
               productName: item.productName,
               quantity: line.quantity,
               unitCost: transitionCost,
+              // #630 r2: the dimension the adopted base freezes (screen seals
+              // it the first time the recognized line adopts).
+              productId: line.productId,
+              variantId: line.variantId,
             });
             details.costs.push({
               date: delivery.deliveredAt.slice(0, 10),

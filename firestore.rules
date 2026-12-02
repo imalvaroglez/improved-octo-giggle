@@ -296,6 +296,21 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // #630: adopted transition cost bases — the FROZEN catalog cost that
+    // governed when a recognized line of pre-policy merchandise first adopted
+    // it. Create-only by the store's own operators; immutable afterwards
+    // (update/delete denied by rule): a later catalog edit never rewrites a
+    // historical utility through this door.
+    match /costBases/{id} {
+      allow get: if canOperateStore(resource.data.storeId);
+      allow list: if canOperateStore(resource.data.storeId);
+      allow create: if canOperateStore(request.resource.data.storeId)
+        && request.resource.data.id == id
+        && request.resource.data.provenance == "catalog_at_adoption";
+      allow update: if false;
+      allow delete: if false;
+    }
+
     // #211: confirmed supplier-code → product associations. Store-scoped
     // like every business entity; id encodes store+supplier+code so a member
     // can only ever read/write links inside their own store.

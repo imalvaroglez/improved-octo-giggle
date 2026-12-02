@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Card, Screen, ScreenHeader, Sheet, TextField } from "../../design-system";
 import { navigate } from "../../lib/router";
-import { authorizeMonthlyClose, loadLatestClose, loadOrderPaymentsDocs } from "../../app/firebase/firestoreData";
+import {
+  adoptCostBase,
+  authorizeMonthlyClose,
+  loadAdoptedCostBases,
+  loadLatestClose,
+  loadOrderPaymentsDocs,
+  type AdoptedCostBaseDoc,
+} from "../../app/firebase/firestoreData";
 import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth } from "../../lib/monthlyClose";
 import { pendingQueues, type Queue } from "../../lib/closeQueues";
 import { buildCloseSnapshot, closeStatus, nextCloseVersion, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
@@ -227,6 +234,10 @@ function QueueSheet({
 }
 
 export function MonthlyCloseScreen() {
+
+function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: string): string {
+  return `${storeId}__${productId}__${variantId ?? "-"}`;
+}
   const { state, activeStore, stateStatus, draftOwnerId } = useStore();
   const [offset, setOffset] = useState(0);
   // #456: which figure's drilldown sheet is open (null = none).
@@ -293,6 +304,19 @@ export function MonthlyCloseScreen() {
     return () => { alive = false; };
   }, [activeStoreId, periodKey]);
 
+  // #630 r2: the store's ADOPTED (frozen) transition bases — loaded once per
+  // store; a recognized line seals its base the FIRST time it adopts so a
+  // later catalog edit never rewrites the historical utility.
+  const [adoptedBases, setAdoptedBases] = useState<Array<AdoptedCostBaseDoc & { id: string }>>([]);
+  useEffect(() => {
+    let alive = true;
+    if (!activeStoreId) return;
+    loadAdoptedCostBases(activeStoreId)
+      .then((bases) => { if (alive) setAdoptedBases(bases); })
+      .catch(() => { if (alive) setAdoptedBases([]); });
+    return () => { alive = false; };
+  }, [activeStoreId]);
+
   if (!activeStore) return null;
   const close = monthlyClose({
     storeId: activeStore.id,
@@ -308,6 +332,8 @@ export function MonthlyCloseScreen() {
     // #630: catalog cost + registration date — ONLY to resolve the transition
     // base of merchandise registered before the historical-cost policy.
     products: state.products,
+    // #630 r2: frozen bases govern over the live catalog.
+    adoptedCostBases: adoptedBases.map((base) => ({ productId: base.productId, variantId: base.variantId ?? undefined, unitCost: base.unitCost })),
   });
 
   // #455: skeleton of stable structure while anything is still loading — a
@@ -367,6 +393,42 @@ export function MonthlyCloseScreen() {
       explanation: "Un dato dañado impide leer este pedido; no se rompe el periodo.",
     });
   }
+  // #630 r2: seal every UNSEEN adopted dimension the close just used —
+  // idempotent (create-only doc id); a race with another session returns the
+  // existing frozen base. Failure is non-fatal: the live base still computes.
+  const inheritedSignature = close.coverage.linesWithInheritedCost
+    .map((line) => `${line.productId ?? "?"}|${line.variantId ?? "-"}|${line.unitCost}`)
+    .sort()
+    .join(";");
+  useEffect(() => {
+    if (loading || !activeStoreId || !inheritedSignature) return;
+    let alive = true;
+    (async () => {
+      for (const line of close.coverage.linesWithInheritedCost) {
+        if (!line.productId) continue;
+        const id = adoptedCostBaseDocIdOf(activeStoreId, line.productId, line.variantId);
+        if (adoptedBases.some((base) => base.id === id)) continue;
+        try {
+          const sealed = await adoptCostBase({
+            id,
+            storeId: activeStoreId,
+            productId: line.productId,
+            variantId: line.variantId ?? null,
+            unitCost: line.unitCost,
+            provenance: "catalog_at_adoption",
+            adoptedAt: new Date().toISOString(),
+            adoptedBy: draftOwnerId ?? "",
+          });
+          if (alive) setAdoptedBases((prev) => (prev.some((base) => base.id === sealed.id) ? prev : [...prev, sealed]));
+        } catch {
+          // Best-effort seal: retry on the next computation.
+        }
+      }
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeStoreId, inheritedSignature, loading]);
+
   // #630: transition bases are INFORMATIONAL — the merchandise predates the
   // historical-cost policy, so no captured cost is ever coming. One note with
   // the count and the reason (NOT a pending: it never blocks the official
