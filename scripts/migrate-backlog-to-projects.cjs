@@ -17,6 +17,7 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 
 const OWNER = "imalvaroglez";
+const REPOSITORY = `${OWNER}/store-os`;
 const PROJECT_TITLE = "Store OS";
 const BACKLOG_PATH = path.join(__dirname, "..", "docs", "backlog.json");
 // Immutable migration input, retained in Git after the live JSON is removed.
@@ -210,12 +211,12 @@ function repositoryRecords() {
   const counts = repositoryCounts();
   return {
     issues: listComplete(
-      ["issue", "list", "--state", "all", "--json", "number,title,url,state"],
+      ["issue", "list", "--repo", REPOSITORY, "--state", "all", "--json", "number,title,url,state"],
       counts.issues,
       "issue"
     ),
     pullRequests: listComplete(
-      ["pr", "list", "--state", "open", "--json", "number,title,url"],
+      ["pr", "list", "--repo", REPOSITORY, "--state", "open", "--json", "number,title,url"],
       counts.pullRequests,
       "open PR"
     ),
@@ -398,7 +399,7 @@ function runMigrate(project) {
 
   for (const label of ["congelado"]) {
     try {
-      gh(["label", "create", label, "--color", "bfd4f2", "--description", "Item congelado (decisión PO)"]);
+      gh(["label", "create", label, "--repo", REPOSITORY, "--color", "bfd4f2", "--description", "Item congelado (decisión PO)"]);
     } catch {
       /* ya existe */
     }
@@ -420,7 +421,7 @@ function runMigrate(project) {
       if (!rec) {
         const bodyFile = path.join(require("node:os").tmpdir(), `backlog-${issue.id}.md`);
         fs.writeFileSync(bodyFile, issue.body);
-        const args = ["issue", "create", "--title", issue.title, "--body-file", bodyFile];
+        const args = ["issue", "create", "--repo", REPOSITORY, "--title", issue.title, "--body-file", bodyFile];
         if (issue.frozen) args.push("--label", "congelado");
         const url = ghRetry(args).trim();
         fs.unlinkSync(bodyFile);
@@ -443,7 +444,7 @@ function runMigrate(project) {
       }
       if (issue.done && rec.state !== "CLOSED") {
         sleep(MUTATION_PACE_MS);
-        ghRetry(["issue", "close", String(rec.number), "--reason", "completed"]);
+        ghRetry(["issue", "close", String(rec.number), "--repo", REPOSITORY, "--reason", "completed"]);
       }
       console.log(`issue ${issue.estado.padEnd(13)} ${issue.title}`);
     } catch (err) {
