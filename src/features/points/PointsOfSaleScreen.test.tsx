@@ -317,6 +317,26 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     });
   });
 
+  it("#568 UX: el resumen conserva completo el nombre de una pieza larga", () => {
+    const longName = "Collar de plata 925 con dije trabajado y cierre ajustable";
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.orders = [orderDoc("order-long-name", {
+      orderStatus: "delivered",
+      items: [{ lineId: "long-line", productId: "p1", productName: longName, quantity: 2, unitPrice: 950, subtotal: 1900, cost: 400 }],
+    })];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
+    const preview = screen.getByRole("dialog", { name: "Vista previa del surtido inicial" });
+    expect(preview).toHaveClass("max-w-3xl");
+    const name = screen.getByText(longName, { exact: true });
+    expect(name).toHaveClass("basis-full");
+    expect(name).not.toHaveClass("truncate");
+  });
+
   it("#568 r2: un pedido «Entregado» sin historial también exige confirmación de destino", async () => {
     state.points = [
       { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },

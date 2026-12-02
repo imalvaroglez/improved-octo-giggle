@@ -1897,6 +1897,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         open={!!surtidoOrder}
         onClose={() => setSurtidoOrder(null)}
         title="Vista previa del surtido inicial"
+        wide
         footer={
           <>
             <Button variant="ghost" onClick={() => setSurtidoOrder(null)}>Cancelar</Button>
@@ -1941,7 +1942,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <div className="space-y-1">
               {previewEntries.map((entry, index) => (
                 <div key={index} className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule pb-1 text-sm last:border-0">
-                  <span className="min-w-0 flex-1 truncate">
+                  <span className="min-w-0 basis-full grow break-words sm:basis-auto">
                     {entry.productName}
                     {entry.variantColor ? ` · ${entry.variantColor}` : ""}
                   </span>
