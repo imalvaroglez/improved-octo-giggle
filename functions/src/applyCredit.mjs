@@ -35,7 +35,10 @@ async function requireOperator(db, storeId, auth) {
   const uid = auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
   const email = String(auth?.token?.email ?? "").toLowerCase();
-  if (PLATFORM_ADMIN_EMAILS.has(email)) return;
+  // #610: a platform email only counts when the token proves it VERIFIED —
+  // the same condition firestore.rules demands from super_admin. An
+  // unverified account claiming the address falls through to membership.
+  if (PLATFORM_ADMIN_EMAILS.has(email) && auth?.token?.email_verified === true) return;
   const snap = await db.collection("adminStores").doc(storeId).get();
   const members = snap.get("memberUids") ?? [];
   const owner = snap.get("ownerUid");

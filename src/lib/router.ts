@@ -70,8 +70,55 @@ export function redirectPath(tab: string, sub: string): string | null {
   return null;
 }
 
-export function navigate(path: string, state: Record<string, unknown> = {}, replace = false): void {
+// #608: a screen holding an in-progress capture can refuse route changes
+// until the operator decides. The router only asks; the screen owns the
+// dialog and clears the guard once the capture is gone.
+export type BlockedExit = { intendedPath: string; nativeBack: boolean };
+export type RouteGuard = {
+  guardedPath: string;
+  refuseLeave: () => boolean;
+  onBlocked: (exit: BlockedExit) => void;
+};
+let routeGuard: RouteGuard | null = null;
+export function setRouteGuard(guard: RouteGuard | null): void {
+  routeGuard = guard;
+}
+export function getRouteGuard(): RouteGuard | null {
+  return routeGuard;
+}
+
+// Synthetic popstates (ours) already passed the guard in navigate(); only
+// NATIVE back/forward hits the interception below.
+let suppressGuardOnNextPopstate = false;
+
+export function navigate(path: string, state: Record<string, unknown> = {}, replace = false, bypassGuard = false): void {
+  const guard = routeGuard;
+  if (!bypassGuard && guard && guard.refuseLeave() && path !== guard.guardedPath) {
+    guard.onBlocked({ intendedPath: path, nativeBack: false });
+    return;
+  }
   if (replace) window.history.replaceState(state, "", path);
   else window.history.pushState(state, "", path);
+  suppressGuardOnNextPopstate = true;
   window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+// #608: a native back/forward that abandons a guarded route is undone here —
+// the URL comes back and the guard's screen asks the operator instead of
+// silently dumping her capture. Runs at MODULE level so every popstate
+// consumer (useRoute, test harnesses, future screens) sees the restored path.
+if (typeof window !== "undefined") {
+  window.addEventListener("popstate", () => {
+    if (suppressGuardOnNextPopstate) {
+      suppressGuardOnNextPopstate = false;
+      return;
+    }
+    const guard = routeGuard;
+    if (!guard || !guard.refuseLeave() || window.location.pathname === guard.guardedPath) return;
+    const left = window.location.pathname;
+    window.history.pushState(window.history.state, "", guard.guardedPath);
+    suppressGuardOnNextPopstate = true;
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    guard.onBlocked({ intendedPath: left, nativeBack: true });
+  });
 }
