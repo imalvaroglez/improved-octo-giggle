@@ -165,7 +165,13 @@ describe("filtro por acabado", () => {
     const grid = within(view.container);
     await grid.findByRole("article", { name: "Anillo Blossom" });
     expect(grid.getByLabelText("Acabado")).toBeTruthy();
-    fireEvent.change(grid.getByLabelText("Acabado"), { target: { value: "plateado" } });
+    // #544 r3: capture the LIVE select node at event time — if the failure
+    // comes with a DIFFERENT node, the surface REMOUNTED (a data refresh
+    // flicker resets the filter state); the same node with value="" is a
+    // controlled clamp or an in-place reset. Decisive next-occurrence
+    // evidence the value/options alone could not tell apart.
+    const selectAtEvent = grid.getByLabelText("Acabado") as HTMLSelectElement;
+    fireEvent.change(selectAtEvent, { target: { value: "plateado" } });
     expect(grid.getByRole("article", { name: "Aretes Luna" })).toBeTruthy();
     // The list re-renders asynchronously after the filter change — wait for the
     // filtered-out card to leave the DOM instead of asserting synchronously.
@@ -183,7 +189,8 @@ describe("filtro por acabado", () => {
         // grabbed «Ordenar por» (the first select in the DOM) and the evidence
         // described the wrong control (dictamen #550, 28-nov).
         const select = grid.queryByLabelText("Acabado") as HTMLSelectElement | null;
-        throw new Error(`#544 flake diag: filtered card still present. acabado=${select ? `value="${select.value}" opts=${[...select.options].map((o) => o.value).join(",")}` : "none"}`);
+        const remounted = select !== null && select !== selectAtEvent;
+        throw new Error(`#544 flake diag: filtered card still present. remount=${remounted} acabado=${select ? `value="${select.value}" opts=${[...select.options].map((o) => o.value).join(",")}` : "none"}`);
       }
     }, { timeout: 5000 });
   });
