@@ -1,12 +1,23 @@
 # Store OS — Lean SDLC
 
-Development agota el trabajo ejecutable de su objetivo. Testing independiente es el punto principal de control de calidad. Release integra y publica con las compuertas vigentes. La issue contiene el contrato y el [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) registra el estado.
+Este Lean SDLC rige el **desarrollo del producto**. La issue contiene el contrato y el [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) registra su estado.
+
+## Clasifica el trabajo antes de elegir el proceso
+
+- **Gobierno y administración:** las decisiones explícitas del PO rigen de inmediato. Aplica cambios administrativos autorizados sin esperar una versión de Store OS. Si requieren archivos versionados, usa el control de cambios del repositorio; su integración no es requisito para que la decisión tenga vigencia y no implica por sí sola una liberación del producto.
+- **Operación, mantenimiento e incidentes:** separa contención/recuperación inmediata, diagnóstico de causa raíz, corrección permanente y prevención. Recupera el servicio mediante acciones autorizadas, seguras, verificables y reversibles cuando corresponda; no esperes un PR de mejora si hay una vía segura. El código operativo conserva control de versiones y validaciones/revisiones proporcionales al riesgo.
+- **Desarrollo del producto:** todo cambio que afecte comportamiento, interfaz, datos, reglas, seguridad o funcionamiento de Store OS sigue Development → Testing → Release, con TDD, CI, revisiones independientes y verificación de publicación.
+
+La categoría no reduce las restricciones de seguridad, privacidad, permisos, integridad de datos ni cero costos. Si una tarea cruza categorías, aplica a cada parte su control correspondiente.
+
+Asignación vigente: **Codex en Development; ZCode en Testing independiente; ZCode en Release mediante una sesión separada**. Conserva los horarios y el mecanismo de publicación existentes.
 
 ## Development
 
 - Retoma historias de **En progreso**, incluidas las devueltas por Testing, y toma las de **Por iniciar** dentro del objetivo. Ordena por prioridad y dependencias. Reutiliza rama, worktree y PR si existen. Para un cambio nuevo, abre una rama desde `main`, registra responsable y worktree en la issue y muévela a En progreso.
+- Para UI nueva o modificada, diseña antes la composición, jerarquía, estados y respuesta responsive. Antes del handoff, abre la aplicación, inspecciona las superficies afectadas y corrige problemas visuales observables. Puede delegar tareas especializadas cuando aporten valor; coordina responsabilidades y evita escritores concurrentes sobre los mismos archivos.
 - Implementa con TDD. Observa que la prueba falla por la razón esperada, haz el cambio, comprueba que pasa y ejecuta las regresiones relacionadas. Para cambios sin comportamiento ejecutable, verifica directamente el resultado. Elige typecheck, build, reglas, E2E o Preview local según las superficies afectadas y el riesgo.
-- **Definition of Done de Development.** El alcance y los criterios de la issue están implementados. Las pruebas enfocadas, las regresiones relacionadas y las comprobaciones técnicas aplicables pasan. El draft PR enlaza la issue con `Refs #N` e indica qué cambió, verificaciones y resultados, y riesgos o validaciones pendientes para Testing cuando apliquen. El commit enviado tiene CI iniciado y el worktree queda limpio. Para trabajo operativo sin código, enlaza el entregable y su evidencia.
+- **Definition of Done de Development.** El alcance y los criterios de la issue están implementados. Las pruebas enfocadas, las regresiones relacionadas y las comprobaciones técnicas aplicables pasan. El draft PR enlaza la issue con `Refs #N` e indica qué cambió, verificaciones y resultados, y riesgos o validaciones pendientes para Testing cuando apliquen. El commit enviado tiene CI iniciado y el worktree queda limpio. El trabajo operativo sin código registra su evidencia en el lugar operativo correspondiente y no se convierte por defecto en una entrega de producto.
 - Al cumplir esa definición, Development mueve la issue a **Testing** y sigue con la siguiente. Puede abrir el draft antes para iniciar CI. El handoff no espera el resultado de CI, Code Review ni UX Review. Una autorreflexión breve, si hay un aprendizaje transferible, tampoco retrasa el handoff.
 - Antes de cerrar la sesión, vuelve a consultar En progreso y Por iniciar del objetivo y sigue hasta transferir todo lo ejecutable. Consultar, diagnosticar o escribir un plan no completa una implementación. Un defecto técnico conocido requiere corrección. Solo se acepta como bloqueo una decisión reservada al PO, una dependencia externa que no pueda resolverse dentro del alcance, otra sesión verificablemente activa o un límite técnico efectivo. Deja evidencia y siguiente paso en la issue y avanza en los demás items.
 

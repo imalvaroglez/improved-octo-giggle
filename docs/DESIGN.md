@@ -32,6 +32,23 @@ Antes de cambiar un recorrido, define caso habitual y excepciones, qué informac
 
 Ejemplo: en compras, conservar el código original del proveedor, reconocer productos ya vinculados, evitar búsquedas duplicadas y corregir varias líneas sin cambiar de pantalla, pero no inferir precios ambiguos. En cobros, presentar importe exacto y acción clara es más importante que eliminar una confirmación protectora.
 
+## Referencias concretas de composición
+
+Usa estos casos como patrones reutilizables al modificar modales y flujos financieros; no sustituyen los criterios de aceptación de sus historias.
+
+### Pedidos entregados sin fecha — #629
+
+- Ajusta el modal a su contenido. En el estado vacío, mantén la explicación breve y oculta búsqueda o filtros que no ayuden. Cuando hay registros, aprovecha el espacio para mostrarlos en vez de dejar un panel grande vacío.
+- Coloca la explicación general opcional en ayuda contextual junto al cierre. Mantén visibles los riesgos y errores necesarios para operar.
+- Conserva una composición estable en estados vacío, carga, lista y error; abrir la ayuda no debe mover el cierre ni la lista.
+
+### Conciliación de cobros — #631
+
+- Alinea medio de pago, importe registrado, importe observado y diferencia para que puedan compararse de un vistazo.
+- Reserva un lugar estable para el estado para que sus cambios no desplacen campos ni acciones. Muestra formularios secundarios solo cuando se necesiten.
+- Permite elegir un reparto u otro registro con texto comprensible, en vez de pedir un identificador técnico que Store OS ya conoce.
+- Conserva permisos, confirmaciones y trazabilidad financiera. Si cambia el origen, invalida solo la conciliación afectada que quedó desactualizada; la compacidad nunca oculta ni altera una diferencia.
+
 ## Anchura
 
 - `Screen` (design system) es el único dueño del ancho: `p-4 md:p-8`, sin

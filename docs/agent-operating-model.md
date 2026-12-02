@@ -1,6 +1,10 @@
 # Modelo operativo Lean SDLC — Store OS
 
-La issue es el contrato de negocio. El [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) registra el estado y [LOOPS.md](../LOOPS.md) define las transiciones y la evidencia. El objetivo es transferir continuamente trabajo ejecutable y concentrar la validación independiente en Testing.
+La issue es el contrato de negocio. El [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) registra el estado y [LOOPS.md](../LOOPS.md) define las transiciones y la evidencia del desarrollo de producto.
+
+## Clasificación y vigencia — decisión del PO, 2 de diciembre de 2026
+
+Antes de elegir el proceso, distingue **gobierno/administración**, **operación/mantenimiento/incidentes** y **desarrollo del producto**. Las decisiones explícitas del PO sobre gobierno rigen de inmediato. Los archivos versionados usan el control de cambios del repositorio, pero una integración o release de la aplicación no es condición para aplicarlas. En incidentes, separa contención/recuperación inmediata, diagnóstico, corrección permanente y prevención; no detengas una recuperación segura y autorizada por esperar un PR de mejora. El código de herramientas operativas conserva control de versiones y pruebas/revisiones proporcionales al riesgo. Solo desarrollo de producto sigue automáticamente el Lean SDLC completo. Seguridad, privacidad, permisos, integridad de datos y cero costos rigen en las tres categorías.
 
 ## Roles
 
@@ -8,11 +12,14 @@ La issue es el contrato de negocio. El [tablero Store OS](https://github.com/use
 | --- | --- | --- |
 | Product Owner (PO) | Álvaro, con Fer en las validaciones acordadas | Define intención, prioridades, reglas de negocio y compuertas explícitas. |
 | Tech Lead / Product Architect | Codex | Aterriza necesidades en una issue verificable, comprueba trabajos previos y resuelve decisiones técnicas de rutina. |
-| Development | ZCode | Agota la cola ejecutable de su objetivo, implementa con TDD y entrega a Testing con draft PR, comprobaciones enfocadas y CI iniciado. |
-| Testing | ZCode, en sesión independiente de la implementación | Procesa candidatos en lote y reúne Code Review, UX Review, pruebas funcionales, regresiones y CI en un veredicto por issue y SHA. Convoca apoyo adicional solo por riesgo. |
-| Release | ZCode, en su sesión de entrega | Comprueba aprobación, CI y compuertas, integra lo aprobado y verifica la publicación por GitHub Actions. |
+| Development | Codex | Diseña la solución operativa y visual, implementa con TDD, inspecciona la interfaz antes del handoff y entrega con draft PR, comprobaciones enfocadas y CI iniciado. |
+| Revisión de Código | Revisor independiente de solo lectura | Revisa el diff y SHA exactos por bugs, regresiones, reglas de negocio, seguridad, integridad y pruebas insuficientes; entrega hallazgos reproducibles. No implementa ni hereda la conclusión del autor. |
+| Testing | ZCode, en sesión independiente de Development | Ejecuta pruebas funcionales/regresión y la misión de operadora; evalúa UX y contrato visual, recoge la revisión independiente de Código y deja un veredicto integral por issue y SHA. No implementa ni diseña la solución. |
+| Release | ZCode, en una sesión separada | Comprueba aprobación de Testing, CI y compuertas, integra lo aprobado y verifica la publicación por GitHub Actions. |
 
-Las herramientas son asignaciones preferidas. La misma entrega exige sesiones distintas de Development y Testing. Testing recibe la issue, el diff y el contexto técnico imprescindible. La decisión de QA se basa en comprobaciones propias.
+Estas asignaciones son la preferencia vigente del PO, no una restricción de modelo. La misma entrega exige sesiones distintas de Development, Testing y Release. Testing recibe la issue, sus criterios, el diff y el contexto técnico imprescindible, sin conclusiones del autor. La revisión de Código es independiente y de solo lectura; la revisión UX se ejecuta dentro de Testing mediante la misión de operadora.
+
+Development puede delegar diseño, tareas independientes y revisión de Código cuando ayude. Aclara responsabilidades y evita dos implementadores simultáneos sobre los mismos archivos. Si la plataforma no permite un revisor separado, usa otra sesión; no presentes dos perspectivas del mismo agente como independientes y deja la limitación explícita.
 
 ## Contrato de entrega en la issue
 
@@ -29,6 +36,8 @@ La profundidad es **proporcional al riesgo y tamaño**: no convertir un ajuste t
 7. **Puertas de decisión:** qué ya resolvió el PO, qué sigue pendiente, si Fer debe validar algo, y qué condición bloquea desarrollo, merge o publicación.
 
 Si la issue es pequeña, basta el conjunto mínimo de objetivo, regla/resultado esperado y casos de aceptación inequívocos. La **spec de archivo** continúa siendo excepcional para arquitectura o reglas de negocio y debe viajar en el mismo PR del código cuando aplique; no se crea un PR documental por cada feedback. Los estados y el significado de `Testing`, `Por liberar` y `Done` son los del tablero/LOOPS vigentes.
+
+Antes de escribir UI, Development define composición, jerarquía, estados y recomposición responsive; antes de Testing, abre la aplicación, inspecciona las superficies afectadas y corrige problemas visuales observables. Los patrones concretos reutilizables viven en [la guía de diseño](DESIGN.md).
 
 ## Continuidad y handoffs
 

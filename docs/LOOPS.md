@@ -2,6 +2,12 @@
 
 Background engineering guide. The normative workflow lives in root `LOOPS.md`; this document is guidance, not a gate.
 
+## Classify work before choosing a loop
+
+The product loops below apply to product changes. Project governance and administration take effect when the PO explicitly approves them; versioned policy files still use repository change control, without waiting for an app release. Operations and incidents separate immediate authorized recovery from root-cause diagnosis, permanent fixes, and prevention. Do not delay a safe, verifiable, reversible recovery for a code-improvement PR. Operational-tool code remains versioned and receives risk-proportional checks and review. Security, privacy, permissions, production-data integrity, and zero-cost limits apply in every category.
+
+Current preferred assignments: Codex handles Development; ZCode performs independent Testing; ZCode handles Release in a separate session. Preserve existing release times and publication mechanisms.
+
 ## 1. Why loops
 
 "Done" is not "I wrote the code." Done means:

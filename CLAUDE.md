@@ -4,15 +4,25 @@ Guía para trabajar en Store OS. Lee esto antes de empezar.
 
 @LOOPS.md
 
-## Lean SDLC
+## Clasificación del trabajo — decisión del PO, 2 de diciembre de 2026
 
-**Development** implementa con TDD y lleva a Testing todo el trabajo ejecutable de **En progreso** y **Por iniciar** dentro de su objetivo. **Testing**, en una sesión distinta de la que implementó, revisa candidatos en lote y reúne código, UX, pruebas funcionales, regresiones y CI en un veredicto por issue y commit. **Release** verifica la aprobación, el CI completo, las compuertas aplicables y la publicación. El procedimiento y la Definition of Done de Development viven en [LOOPS.md](LOOPS.md).
+Antes de elegir el proceso, clasifica la tarea:
 
-Codex suele actuar como Tech Lead / Product Architect. ZCode suele asumir Development, Testing y Release en sus respectivas sesiones. La separación de responsabilidades aplica con cualquier herramienta. El [modelo operativo](docs/agent-operating-model.md) describe el contrato de la issue y los roles.
+- **Gobierno y administración:** políticas, instrucciones, automatizaciones, tablero, refinamiento y decisiones. Las decisiones explícitas del PO rigen de inmediato. Aplica los cambios autorizados directamente; los archivos versionados siguen el control de cambios del repositorio, sin esperar su integración para aplicar la decisión ni convertirlos automáticamente en una liberación del producto.
+- **Operación, mantenimiento e incidentes:** respaldos, recuperación, permisos, infraestructura y continuidad. Separa contención/recuperación inmediata, diagnóstico, corrección permanente y prevención. Prioriza una recuperación autorizada, segura, verificable y reversible cuando corresponda; no la retrases por un PR de mejora. El código de herramientas operativas mantiene control de versiones, pruebas y revisiones proporcionales al riesgo.
+- **Desarrollo del producto:** cambios que afectan comportamiento, interfaz, datos, reglas, seguridad o funcionamiento de Store OS. Sigue el Lean SDLC completo descrito abajo. La clasificación administrativa no permite eludir sus controles cuando el cambio también afecta el producto.
+
+En todas las categorías conserva seguridad, privacidad, permisos, integridad de datos y dinero, y cero costos. No se hacen escrituras de datos productivos desde tareas de desarrollo.
+
+## Lean SDLC de producto
+
+**Development** diseña e implementa con TDD y entrega a Testing el trabajo ejecutable de **En progreso** y **Por iniciar** dentro de su objetivo. Para UI define antes la composición, jerarquía, estados y respuesta responsive; antes del handoff inspecciona las superficies afectadas y corrige problemas visibles. **Testing**, en una sesión distinta, valida el candidato exacto y reúne pruebas funcionales, regresiones, CI y la evidencia de revisiones independientes de Código y UX. **Release**, en otra sesión, verifica las aprobaciones, el CI completo, las compuertas aplicables y la publicación. El procedimiento y la Definition of Done de Development viven en [LOOPS.md](LOOPS.md).
+
+Asignación preferida vigente: **Codex en Development; ZCode en Testing independiente; ZCode en Release, en una sesión separada**. Las herramientas no fijan modelos ni versiones y la separación de sesiones se conserva. El [modelo operativo](docs/agent-operating-model.md) describe el contrato de la issue y los roles.
 
 ## Flujo de entrega y tablero
 
-Un cambio = una rama desde `main` = un draft PR. La issue aprobada contiene el objetivo, las reglas, el recorrido, los criterios verificables y las decisiones pendientes. La spec de archivo es excepcional y viaja con el cambio. Antes de tomar trabajo, revisa la issue, las dependencias y los PRs previos. Registra responsable, rama y worktree al tomarlo. Corrige en el PR existente. Nunca inventes reglas de dinero, inventario, accesos o privacidad.
+Para cambios de producto: un cambio = una rama desde `main` = un draft PR. La issue aprobada contiene el objetivo, las reglas, el recorrido, los criterios verificables y las decisiones pendientes. La spec de archivo es excepcional y viaja con el cambio. Antes de tomar trabajo, revisa la issue, las dependencias y los PRs previos. Registra responsable, rama y worktree al tomarlo. Corrige en el PR existente. Los cambios administrativos versionados usan el mecanismo de control de cambios del repositorio, pero no requieren una liberación de la aplicación por defecto. Nunca inventes reglas de dinero, inventario, accesos o privacidad.
 
 El [README del tablero Store OS](https://github.com/users/imalvaroglez/projects/1) gobierna la cola. Usa el Status nativo: **Pendientes → Por iniciar → En progreso → Testing → Por liberar → Done**. Development mueve a Testing al cumplir su Definition of Done. Testing devuelve bloqueantes a En progreso y promueve aprobados a Por liberar. Release registra la publicación verificada y cierra la historia. Los defectos posteriores se trabajan en issues nuevas. Usa `gh project` / `gh issue` para consultar y actualizar el tablero.
 
