@@ -5,7 +5,7 @@
 // prices (from the order, exact cents), and the TRUSTED callable does the
 // whole movement in one transaction. Cortes/cobros/anulación and manual
 // Surtir/Retirar arrive in later cuts.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
@@ -25,7 +25,7 @@ import {
   TextField,
   useToast,
 } from "../../design-system";
-import { navigate } from "../../lib/router";
+import { navigate, setRouteGuard } from "../../lib/router";
 import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
@@ -38,6 +38,27 @@ import { REGULAR_TIER_ID, tiersForStore } from "../../lib/pricing";
 /** Does any sellable row still have pieces? (drives «Registrar corte»). */
 function summaryHasStock(rows: Array<{ left: number }>): boolean {
   return rows.some((row) => row.left > 0);
+}
+
+/** #609: a point row's identity — the product name wraps (never truncates)
+ * and the variant reads IN FULL next to the row's own figure, so two
+ * variants of the same long-named product are told apart at a glance
+ * instead of by their piece count. */
+function PointRowIdentity({ name, variant, detail }: {
+  name: string;
+  variant?: string;
+  detail: ReactNode;
+}) {
+  return (
+    <div className="min-w-0 flex-1">
+      <p className="break-words text-sm font-medium text-on-surface">{name}</p>
+      <p className="break-words text-xs text-on-surface-soft">
+        {variant ? <span className="font-medium text-on-surface">{variant}</span> : null}
+        {variant ? " · " : ""}
+        {detail}
+      </p>
+    </div>
+  );
 }
 
 /** One sellable row per product + color + marked price with pieces left —
@@ -227,6 +248,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // #524 corte capture: per-row sold quantities, write-off rows, live plan.
   const [cutOpen, setCutOpen] = useState(false);
   const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
+  // #608: leaving the ficha with a capture in progress asks before discarding.
+  // Every exit converges here: the «Volver a puntos» button, main navigation,
+  // «Tienda» and the browser's own back.
+  const [pendingExit, setPendingExit] = useState<{ kind: "button" } | { kind: "path"; path: string } | { kind: "back" } | null>(null);
+  // Declared above the under-order early return: the point-change reset
+  // effect needs it and that screen never reaches the intent group below.
+  const [cutIntentId, setCutIntentId] = useState("");
   // #581: «Editar punto» — the rename travels with the current rules (same
   // point, same stock/movements; a name change produces no new amounts).
   const [editingPoint, setEditingPoint] = useState<{ id: string; expectedName: string } | null>(null);
@@ -398,7 +426,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // Point rows for «Retirar»: per product + color (any price), pieces left.
   const withdrawRows = useMemo(() => {
     if (!withdrawing) return [];
-    const byDimension = new Map<string, { key: string; productId: string; variantId?: string; label: string; left: number }>();
+    const byDimension = new Map<string, { key: string; productId: string; variantId?: string; productName: string; variantColor?: string; left: number }>();
     for (const row of cutRows) {
       const key = `${row.entry.productId}|${row.entry.variantId ?? ""}`;
       const existing = byDimension.get(key);
@@ -408,7 +436,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           key,
           productId: row.entry.productId,
           ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
-          label: row.label,
+          productName: row.entry.productName,
+          ...(row.entry.variantColor ? { variantColor: row.entry.variantColor } : {}),
           left: row.left,
         });
     }
@@ -657,6 +686,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setCommissionPct("");
     setCutQuery("");
     setOnlyChanged(false);
+    // #608: the corte intent is scoped to its point server-side
+    // (`corte_${intentId}` + checkIntent), so it never travels to the next
+    // point — and neither does a custom effective date. The discard guard
+    // closes too: a native-back route change under it would leave the
+    // dialog asking about a capture that no longer exists.
+    setCutDate(todayIso());
+    setCutIntentId("");
+    setPendingExit(null);
     setStocking(false);
     setWithdrawing(false);
     setWithdrawQty({});
@@ -673,6 +710,25 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setExhibDate(todayIso());
     setExhibOpening(false);
     setPayMethod("cash");
+  }, [openPointId]);
+  // #608: while this ficha holds an unconfirmed capture the ROUTE is
+  // guarded — main navigation, «Tienda» and the browser's own back converge
+  // on the same discard decision instead of silently dumping the capture.
+  const cutHasInputRef = useRef(cutHasInput);
+  useEffect(() => {
+    cutHasInputRef.current = cutHasInput;
+  }, [cutHasInput]);
+  useEffect(() => {
+    if (openPointId === null) {
+      setRouteGuard(null);
+      return;
+    }
+    setRouteGuard({
+      guardedPath: window.location.pathname,
+      refuseLeave: () => cutHasInputRef.current,
+      onBlocked: (exit) => setPendingExit(exit.nativeBack ? { kind: "back" } : { kind: "path", path: exit.intendedPath }),
+    });
+    return () => setRouteGuard(null);
   }, [openPointId]);
   // #594: a refusal stays until the operator edits the capture again.
   useEffect(() => { setAnnulError(null); }, [annulMotive]);
@@ -720,6 +776,36 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     }
   }
 
+  /** #608: leaving the ficha wipes an unconfirmed corte capture (the route
+   * change resets it), so the operator decides first — silently dropping
+   * captured ventas or bajas is how a recapture after a lost response ends
+   * up registering the corte twice. */
+  function requestBackToPoints() {
+    if (cutHasInput) {
+      setPendingExit({ kind: "button" });
+      return;
+    }
+    backToPoints();
+  }
+
+  function discardCutCapture() {
+    setCutOpen(false);
+    setSoldByRow({});
+    setBajas([]);
+    setCommissionPct("");
+    setCutDate(todayIso());
+    setCutIntentId("");
+  }
+
+  function confirmDiscardAndLeave() {
+    const exit = pendingExit;
+    setPendingExit(null);
+    discardCutCapture();
+    if (exit?.kind === "path") navigate(exit.path, {}, false, true);
+    else if (exit?.kind === "back") window.history.back();
+    else backToPoints();
+  }
+
   function closeCreation() {
     if (busy) return;
     creationAttempt.current = null;
@@ -763,6 +849,34 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   const [orderQuery, setOrderQuery] = useState("");
+  // #612: «Guardar» del diálogo de renombrado, compartido por el botón y por
+  // Enter dentro del campo — mismas guardas, mismo recorrido.
+  function renameFromDialog() {
+    if (!openPoint || editingPoint?.id !== openPoint.id || busy) return;
+    const clean = editName.trim();
+    if (!hasVisibleText(editName) || clean === editingPoint.expectedName) return;
+    setBusy(true);
+    (async () => {
+      try {
+        const saved = await renamePoint({
+          storeId: openPoint.storeId,
+          pointId: openPoint.id,
+          expectedName: editingPoint.expectedName,
+          name: clean,
+        });
+        if (!saved) {
+          setEditError("Otra sesión cambió el nombre. Cierra y vuelve a abrir Editar punto para revisarlo.");
+          return;
+        }
+        toast.success("Punto renombrado.");
+        setEditingPoint(null);
+      } catch (error) {
+        setEditError(pointIdentityRefusal(error, "No se pudo renombrar el punto. Intenta de nuevo."));
+      } finally {
+        setBusy(false);
+      }
+    })();
+  }
   // The order search is a capture too: it belongs to the point being served.
   useEffect(() => {
     setOrderQuery("");
@@ -796,7 +910,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // session mints a fresh one. Editing rows between attempts keeps the
   // intent: if the lost attempt committed, the retry refuses (never
   // double-applies).
-  const [cutIntentId, setCutIntentId] = useState("");
   const [payIntentId, setPayIntentId] = useState("");
   const [annulIntentId, setAnnulIntentId] = useState("");
   const [withdrawIntentId, setWithdrawIntentId] = useState("");
@@ -898,7 +1011,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCutDate(todayIso());
       setCutIntentId("");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudo registrar el corte.");
+      // #608 UX: an infra failure shows what to DO (retry keeps the same
+      // intent and never charges twice), not the SDK's cryptic "internal [0]".
+      toast.error(corteRefusal(error, "No se pudo registrar el corte. Revisa tu conexión y reintenta: no se cobra dos veces."));
     } finally {
       setBusy(false);
     }
@@ -1196,7 +1311,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         {openPoint ? (
           <Card className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button variant="ghost" size="sm" onClick={backToPoints}>
+              <Button variant="ghost" size="sm" onClick={requestBackToPoints}>
                 Volver a puntos
               </Button>
               <Badge>{(() => { const oldest = summaries.get(openPoint.id)?.oldestEntryDate; return oldest ? `Pieza más antigua desde el ${formatDate(oldest)}` : "Ficha"; })()}</Badge>
@@ -1265,12 +1380,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               <Button
                 variant="secondary"
                 onClick={() => {
+                  // #608: a fresh capture mints its intent and today's date;
+                  // reopening a live one (data still there, maybe after a lost
+                  // response) keeps BOTH so a retry reuses the same intention
+                  // instead of risking a duplicate corte.
                   if (!cutOpen) {
-                    setCutIntentId(uid());
+                    if (!cutIntentId) {
+                      setCutIntentId(uid());
+                      setCutDate(todayIso());
+                    }
                     setFichaQuery("");
                   }
                   setCutOpen(!cutOpen);
-                  setCutDate(todayIso());
                 }}
               >
                 {cutOpen ? "Cerrar captura" : "Registrar corte"}
@@ -1319,12 +1440,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     })
                     .map((row) => (
                       <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
-                          <p className="text-xs text-on-surface-soft">
-                            {row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} />
-                          </p>
-                        </div>
+                        <PointRowIdentity
+                          name={row.entry.productName}
+                          variant={row.entry.variantColor ?? undefined}
+                          detail={<>{row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} /></>}
+                        />
                         <div className="w-24">
                           <TextField
                             label="Vendidas"
@@ -1742,6 +1862,24 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       </div>
 
       <Dialog
+        open={pendingExit !== null}
+        onClose={() => setPendingExit(null)}
+        title="¿Descartar la captura del corte?"
+        tone="danger"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setPendingExit(null)}>Seguir capturando</Button>
+            <Button variant="danger" onClick={confirmDiscardAndLeave}>Descartar y salir</Button>
+          </>
+        }
+      >
+        <p className="text-sm text-on-surface-soft">
+          Anotaste ventas o bajas de este punto que aún no se registran. Si sales ahora, esa captura se pierde:
+          el corte no se guarda solo. Si tu envío falló, quédate y reintenta — un reintento no cobra dos veces.
+        </p>
+      </Dialog>
+
+      <Dialog
         open={creating}
         onClose={closeCreation}
         title="Nuevo punto de venta"
@@ -1759,6 +1897,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           error={createError ?? undefined}
           value={name}
           onChange={(e) => { setName(e.target.value); setCreateError(null); }}
+          // #612: Enter equivale a la acción principal, con sus mismas guardas
+          // (createPoint no envía un nombre vacío o en curso de guardado).
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void createPoint(); } }}
         />
         <p className="text-xs text-on-surface-soft">
           Para el piloto, el punto vende al nivel Regular y sugiere una comisión del 20%; se confirman en cada corte.
@@ -1861,32 +2002,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <Button variant="ghost" disabled={busy} onClick={() => setEditingPoint(null)}>Cancelar</Button>
             <Button
               disabled={busy || !hasVisibleText(editName) || editName.trim() === editingPoint?.expectedName}
-              onClick={() => {
-                if (!openPoint || editingPoint?.id !== openPoint.id) return;
-                const clean = editName.trim();
-                if (!hasVisibleText(editName) || clean === editingPoint.expectedName) return;
-                setBusy(true);
-                (async () => {
-                  try {
-                    const saved = await renamePoint({
-                      storeId: openPoint.storeId,
-                      pointId: openPoint.id,
-                      expectedName: editingPoint.expectedName,
-                      name: clean,
-                    });
-                    if (!saved) {
-                      setEditError("Otra sesión cambió el nombre. Cierra y vuelve a abrir Editar punto para revisarlo.");
-                      return;
-                    }
-                    toast.success("Punto renombrado.");
-                    setEditingPoint(null);
-                  } catch (error) {
-                    setEditError(pointIdentityRefusal(error, "No se pudo renombrar el punto. Intenta de nuevo."));
-                  } finally {
-                    setBusy(false);
-                  }
-                })();
-              }}
+              onClick={renameFromDialog}
             >
               {busy ? "Guardando…" : "Guardar"}
             </Button>
@@ -1900,6 +2016,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           error={editError ?? undefined}
           value={editName}
           onChange={(e) => { setEditName(e.target.value); setEditError(null); }}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); renameFromDialog(); } }}
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
         />
       </Dialog>
@@ -2007,15 +2124,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 })
                 .map((row) => (
                   <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
-                    <div className="min-w-0 flex-1">
-                      {/* #620 M3: the variant reads in full — a truncated name
-                          confuses pieces of the same design. */}
-                      <p className="text-sm font-medium text-on-surface">{row.entry.productName}</p>
-                      {row.entry.variantColor ? <p className="text-xs text-on-surface-soft">{row.entry.variantColor}</p> : null}
-                      <p className="text-xs text-on-surface-soft">
-                        {reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} />
-                      </p>
-                    </div>
+                    <PointRowIdentity
+                      name={row.entry.productName}
+                      variant={row.entry.variantColor ?? undefined}
+                      detail={<>{reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} /></>}
+                    />
                     <div className="w-28">
                       <TextField
                         label="Vendidas"
@@ -2128,10 +2241,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         <div className="max-h-80 space-y-1 overflow-y-auto">
           {withdrawRows.map((row) => (
             <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
-                <p className="text-xs text-on-surface-soft">{row.left} en el punto</p>
-              </div>
+              <PointRowIdentity name={row.productName} variant={row.variantColor} detail={<>{row.left} en el punto</>} />
               <div className="w-24">
                 <TextField
                   label="Piezas"

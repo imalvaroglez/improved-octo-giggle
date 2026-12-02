@@ -98,6 +98,9 @@ export const savePointIdentity = onCall(
     const point = points.doc(pointId);
     const key = comparableName(name);
     const email = String(req.auth.token.email ?? "").toLowerCase();
+    // #610: platform emails only count with a VERIFIED token (same as
+    // firestore.rules); an unverified claimant falls to plain membership.
+    const platformAdmin = PLATFORM_ADMIN_EMAILS.has(email) && req.auth.token.email_verified === true;
 
     return runSettled(async () => {
       // Plain reads hold no lock past themselves; the ticket decides who commits.
@@ -114,7 +117,7 @@ export const savePointIdentity = onCall(
 
       return db.runTransaction(async (tx) => {
         const membership = await tx.get(store);
-        if (!membership.exists || (!PLATFORM_ADMIN_EMAILS.has(email) &&
+        if (!membership.exists || (!platformAdmin &&
           membership.get("ownerUid") !== req.auth.uid &&
           !(membership.get("memberUids") ?? []).includes(req.auth.uid))) {
           throw new HttpsError("permission-denied", "No tienes acceso a esta tienda.");
