@@ -8,3 +8,10 @@ export function looseText(value: string): string {
     .replace(/[^\p{L}\p{N}]/gu, "")
     .toLocaleLowerCase("es-MX");
 }
+
+/** #581: whether a value carries anything the operator can read. Formatting
+ * characters draw nothing (zero-width spaces, soft hyphen), so a name made
+ * only of them is empty — the same rule the point identity callable applies. */
+export function hasVisibleText(value: string): boolean {
+  return value.normalize("NFC").replace(/\p{Cf}/gu, "").trim().length > 0;
+}

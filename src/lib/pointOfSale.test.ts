@@ -595,9 +595,7 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
     expect(check.reasons[0]).toMatch(/revisi[oó]n de ajustes/i);
   });
 
-  it("movimiento posterior: el impedimento que la interfaz base no veía (caso rojo de #583)", () => {
-    // Corte A pendiente de cobro + corte B cobrado DESPUÉS: la ficha base
-    // ofrecía «Anular corte» sobre A; el servidor lo rechaza.
+  it("un movimiento posterior limita la edición a reducir piezas", () => {
     const laterCorte = {
       id: "corte_2",
       kind: "corte" as const,
@@ -606,8 +604,8 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
       effectiveDate: "2026-11-21",
     };
     const check = corteUndoImpediments(CORTE, [CORTE, laterCorte], new Set());
-    expect(check.canUndo).toBe(false);
-    expect(check.reasons[0]).toMatch(/movimientos posteriores/i);
+    expect(check.canUndo).toBe(true);
+    expect(check.reductionOnly).toBe(true);
   });
 
   it("un cobro posterior de un corte ANTERIOR no bloquea (paridad con annulPointCut)", () => {
@@ -631,5 +629,43 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
     const check = corteUndoImpediments(CORTE, [CORTE, cobroPropio], new Set());
     expect(check.canUndo).toBe(false);
     expect(check.reasons[0]).toMatch(/cobro registrado/i);
+  });
+
+  // #594: un reemplazo conserva el lugar del corte ORIGINAL en la secuencia
+  // del punto, aunque su hora de confirmación sea la de la corrección.
+  const original = { ...CORTE, status: "anulado" as const, replacedByCorteId: "corte_corr_1" };
+  const correccion = {
+    id: "corr_1", kind: "correccion" as const, corteId: "corte_1", newCorteId: "corte_corr_1",
+    confirmedAt: "2026-11-22T10:00:00.000Z",
+  };
+  const reemplazo = { ...CORTE, id: "corte_corr_1", confirmedAt: "2026-11-22T10:00:00.000Z", replacesCorteId: "corte_1" };
+  const cortePosterior = {
+    id: "corte_2", kind: "corte" as const, status: "pendiente_de_cobro" as const,
+    confirmedAt: "2026-11-21T10:00:00.000Z", effectiveDate: "2026-11-21",
+  };
+
+  it("un corte posterior al ORIGINAL también limita a reducir el reemplazo que salió de corregirlo", () => {
+    const check = corteUndoImpediments(reemplazo, [original, cortePosterior, correccion, reemplazo], new Set());
+    expect(check.canUndo).toBe(true);
+    expect(check.reductionOnly).toBe(true);
+  });
+
+  it("los pasos de la propia corrección no cuentan como movimientos posteriores", () => {
+    const check = corteUndoImpediments(reemplazo, [original, correccion, reemplazo], new Set());
+    expect(check.canUndo).toBe(true);
+    expect(check.reductionOnly).toBe(false);
+  });
+
+  it("una cadena de tres (A → R1 → R2) sigue en el lugar de A", () => {
+    const primera = { ...reemplazo, id: "corte_corr_1", status: "anulado" as const, replacedByCorteId: "corte_corr_2" };
+    const segunda = {
+      ...reemplazo, id: "corte_corr_2", replacesCorteId: "corte_corr_1", confirmedAt: "2026-11-23T10:00:00.000Z",
+    };
+    const segundaCorreccion = {
+      ...correccion, id: "corr_2", corteId: "corte_corr_1", newCorteId: "corte_corr_2", confirmedAt: "2026-11-23T10:00:00.000Z",
+    };
+    const operaciones = [original, primera, segunda, correccion, segundaCorreccion];
+    expect(corteUndoImpediments(segunda, operaciones, new Set()).reductionOnly).toBe(false);
+    expect(corteUndoImpediments(segunda, [...operaciones, cortePosterior], new Set()).reductionOnly).toBe(true);
   });
 });

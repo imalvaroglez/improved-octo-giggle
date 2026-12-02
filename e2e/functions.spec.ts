@@ -196,20 +196,15 @@ async function readDoc(path: string, token: string): Promise<Record<string, unkn
   return Object.fromEntries(Object.entries(body.fields ?? {}).map(([k, v]) => [k, decodeValue(v as Record<string, unknown>)]));
 }
 
-// pointEntries/pointOperations are callable-only (rules deny every client
-// write), so the seed goes through the genuine paths: the product+point docs
-// by REST, then stockPointFromWarehouse moves the warehouse pieces IN and
-// creates the entry — the same world the operator lives in.
+// points, pointEntries and pointOperations are callable-only (rules deny every
+// client write), so the seed goes through the genuine paths: the product doc by
+// REST, the point through savePointIdentity (#581), then
+// stockPointFromWarehouse moves the warehouse pieces IN and creates the entry —
+// the same world the operator lives in.
 async function seed583Point(storeId: string, pointId: string, auth: { token: string; uid: string }, qty = 10) {
   await writeEmulatorDoc("adminStores", storeId, { ownerUid: auth.uid, memberUids: [auth.uid] });
-  await writeEmulatorDoc("points", pointId, {
-    id: pointId,
-    storeId,
-    name: "Mostrador centro",
-    active: true,
-    createdAt: "2026-11-20T10:00:00.000Z",
-    updatedAt: "2026-11-20T10:00:00.000Z",
-  });
+  const created = await callCut("savePointIdentity", { action: "create", storeId, pointId, name: "Mostrador centro" }, auth.token);
+  if (!created.ok) throw new Error(`savePointIdentity failed: ${created.status} ${await created.text()}`);
   await writeEmulatorDoc("products", `prod_${storeId}`, {
     id: `prod_${storeId}`,
     storeId,
@@ -394,37 +389,56 @@ test("@functions #583 corte cobrado → failed-precondition, nada cambia", async
   expect(await consumedQtyOf(cut.corteId, auth.token)).toBe(3);
 });
 
-test("@functions #583 movimiento posterior → failed-precondition, nada cambia", async () => {
-  const auth = admin!;
-  const storeId = "s583_later";
-  const pointId = "s583_later__mostrador";
-  await seed583Point(storeId, pointId, auth);
-  const cut = await registerCut3(auth.token, storeId, pointId, "i583later");
-  // Un corte posterior genuino (vía callable) es el movimiento que bloquea.
-  const later = await callCut("registerPointCut", {
-    storeId,
-    pointId,
-    intentId: "i583later_cut2",
-    effectiveDate: "2026-11-27",
-    commissionRate: 0.2,
-    lines: [{ productId: `prod_${storeId}`, markedPriceCents: 68000, soldQty: 1 }],
-    writeOffs: [],
-  }, auth.token);
-  expect(later.ok).toBe(true);
+// Pieces still available on the entry a corte drew from (what the operator sees).
+async function availableOf(corteId: string, token: string): Promise<number> {
+  const corte = await readDoc(`pointOperations/${corteId}`, token);
+  const entryId = (corte.saleAllocations as Array<{ allocations: Array<{ entryId: string }> }>)[0].allocations[0].entryId;
+  const entry = await readDoc(`pointEntries/${entryId}`, token);
+  return (entry.quantity as number) - (entry.consumedQty as number);
+}
 
-  const res = await callCut("correctPointCut", {
-    storeId,
-    pointId,
-    corteId: cut.corteId,
-    intentId: "i583later_corr",
-    motive: "Fuera de tiempo",
-    lines: [{ productId: `prod_${storeId}`, markedPriceCents: 68000, soldQty: 2 }],
-    writeOffs: [],
-  }, auth.token);
-  expect(res.status).toBe(400);
-  const body = await res.json();
-  expect(body.error?.message).toMatch(/movimientos posteriores/i);
-});
+for (const action of ["reduce", "annul"] as const) {
+  test(`@functions #594 ${action} preserves the two later cuts`, async () => {
+    const auth = admin!;
+    const storeId = `s594_${action}`;
+    const pointId = `${storeId}__mostrador`;
+    const productId = `prod_${storeId}`;
+    await seed583Point(storeId, pointId, auth, 5);
+
+    const cutIds = [];
+    for (const [index, soldQty] of [2, 1, 1].entries()) {
+      const result = await callCut("registerPointCut", {
+        storeId, pointId, intentId: `s594_${action}_${index}`,
+        effectiveDate: `2026-11-${25 + index}`, commissionRate: 0.2,
+        lines: [{ productId, markedPriceCents: 68000, soldQty }], writeOffs: [],
+      }, auth.token);
+      expect(result.ok).toBe(true);
+      cutIds.push((await result.json()).result.corteId as string);
+    }
+    const laterPaths = cutIds.slice(1).map((id) => `pointOperations/${id}`);
+    const before = await Promise.all(laterPaths.map((path) => readDoc(path, auth.token)));
+    // Delivered five, sold 2 + 1 + 1: one piece left.
+    expect(await availableOf(cutIds[0], auth.token)).toBe(1);
+    const payload = { storeId, pointId, corteId: cutIds[0], intentId: `s594_${action}_edit`, motive: "Error de captura" };
+    const call = action === "reduce" ? "correctPointCut" : "annulPointCut";
+    const request = action === "reduce"
+      ? { ...payload, lines: [{ productId, markedPriceCents: 68000, soldQty: 1 }], writeOffs: [] }
+      : payload;
+    // Reducing the first cut to one leaves two available (5 → 4 → 3 → 2);
+    // annulling it leaves three.
+    const expected = action === "reduce" ? 2 : 3;
+    const response = await callCut(call, request, auth.token);
+    const body = await response.json();
+    expect(response.ok, JSON.stringify(body)).toBe(true);
+    expect(body.result).toMatchObject(action === "reduce" ? { corrected: true } : { registered: true });
+    expect(await availableOf(cutIds[0], auth.token)).toBe(expected);
+    expect(await Promise.all(laterPaths.map((path) => readDoc(path, auth.token)))).toEqual(before);
+
+    const retry = await callCut(call, request, auth.token);
+    expect(retry.ok).toBe(true);
+    expect(await availableOf(cutIds[0], auth.token)).toBe(expected);
+  });
+}
 
 test("@functions #583 mes con cierre autorizado → failed-precondition", async () => {
   const auth = admin!;
@@ -433,7 +447,10 @@ test("@functions #583 mes con cierre autorizado → failed-precondition", async 
   await seed583Point(storeId, pointId, auth);
   const cut = await registerCut3(auth.token, storeId, pointId, "i583sealed");
   // Cierre autorizado del mes efectivo (owner siembra el periodo).
-  await writeEmulatorDoc("closes", "close583", { id: "close583", storeId, period: "2026-11", createdBy: auth.uid });
+  const revision = await readDoc(`adminStores/${storeId}/pointCloseRevisions/2026-11`, auth.token);
+  await writeEmulatorDoc("closes", "close583", {
+    id: "close583", storeId, period: "2026-11", createdBy: auth.uid, pointRevision: revision.revision,
+  });
 
   const res = await callCut("correctPointCut", {
     storeId,
@@ -448,6 +465,28 @@ test("@functions #583 mes con cierre autorizado → failed-precondition", async 
   const body = await res.json();
   expect(body.error?.message).toMatch(/mes cerrado/i);
   expect(await consumedQtyOf(cut.corteId, auth.token)).toBe(3);
+});
+
+test("@functions #594 solo una revisión gana la carrera entre cierre y corrección", async () => {
+  const auth = admin!;
+  const storeId = "s594_close_race";
+  const pointId = `${storeId}__mostrador`;
+  await seed583Point(storeId, pointId, auth);
+  const cut = await registerCut3(auth.token, storeId, pointId, "s594_close_race_cut");
+  const version = await readDoc(`adminStores/${storeId}/pointCloseRevisions/2026-11`, auth.token);
+  const [close, corrected] = await Promise.allSettled([
+    writeEmulatorDoc("closes", "close594race", {
+      id: "close594race", storeId, period: "2026-11", createdBy: auth.uid, pointRevision: version.revision,
+    }),
+    callCut("correctPointCut", {
+      storeId, pointId, corteId: cut.corteId, intentId: "s594_close_race_correction",
+      motive: "Ajuste de captura", lines: [{ productId: `prod_${storeId}`, markedPriceCents: 68000, soldQty: 2 }], writeOffs: [],
+    }, auth.token),
+  ]);
+  expect(corrected.status).toBe("fulfilled");
+  if (corrected.status !== "fulfilled") throw corrected.reason;
+  expect(corrected.value.ok).toBe(close.status === "rejected");
+  expect(await consumedQtyOf(cut.corteId, auth.token)).toBe(corrected.value.ok ? 2 : 3);
 });
 
 test("@functions #583 stock insuficiente en la corrección → failed-precondition con la línea exacta", async () => {
