@@ -94,6 +94,31 @@ describe("G-P06 storeId invariance on update", () => {
   });
 });
 
+describe("#658 administrative reads stay scoped to the selected store", () => {
+  it("allows super_admin to query one other store and denies a member's cross-store query", async () => {
+    const storeA = "store_658_a";
+    const storeB = "store_658_b";
+    await env.withSecurityRulesDisabled(async (c) => {
+      const db = c.firestore();
+      await setDoc(doc(db, `users/platform_658`), { role: "super_admin" });
+      await setDoc(doc(db, `adminStores/${storeA}`), { ownerUid: "member_658", memberUids: ["member_658"] });
+      await setDoc(doc(db, `adminStores/${storeB}`), { ownerUid: "other_658", memberUids: ["other_658"] });
+      await setDoc(doc(db, `products/${storeA}_product`), { storeId: storeA, name: "A" });
+      await setDoc(doc(db, `products/${storeB}_product`), { storeId: storeB, name: "B" });
+    });
+
+    const platform = await asUser("platform_658");
+    const selected = await getDocs(query(collection(platform, "products"), where("storeId", "==", storeB)));
+    if (selected.size !== 1 || selected.docs[0].data().storeId !== storeB) {
+      throw new Error("super_admin must receive only the selected store's products");
+    }
+
+    const member = await asUser("member_658");
+    await assertSucceeds(getDocs(query(collection(member, "products"), where("storeId", "==", storeA))));
+    await assertFails(getDocs(query(collection(member, "products"), where("storeId", "==", storeB))));
+  });
+});
+
 describe("publicProducts legacy storeId catch-22", () => {
   it("denies a legacy doc until an admin backfill adds storeId", async () => {
     const storeId = "s_public_legacy";

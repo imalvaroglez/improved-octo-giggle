@@ -63,7 +63,11 @@ beforeEach(() => {
   hooks.snapshot = null;
   hooks.user = { uid: "operator-a", role: "member", email: "a@example.test" } as AppUser;
   hooks.load.mockReset().mockResolvedValue(stateWith([creditor(), debtor()]));
-  hooks.subscribe.mockReset().mockImplementation((...args) => { hooks.snapshot = args[args.length - 1]; });
+  hooks.subscribe.mockReset().mockImplementation((_user, initialState, onChange) => {
+    hooks.snapshot = onChange;
+    onChange(initialState);
+    return () => {};
+  });
   hooks.apply.mockReset().mockResolvedValue(undefined);
   hooks.release.mockReset().mockResolvedValue(0);
   hooks.saveOrderTx.mockReset();

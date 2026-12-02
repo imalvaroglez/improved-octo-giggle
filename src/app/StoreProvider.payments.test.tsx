@@ -64,7 +64,11 @@ beforeEach(() => {
   hooks.user = { uid: "operator-a", role: "member", email: "operator-a@example.test" } as AppUser;
   hooks.load.mockReset().mockResolvedValue(state());
   hooks.register.mockReset(); hooks.fetch.mockReset();
-  hooks.subscribe.mockReset().mockImplementation((_user, callback) => { hooks.snapshot = callback; return () => {}; });
+  hooks.subscribe.mockReset().mockImplementation((_user, initialState, callback) => {
+    hooks.snapshot = callback;
+    callback(initialState);
+    return () => {};
+  });
 });
 
 describe("confirmed payment display", () => {

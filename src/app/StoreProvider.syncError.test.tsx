@@ -8,6 +8,7 @@ import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
   user: { uid: "uid-a", email: "a@example.com", role: "super_admin" as "super_admin" | "member" },
+  preferredStoreId: null as string | null,
   loadCloudState: vi.fn<() => Promise<AppState>>(),
   subscribeCloudState: vi.fn(),
   deleteEntity: vi.fn(),
@@ -45,8 +46,8 @@ vi.mock("../lib/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/storage")>();
   return {
     ...actual,
-    loadPreferredStoreId: () => null,
-    savePreferredStoreId: vi.fn(),
+    loadPreferredStoreId: () => mocks.preferredStoreId,
+    savePreferredStoreId: vi.fn((storeId: string | null) => { mocks.preferredStoreId = storeId; }),
   };
 });
 
@@ -59,6 +60,12 @@ const store: Store = {
   memberUids: ["uid-a"],
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-01-01T00:00:00.000Z",
+};
+const otherStore: Store = {
+  ...store,
+  id: "store-b",
+  name: "Tienda B",
+  slug: "tienda-b",
 };
 const testState: AppState = {
   stores: [store],
@@ -87,8 +94,12 @@ async function waitForCloudHydration() {
 describe("StoreProvider background save errors", () => {
   beforeEach(() => {
     mocks.user = { uid: "uid-a", email: "a@example.com", role: "super_admin" };
+    mocks.preferredStoreId = null;
     mocks.loadCloudState.mockResolvedValue(testState);
-    mocks.subscribeCloudState.mockReturnValue(() => {});
+    mocks.subscribeCloudState.mockImplementation((_user, initialState, onChange) => {
+      onChange(initialState);
+      return () => {};
+    });
     mocks.deleteEntity.mockReset().mockResolvedValue(undefined);
     mocks.unprojectPublicForStore.mockReset().mockResolvedValue(undefined);
     mocks.loadCloudState.mockClear();
@@ -136,6 +147,7 @@ describe("StoreProvider background save errors", () => {
     mocks.user = { uid: "uid-b", email: "b@example.com", role: "member" };
     rerender();
     await waitFor(() => expect(mocks.loadCloudState).toHaveBeenCalledTimes(2));
+    expect(mocks.loadCloudState).toHaveBeenLastCalledWith(expect.objectContaining({ uid: "uid-b" }), undefined);
     await act(async () => rejectOldWrite(new Error("permission-denied")));
     await waitFor(() => expect(result.current.syncError).toBeNull());
     expect(mocks.retainStoreEvidence).toHaveBeenCalledTimes(1);
@@ -163,7 +175,10 @@ describe("StoreProvider cloud hydration races", () => {
   beforeEach(() => {
     mocks.user = { uid: "uid-a", email: "a@example.com", role: "super_admin" };
     mocks.loadCloudState.mockReset().mockResolvedValue(testState);
-    mocks.subscribeCloudState.mockReturnValue(() => {});
+    mocks.subscribeCloudState.mockImplementation((_user, initialState, onChange) => {
+      onChange(initialState);
+      return () => {};
+    });
     mocks.deleteEntity.mockReset().mockResolvedValue(undefined);
     mocks.unprojectPublicForStore.mockReset().mockResolvedValue(undefined);
   });
@@ -219,6 +234,84 @@ describe("StoreProvider cloud hydration races", () => {
     expect(result.current.stateStatus).not.toBe("error");
     expect(result.current.syncError).toBeNull();
   });
+
+  it("clears the previous store, replaces its listener, and ignores a late snapshot after switching", async () => {
+    const productA = { id: "product-a", storeId: store.id, name: "A", category: "other" } as Product;
+    const productB = { id: "product-b", storeId: otherStore.id, name: "B", category: "other" } as Product;
+    const stateA = { ...testState, stores: [store, otherStore], activeStoreId: store.id, products: [productA] };
+    const stateB = { ...testState, stores: [store, otherStore], activeStoreId: otherStore.id, products: [productB] };
+    let resolveStoreB!: (state: AppState) => void;
+    mocks.loadCloudState.mockReset()
+      .mockResolvedValueOnce(stateA)
+      .mockImplementationOnce(() => new Promise<AppState>((resolve) => { resolveStoreB = resolve; }));
+    const stopStoreA = vi.fn();
+    const stopStoreB = vi.fn();
+    mocks.subscribeCloudState.mockReset()
+      .mockImplementationOnce((_user, initialState, onChange) => { onChange(initialState); return stopStoreA; })
+      .mockImplementationOnce((_user, initialState, onChange) => { onChange(initialState); return stopStoreB; });
+
+    const { result } = renderHook(() => useStore(), { wrapper: Wrapper });
+    await waitFor(() => expect(result.current.state.products).toMatchObject([productA]));
+    expect(mocks.subscribeCloudState.mock.calls[0][1].activeStoreId).toBe(store.id);
+    const lateStoreAUpdate = mocks.subscribeCloudState.mock.calls[0][2] as (state: AppState) => void;
+
+    act(() => result.current.setActiveStore(otherStore.id));
+    expect(result.current.state.activeStoreId).toBe(otherStore.id);
+    expect(result.current.state.products).toEqual([]);
+    await waitFor(() => expect(mocks.loadCloudState).toHaveBeenCalledTimes(2));
+    expect(stopStoreA).toHaveBeenCalledTimes(1);
+
+    await act(async () => resolveStoreB(stateB));
+    await waitFor(() => expect(result.current.state.products).toMatchObject([productB]));
+    await act(async () => lateStoreAUpdate(stateA));
+    expect(result.current.state.activeStoreId).toBe(otherStore.id);
+    expect(result.current.state.products).toMatchObject([productB]);
+    expect(mocks.subscribeCloudState.mock.calls[1][1].activeStoreId).toBe(otherStore.id);
+  });
+
+  it("ignores a slower store load after switching back to the original store", async () => {
+    const productA = { id: "product-a", storeId: store.id, name: "A", category: "other" } as Product;
+    const productB = { id: "product-b", storeId: otherStore.id, name: "B", category: "other" } as Product;
+    const stateA = { ...testState, stores: [store, otherStore], activeStoreId: store.id, products: [productA] };
+    const stateB = { ...testState, stores: [store, otherStore], activeStoreId: otherStore.id, products: [productB] };
+    let resolveStoreB!: (state: AppState) => void;
+    mocks.loadCloudState.mockReset()
+      .mockResolvedValueOnce(stateA)
+      .mockImplementationOnce(() => new Promise<AppState>((resolve) => { resolveStoreB = resolve; }))
+      .mockResolvedValueOnce(stateA);
+    mocks.subscribeCloudState.mockReset().mockImplementation((_user, initialState, onChange) => {
+      onChange(initialState);
+      return () => {};
+    });
+
+    const { result } = renderHook(() => useStore(), { wrapper: Wrapper });
+    await waitFor(() => expect(result.current.state.products).toMatchObject([productA]));
+
+    act(() => result.current.setActiveStore(otherStore.id));
+    await waitFor(() => expect(mocks.loadCloudState).toHaveBeenCalledTimes(2));
+    act(() => result.current.setActiveStore(store.id));
+    await waitFor(() => expect(mocks.loadCloudState).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(result.current.state.products).toMatchObject([productA]));
+
+    await act(async () => resolveStoreB(stateB));
+    expect(result.current.state.activeStoreId).toBe(store.id);
+    expect(result.current.state.products).toMatchObject([productA]);
+  });
+
+  it("restores the preferred store when its directory snapshot arrives before business snapshots", async () => {
+    mocks.preferredStoreId = store.id;
+    mocks.loadCloudState.mockReset().mockResolvedValue(testState);
+    mocks.subscribeCloudState.mockReset().mockImplementation((_user, initialState, publish, _onError, publishStores) => {
+      publishStores?.(initialState.stores);
+      publish(initialState);
+      return () => {};
+    });
+
+    const { result } = renderHook(() => useStore(), { wrapper: Wrapper });
+    await waitFor(() => expect(result.current.stateStatus).toBe("ready"));
+
+    expect(result.current.state.activeStoreId).toBe(store.id);
+  });
 });
 
 
@@ -229,7 +322,10 @@ describe("#489 product save vs public projection failure", () => {
     const baseline = { id: "watch", storeId: store.id, name: "Reloj prueba", category: "other", quantityOnHand: 0, createdAt: store.createdAt, updatedAt: store.updatedAt } as Product;
     mocks.user = { uid: "uid-a", email: "a@example.com", role: "super_admin" };
     mocks.loadCloudState.mockReset().mockResolvedValue({ ...testState, products: [baseline] });
-    mocks.subscribeCloudState.mockReturnValue(() => {});
+    mocks.subscribeCloudState.mockImplementation((_user, initialState, onChange) => {
+      onChange(initialState);
+      return () => {};
+    });
     mocks.saveProduct.mockReset().mockRejectedValueOnce(new Error("permission-denied"));
     mocks.upsertPublicProduct.mockReset();
     const { result } = renderHook(() => useStore(), { wrapper: Wrapper });
@@ -247,7 +343,10 @@ describe("#489 product save vs public projection failure", () => {
     let shelf = 0;
     mocks.user = { uid: "uid-a", email: "a@example.com", role: "super_admin" };
     mocks.loadCloudState.mockReset().mockResolvedValue({ ...testState, products: [baseline] });
-    mocks.subscribeCloudState.mockReturnValue(() => {});
+    mocks.subscribeCloudState.mockImplementation((_user, initialState, onChange) => {
+      onChange(initialState);
+      return () => {};
+    });
     mocks.saveProduct.mockReset().mockImplementation(async (base: Product, next: Product) => {
       // Same delta contract as the real transaction; replay would inflate 1→2.
       shelf += (next.quantityOnHand ?? 0) - (base.quantityOnHand ?? 0);
@@ -265,7 +364,7 @@ describe("#489 product save vs public projection failure", () => {
     const retry = result.current.syncError!.retry;
     // Another session publishes a second product before this failure is retried.
     const added = { ...baseline, id: "watch-b", name: "Otra pieza" };
-    const publish = mocks.subscribeCloudState.mock.calls[mocks.subscribeCloudState.mock.calls.length - 1][1];
+    const publish = mocks.subscribeCloudState.mock.calls[mocks.subscribeCloudState.mock.calls.length - 1][2];
     await act(async () => publish({ ...testState, products: [{ ...baseline, quantityOnHand: 1 }, added] }));
     await waitFor(() => expect(result.current.state.products).toHaveLength(2));
     await act(async () => retry());

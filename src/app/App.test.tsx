@@ -26,7 +26,10 @@ vi.mock("./firebase/firestoreData", async (importOriginal) => {
   return {
     ...actual,
     loadCloudState: mocks.loadCloudState,
-    subscribeCloudState: vi.fn(() => () => {}),
+    subscribeCloudState: vi.fn((_user: unknown, initialState: AppState, publish: (state: AppState) => void) => {
+      publish(initialState);
+      return () => {};
+    }),
     saveEntity: vi.fn(async () => {}),
     projectPublicForStore: vi.fn(async () => {}),
   };

@@ -17,6 +17,27 @@ const mocks = vi.hoisted(() => ({
   saveProduct: vi.fn(),
 }));
 
+function stateForSelectedStore(state: AppState, activeStoreId: string | null): AppState {
+  const forStore = <T extends { storeId: string }>(items: T[]) => items.filter((item) => item.storeId === activeStoreId);
+  return {
+    ...state,
+    activeStoreId,
+    products: forStore(state.products),
+    categories: forStore(state.categories),
+    suppliers: forStore(state.suppliers),
+    purchases: forStore(state.purchases),
+    customers: forStore(state.customers),
+    orders: forStore(state.orders),
+    expenses: forStore(state.expenses),
+    supplierLinks: forStore(state.supplierLinks ?? []),
+    rankingConfirmations: forStore(state.rankingConfirmations ?? []),
+    points: forStore(state.points),
+    pointEntries: forStore(state.pointEntries),
+    pointOperations: forStore(state.pointOperations),
+    pointExhibitors: forStore(state.pointExhibitors),
+  };
+}
+
 vi.mock("../../app/firebase/AuthProvider", () => ({
   useAuth: () => ({ user: mocks.user, authReady: true, enabled: true, error: null, signOut: async () => {} }),
 }));
@@ -25,7 +46,10 @@ vi.mock("../../app/firebase/firestoreData", async (importOriginal) => {
   return {
     ...actual,
     loadCloudState: mocks.loadCloudState,
-    subscribeCloudState: vi.fn(() => () => {}),
+    subscribeCloudState: vi.fn((_user: unknown, initialState: AppState, publish: (state: AppState) => void) => {
+      publish(stateForSelectedStore(mocks.state ?? initialState, initialState.activeStoreId));
+      return () => {};
+    }),
     saveEntity: vi.fn(async () => {}),
     // #373: product saves persist through the concurrent-preserving tx; in
     // unit tests it behaves as a passthrough of the incoming product.
@@ -38,7 +62,19 @@ vi.mock("../../app/firebase/firestoreData", async (importOriginal) => {
 // Mount the real provider with an explicit authenticated cloud-state mock.
 function withState(state: AppState) {
   mocks.state = state;
-  mocks.loadCloudState.mockImplementation(async () => state);
+  mocks.loadCloudState.mockImplementation(async (_user: unknown, requestedStoreId?: string | null) => {
+    const activeStoreId = requestedStoreId === null
+      ? null
+      : requestedStoreId && state.stores.some((store) => store.id === requestedStoreId)
+        ? requestedStoreId
+        : state.activeStoreId ?? state.stores[0]?.id ?? null;
+    const selected = stateForSelectedStore(state, activeStoreId);
+    return {
+      ...selected,
+      products: [], categories: [], suppliers: [], purchases: [], customers: [], orders: [], expenses: [],
+      supplierLinks: [], rankingConfirmations: [], points: [], pointEntries: [], pointOperations: [], pointExhibitors: [],
+    };
+  });
   return ({ children }: { children: ReactNode }) => <StoreProvider><ToastProvider>{children}</ToastProvider></StoreProvider>;
 }
 
@@ -338,6 +374,7 @@ describe("CatalogScreen filtro por categoría real", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cambiar tienda" }));
     fireEvent.click(screen.getByRole("button", { name: "Cambiar tienda" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Por surtir" })).toBeTruthy());
     expect(screen.getByRole("button", { name: "Por surtir" }).getAttribute("aria-pressed")).toBe("false");
   });
 });

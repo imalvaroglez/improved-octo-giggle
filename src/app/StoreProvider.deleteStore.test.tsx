@@ -7,7 +7,11 @@ import type { AppState, Store, Product, Order } from "../types";
 const mocks = vi.hoisted(() => ({
   user: { uid: "fer375", email: "fer375@test.mx", role: "member" as const },
   loadCloudState: vi.fn(),
-  subscribeCloudState: vi.fn(() => () => {}),
+  subscribeCloudState: vi.fn((...args: unknown[]) => {
+    const publish = args[2] as ((state: AppState) => void) | undefined;
+    publish?.(args[1] as AppState);
+    return () => {};
+  }),
   deleteEntity: vi.fn(async () => {}),
   unprojectPublicForStore: vi.fn(async () => {}),
   retainStoreEvidence: vi.fn(async () => {}),
