@@ -21,6 +21,12 @@ Estas asignaciones son la preferencia vigente del PO, no una restricción de mod
 
 Development puede delegar diseño, tareas independientes y revisión de Código cuando ayude. Aclara responsabilidades y evita dos implementadores simultáneos sobre los mismos archivos. Si la plataforma no permite un revisor separado, usa otra sesión; no presentes dos perspectivas del mismo agente como independientes y deja la limitación explícita.
 
+## Entornos de Testing
+
+Para misiones de operadora, pruebas integrales y regresiones entre módulos, Testing prefiere Firebase conectado en `store-os-dev` y la tienda permanente Olivia QA, preparada con datos sintéticos representativos, historial comercial y escenarios complejos reutilizables. Los emuladores se reservan principalmente para TDD, CI, pruebas deterministas, concurrencia controlada y pruebas de volumen. La validación recorre ciclos comerciales completos y verifica efectos en dinero, inventario, obligaciones e historial. Conserva privacidad, aislamiento de producción, compatibilidad de versiones y estructura entre ambientes y cero costos; ningún dato sintético se copia a producción.
+
+Las consultas del tablero y de GitHub deben paginar resultados completos: GraphQL hasta `hasNextPage=false`, REST con `--paginate` o enlaces `Link`. Para `gh project item-list`, fija `--limit` con `items.totalCount` de `gh project view` y coteja el total devuelto; una respuesta truncada o que alcance el límite no acredita una consulta completa. Descubre los IDs actuales desde la API antes de usarlos.
+
 ## Contrato de entrega en la issue
 
 El Tech Lead debe escribir o refinar la issue hasta que una sesión nueva de desarrollo **y otra de QA**, sin haber participado en el descubrimiento, puedan trabajar correctamente sin reconstruir la conversación original.

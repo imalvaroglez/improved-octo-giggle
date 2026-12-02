@@ -89,6 +89,14 @@ release destination:
 - **Data is never promoted.** Test data and seeds stay in dev
   (`scripts/seed-dev.cjs`, which aborts unless `projectId === 'store-os-dev'`).
   Production is never seeded.
+- **Testing environment preference:** use connected `store-os-dev` and the
+  permanent Olivia QA store for operator missions, end-to-end/integrated
+  checks, and cross-module regressions. Olivia QA uses representative synthetic
+  data, commercial history, and reusable complex scenarios. Emulators are
+  primarily for TDD, CI, deterministic checks, controlled concurrency, and
+  volume. Testing covers complete commercial cycles and their effects on money,
+  inventory, obligations, and history. Preserve privacy, version/structure
+  compatibility, production isolation, and zero cost; keep all test data in dev.
 
 Every Firebase CLI command that can choose a project must specify its target.
 `.firebaserc` defaults to `store-os-dev`; no project or emulator namespace is

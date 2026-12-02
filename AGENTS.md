@@ -24,6 +24,8 @@ Para cambios de producto: un cambio = una rama desde `main` = un draft PR. La is
 
 El [README del tablero Store OS](https://github.com/users/imalvaroglez/projects/1) gobierna la cola. Usa el Status nativo: **Pendientes → Por iniciar → En progreso → Testing → Por liberar → Done**. Development mueve a Testing al cumplir su Definition of Done. Testing devuelve bloqueantes a En progreso y promueve aprobados a Por liberar. Release registra la publicación verificada y cierra la historia. Los defectos posteriores se trabajan en issues nuevas. Usa `gh project` / `gh issue` para consultar y actualizar el tablero.
 
+Las consultas de Projects, issues, PRs, ejecuciones y jobs deben recorrer todas las páginas. En GraphQL sigue `pageInfo.endCursor` hasta `hasNextPage=false`; en REST usa `--paginate` o sigue `Link`. `gh project item-list` limita por defecto a 30: fija `--limit` según `items.totalCount` de `gh project view` y comprueba que el número devuelto coincida. Si la respuesta alcanza un límite o los conteos difieren, trátala como incompleta y continúa la paginación; no informes un resultado completo. Descubre IDs y campos desde la respuesta actual.
+
 La autorización permanente del PO (2026-11-08) para merge y liberación requiere aprobación independiente, CI completo en verde, compuertas explícitas, release guard (versión y notas) y verificación de producción por GitHub Actions. Todo merge se hace por PR. El trabajo de desarrollo excluye operaciones sobre datos productivos.
 
 ## Memoria técnica y reflexiones editoriales
@@ -67,6 +69,8 @@ Para validar la interfaz, las rutas y el flujo público usa el build de producci
 - Los únicos IDs de proyecto Firebase permitidos en el repositorio son `store-os-dev` y `store-os-f7cf8`; cualquier otro destino bloquea el cambio.
 - Todo desarrollo conectado, prueba contra emuladores y Preview usa el ID `store-os-dev`.
 - Los emuladores usan ese mismo ID y el bucket de dev, pero todos sus servicios apuntan a `127.0.0.1`; no se crea otro proyecto ni namespace para el trabajo local.
+- Para misiones de operadora, pruebas integrales y regresiones entre módulos, Testing prefiere Firebase conectado en `store-os-dev` y la tienda permanente Olivia QA, con datos sintéticos representativos, historial comercial y escenarios complejos reutilizables. Los emuladores se reservan principalmente para TDD, CI, pruebas deterministas, concurrencia controlada y volumen. Testing recorre ciclos comerciales completos y comprueba efectos en dinero, inventario, obligaciones e historial.
+- Mantén privacidad, aislamiento absoluto de producción, compatibilidad de versiones y estructura entre ambientes, y cero costos. Los datos de Olivia QA son sintéticos y permanecen en dev; nunca siembres, copies ni operes datos de prueba en producción.
 - `.firebaserc` deja `store-os-dev` como proyecto predeterminado. Todo comando Firebase que permita elegir proyecto debe indicar el destino explícitamente; los comandos de desarrollo apuntan a `store-os-dev`.
 - Producción (`store-os-f7cf8`) recibe releases vía CI, salvo la excepción Sev-1 documentada. El trabajo de desarrollo nunca ejecuta operaciones de datos contra producción.
 
