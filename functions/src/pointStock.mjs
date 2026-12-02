@@ -275,11 +275,29 @@ export const withdrawFromPoint = onCall(
     const db = getFirestore();
     await requireOperator(db, storeId, req.auth);
 
+    // #617 r2 (revisión): the idempotent retry must prove the SAME store,
+    // point AND load — finding `reti_${intentId}` alone blessed a different
+    // quantity as «already withdrawn» (repro: 1 pieza, reintento con qty 2).
+    const withdrawPayload = JSON.stringify({
+      lines: lines.map((line) => [line.productId, line.variantId ?? "", line.qty]),
+    });
+
     const opId = `reti_${intentId}`;
     return db.runTransaction(async (tx) => {
       const opRef = db.collection("pointOperations").doc(opId);
       const saved = await tx.get(opRef);
       if (saved.exists) {
+        if (saved.get("storeId") !== storeId || saved.get("pointId") !== pointId) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
+        // Ops written before intentPayload existed reconstruct it from their
+        // own lines — same canonical form as the request above.
+        const stored = saved.get("intentPayload") ?? JSON.stringify({
+          lines: (saved.get("lines") ?? []).map((line) => [line.productId, line.variantId ?? "", line.qty]),
+        });
+        if (stored !== withdrawPayload) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
         return { withdrawn: false, alreadyWithdrawn: true, units: saved.get("units") };
       }
       await readPoint(tx, db, storeId, pointId);
@@ -390,6 +408,7 @@ export const withdrawFromPoint = onCall(
         pointId,
         kind: "retiro",
         intentionId: intentId,
+        intentPayload: withdrawPayload,
         lines,
         entryAllocations: [...consumption.entries()].map(([entryId, quantity]) => ({ entryId, quantity })),
         units,

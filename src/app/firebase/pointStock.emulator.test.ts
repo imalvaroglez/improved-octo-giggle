@@ -389,4 +389,32 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un
       expect(foreignEntries.size).toBe(0);
     });
   });
+
+  it("#617 r2 — la repetición de un RETIRO comprueba tienda, punto y carga (repro Testing: qty distinta bendecida)", async () => {
+    const withdraw = (qty: number, storeId = "pt-store", pointId = PT3) => callStock(operator.app, "withdrawFromPoint", {
+      storeId, pointId, intentId: "ret-617",
+      lines: [{ productId: "p1", qty }],
+    });
+    // Retiro inicial de 1 pieza (la carga surtida arriba deja 2 en el punto).
+    expect((await withdraw(1)).data).toMatchObject({ withdrawn: true, units: 1 });
+    // Reintento FIEL de la misma carga: idempotente.
+    expect((await withdraw(1)).data).toMatchObject({ withdrawn: false, alreadyWithdrawn: true, units: 1 });
+    // repro del revisor: MISMO intento con cantidad DISTINTA (2) se bendecía
+    // como «ya retirado»; debe rechazarse sin exponer ni escribir nada.
+    await expect(withdraw(2)).rejects.toMatchObject({ code: "functions/already-exists" });
+    // Desde OTRO punto de la tienda y desde OTRA tienda: rechazo, nunca datos ajenos.
+    await expect(withdraw(1, "pt-store", PT3_OTHER)).rejects.toMatchObject({ code: "functions/already-exists" });
+    await expect(withdraw(1, OTHER_STORE, PT3_OTHER_STORE)).rejects.toMatchObject({ code: "functions/already-exists" });
+    // El almacén sólo recibió las 2 piezas del retiro real; las cargas
+    // rechazadas no movieron nada.
+    await env3.withSecurityRulesDisabled(async (ctx) => {
+      const product = await ctx.firestore().collection("products").doc("p1").get();
+      // El surtido de la prueba anterior sacó 2 del almacén y el retiro real
+      // devolvió 1: el reintento infiel y los ajenos no devolvieron nada más.
+      const entries = await ctx.firestore().collection("pointEntries").where("pointId", "==", PT3).get();
+      const consumed = entries.docs.reduce((sum, entry) => sum + (entry.get("consumedQty") ?? 0), 0);
+      expect(consumed).toBe(1);
+      expect(product.get("quantityOnHand")).toBe(5); // 6 − 2 surtidas + 1 devuelta
+    });
+  });
 });
