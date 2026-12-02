@@ -65,7 +65,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={api}>
       {children}
-      <div className="fixed inset-x-0 bottom-0 z-60 flex flex-col items-center gap-2 p-4 md:items-end pointer-events-none">
+      {/* #664: the stack lives in the band the shell already reserves BELOW
+          content and ABOVE the fixed nav (--bottom-nav-height includes the
+          safe area) — an aviso informs, never covers the operator's actions
+          or the navigation. Desktop keeps the bottom-end corner. */}
+      <div className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] z-60 flex flex-col items-center gap-2 p-4 md:items-end md:bottom-0 pointer-events-none">
         {toasts.map((t) => (
           <Toast key={t.id} item={t} onClose={() => remove(t.id)} />
         ))}
