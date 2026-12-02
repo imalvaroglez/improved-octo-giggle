@@ -437,7 +437,7 @@ type StoreContextValue = {
   /** #279 QA (MAYOR-3): classify (or reclassify) a received purchase's
    * payment method — the only edit received evidence allows besides
    * saleCostAdjustments (rules-enforced). */
-  classifyPurchasePayment: (purchase: Purchase, paymentMethod: PurchasePaymentMethod | undefined) => Promise<void>;
+  classifyPurchasePayment: (purchase: Purchase, classification: { paymentMethod?: PurchasePaymentMethod; ticketPaymentMethods: Record<string, PurchasePaymentMethod> }) => Promise<Purchase>;
   /**
    * Bulk-create private draft products and save the purchase that links them
    * in one atomic commit (cloud-only: the PDF import flow requires cloud).
@@ -1301,9 +1301,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       dispatch({ type: "DELETE_SUPPLIER", supplierId });
       await deleteEntity(currentUser, "suppliers", supplierId);
     },
-    classifyPurchasePayment: async (purchase, paymentMethod) => {
-      await persistEntity("purchases", { ...purchase, paymentMethod, updatedAt: nowIso() } as unknown as { id: string } & Record<string, unknown>);
-      dispatch({ type: "REPLACE_CLOUD_STATE", state: { ...state, purchases: state.purchases.map((existing) => (existing.id === purchase.id ? { ...existing, paymentMethod, updatedAt: nowIso() } : existing)) } });
+    classifyPurchasePayment: async (purchase, classification) => {
+      // #558: payment classification only — the per-ticket overlay is the
+      // report-only field the rules accept on RECEIVED evidence (MAYOR-3
+      // extension): date, costs, stock, tickets and append-only evidence stay
+      // byte-identical; nothing here can touch inventory.
+      const built: Purchase = {
+        ...purchase,
+        paymentMethod: classification.paymentMethod,
+        ticketPaymentMethods: classification.ticketPaymentMethods,
+        updatedAt: nowIso(),
+      };
+      await persistEntity("purchases", built as unknown as { id: string } & Record<string, unknown>);
+      dispatch({ type: "UPDATE_PURCHASE", purchase: built });
+      return built;
     },
     upsertPurchase: async (purchase, expectedRevision, baseline) => {
       requireAuthenticatedUser();
