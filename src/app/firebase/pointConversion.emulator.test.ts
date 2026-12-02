@@ -359,7 +359,7 @@ async function convertR2(app: import("firebase/app").FirebaseApp, data: Record<s
   return httpsCallable(fns, "convertOrderToFirstSurtido")(data);
 }
 
-describe("#568 r2 — confirmación e idempotencia con identidad (callables)", () => {
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#568 r2 — confirmación e idempotencia con identidad (callables)", () => {
   let r2env: RulesTestEnvironment;
   let op: { app: import("firebase/app").FirebaseApp; uid: string };
   let opA: { app: import("firebase/app").FirebaseApp; uid: string };
