@@ -137,6 +137,27 @@ Before claiming "done" or "ready," validate these **in a real browser**, not by 
 - Verify private data is hidden (costs, members, customer info not in public view)
 - Mobile viewport smoke test (tap targets ≥ ~40px, inputs ≥ 16px, no iOS zoom)
 
+For every new or changed interface, include the affected task in the independent
+QA run and record evidence for:
+
+- WCAG 2.2 AA contrast: at least 4.5:1 for normal text and 3:1 for applicable
+  non-text controls, meaningful icons, and focus indicators. Check the actual
+  theme and states changed; do not infer contrast from token names.
+- Keyboard order and visible focus across the whole interactive target. Status
+  must remain understandable without color, and focus must not be hidden by a
+  fixed bar or notice.
+- Re-activating the selected navigation tab returns its content to the top.
+  Notices remain readable and dismissible without covering actions or
+  navigation at mobile and desktop sizes.
+- Distinct outcomes for leaving a view, discarding an unsaved capture, and
+  cancelling a business operation. Verify that labels and feedback identify
+  the actual outcome.
+
+When an issue sets synthetic collection sizes, execute its listed sizes with
+emulators or isolated synthetic data. Record the observed reads, loading and
+navigation behavior, and any limitations. Never use production data or present
+validation targets as commercial limits.
+
 > "I see the route handler exists" is **not** validation. Click through the UI.
 
 ## 7. Failure protocol
