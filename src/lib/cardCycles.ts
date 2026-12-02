@@ -46,12 +46,18 @@ export type CardCycle = {
   personalCents: number;
   /** Real payments applied to this cycle (FIFO, oldest cycle first). */
   paymentsCents: number;
-  /** businessCharged − payments, clamped at 0. */
+  /** max(businessCharged, confirmed statement business) − payments, clamped
+   * at 0. The CONFIRMED business total governs the reserve (#632 r2): while
+   * the missing tickets are identified the reserve keeps the confirmed
+   * amount — identifying them later NEVER duplicates it (max, not sum). */
   pendingCents: number;
   /** Fer's confirmed statement business total, when present. */
   statementBusinessCents: number | null;
-  /** statement − businessCharged − personal: the UNCLASSIFIED remainder —
-   * never a debt, never personal. Null while unconfirmed. */
+  /** statement − businessCharged − personal, SIGNED (#632 r2): the
+   * UNCLASSIFIED remainder — never a debt, never personal. Positive =
+   * confirmed business still missing its tickets; negative = registered
+   * tickets EXCEED the confirmed statement (review). Null while
+   * unconfirmed. */
   unclassifiedCents: number | null;
 };
 
@@ -104,8 +110,13 @@ export function cardObligations(input: {
     .sort((a, b) => (a.period < b.period ? -1 : 1))
     .map((bucket) => {
       const businessCharged = bucket.purchases + bucket.expenses;
+      const confirmation = confirmations.get(bucket.period);
+      const statement = typeof confirmation?.businessCents === "number" ? confirmation.businessCents : null;
+      // #632 r2: the reserve covers the CONFIRMED business total when it is
+      // higher; the identified tickets govern when it is lower.
+      const obligationBase = statement !== null ? Math.max(businessCharged, statement) : businessCharged;
       let applied = 0;
-      let need = businessCharged;
+      let need = obligationBase;
       while (need > 0 && paymentIndex < sortedPayments.length) {
         const take = Math.min(need, paymentRemaining);
         applied += take;
@@ -116,8 +127,6 @@ export function cardObligations(input: {
           paymentRemaining = sortedPayments[paymentIndex]?.cents ?? 0;
         }
       }
-      const confirmation = confirmations.get(bucket.period);
-      const statement = typeof confirmation?.businessCents === "number" ? confirmation.businessCents : null;
       return {
         period: bucket.period,
         businessChargedCents: businessCharged,
@@ -125,11 +134,14 @@ export function cardObligations(input: {
         expensesCents: bucket.expenses,
         personalCents: bucket.personal,
         paymentsCents: applied,
-        pendingCents: Math.max(0, businessCharged - applied),
+        pendingCents: Math.max(0, obligationBase - applied),
         statementBusinessCents: statement,
-        unclassifiedCents: statement === null ? null : Math.max(0, statement - businessCharged - bucket.personal),
+        unclassifiedCents: statement === null ? null : statement - businessCharged - bucket.personal,
       };
-    });
+    })
+    // #632 r2 (UX): the operator reads the RECENT cycles first — FIFO still
+    // consumes payments oldest-first above; only the list order flips.
+    .sort((a, b) => (a.period < b.period ? 1 : -1));
 
   const pendingObligationCents = cycles.reduce((sum, cycle) => sum + cycle.pendingCents, 0);
   const unclassifiedTotalCents = cycles.every((cycle) => cycle.unclassifiedCents === null)
@@ -137,6 +149,12 @@ export function cardObligations(input: {
     : cycles.reduce((sum, cycle) => sum + (cycle.unclassifiedCents ?? 0), 0);
   if (unclassifiedTotalCents !== null && unclassifiedTotalCents > 0) {
     notes.push("La diferencia sin clasificar del estado compartido no es deuda de la tienda ni gasto personal: queda visible para revisión.");
+  }
+  if (unclassifiedTotalCents !== null && unclassifiedTotalCents < 0) {
+    notes.push("Los tickets de negocio registrados superan el estado confirmado: revisa el periodo antes de reservar.");
+  }
+  if (cycles.some((cycle) => cycle.statementBusinessCents !== null && cycle.statementBusinessCents > cycle.businessChargedCents + cycle.personalCents)) {
+    notes.push("La reserva conserva el importe de negocio confirmado; identificar los tickets después no lo duplica.");
   }
   if (pendingObligationCents > 0) {
     notes.push("La prioridad del negocio es cubrir las obligaciones pendientes antes de autorizar un reparto.");

@@ -3,7 +3,8 @@ import { Button, Card, Dialog, Money, StatRow, TextField, useToast } from "../..
 import { useStore } from "../../app/StoreProvider";
 import { positionOfStore, PURCHASE_PAYMENT_METHOD_LABEL } from "./position";
 import { cardObligations, distributionAvailability } from "../../lib/cardCycles";
-import { loadCloseReconciliations } from "../../app/firebase/firestoreData";
+import { loadCloseReconciliations, loadStoreProfitDistributions } from "../../app/firebase/firestoreData";
+import { pendingDistributionCents, type ProfitDistributionDoc } from "../../lib/profitDistribution";
 import type { CloseReconciliationDoc } from "../../lib/collectionReconciliation";
 import { todayIso } from "../../lib/dates";
 import { parseAmount } from "../../lib/money";
@@ -28,6 +29,9 @@ export function FinancialPositionCard() {
   // #632: reconciliations feed the card cycles (personal charges + the
   // confirmed business statement per period).
   const [reconciliations, setReconciliations] = useState<CloseReconciliationDoc[] | null>(null);
+  // #632 r2: the store's repartos — committed funds reduce what may be
+  // distributed (an authorized-but-unpaid distribution is NOT free cash).
+  const [storeDistributions, setStoreDistributions] = useState<Array<ProfitDistributionDoc & { id: string }> | null>(null);
   const [amountText, setAmountText] = useState("");
   const [date, setDate] = useState(todayIso());
   const [note, setNote] = useState("");
@@ -47,6 +51,9 @@ export function FinancialPositionCard() {
     loadCloseReconciliations(activeStore.id)
       .then((docs) => { if (alive) setReconciliations(docs); })
       .catch(() => { if (alive) setReconciliations([]); });
+    loadStoreProfitDistributions(activeStore.id)
+      .then((docs) => { if (alive) setStoreDistributions(docs); })
+      .catch(() => { if (alive) setStoreDistributions([]); });
     return () => { alive = false; };
   }, [activeStore?.id]);
 
@@ -91,10 +98,22 @@ export function FinancialPositionCard() {
       .filter((doc_) => typeof doc_.cardStatement?.businessCents === "number")
       .map((doc_) => ({ period: doc_.period, businessCents: doc_.cardStatement!.businessCents })),
   });
+  // #632 r2 (hallazgo de revisión): transfers Fer linked to a reparto in her
+  // reconciliations PAY that distribution; everything authorized but unpaid
+  // stays committed — the SAME limit the Reparto screen shows.
+  const paidCentsByDistribution: Record<string, number> = {};
+  for (const doc_ of reconciliations ?? []) {
+    for (const transfer of doc_.priorDistributionTransfers ?? []) {
+      if (!transfer.distributionId) continue;
+      paidCentsByDistribution[transfer.distributionId] = (paidCentsByDistribution[transfer.distributionId] ?? 0) + transfer.amountCents;
+    }
+  }
+  const committedCents = pendingDistributionCents(storeDistributions ?? [], paidCentsByDistribution);
   const availability = position
     ? distributionAvailability({
         registeredCashCents: position.registeredCashCents,
         pendingCardObligationCents: cycles.pendingObligationCents,
+        pendingDistributionCents: committedCents,
       })
     : null;
 
@@ -193,7 +212,7 @@ export function FinancialPositionCard() {
                 <span className="tnum text-on-surface-soft">
                   negocio {formatMoneyExact(cycle.businessChargedCents / 100)} · pagado {formatMoneyExact(cycle.paymentsCents / 100)} ·{" "}
                   <span className={cycle.pendingCents > 0 ? "text-danger" : ""}>pendiente {formatMoneyExact(cycle.pendingCents / 100)}</span>
-                  {cycle.unclassifiedCents !== null && cycle.unclassifiedCents > 0 ? ` · sin clasificar ${formatMoneyExact(cycle.unclassifiedCents / 100)}` : ""}
+                  {cycle.unclassifiedCents !== null && cycle.unclassifiedCents !== 0 ? ` · sin clasificar ${formatMoneyExact(cycle.unclassifiedCents / 100)}` : ""}
                 </span>
               </div>
             ))}
@@ -211,6 +230,16 @@ export function FinancialPositionCard() {
             ))}
           </ul>
         </div>
+      )}
+      {/* #632 r2: with no card cycles the availability line only matters when
+          something restricts (committed repartos) — a fresh store stays
+          clean, a restricted one never shows a false «todo libre». */}
+      {position && availability && cycles.cycles.length === 0 && availability.restrictions.length > 0 && (
+        <p className="mt-2 text-xs text-on-surface-soft">
+          Caja registrada {formatMoneyExact(availability.availableBeforeObligationsCents / 100)} · para repartir se sugiere hasta{" "}
+          <span className="font-semibold text-ink">{formatMoneyExact(availability.suggestedMaxDistributionCents / 100)}</span>
+          {availability.restrictions.length > 0 ? ` — ${availability.restrictions.join(" ")}` : ""}
+        </p>
       )}
       {payOpen && (
         <Dialog open onClose={() => setPayOpen(false)} title="Pago de tarjeta">

@@ -6,16 +6,22 @@ import {
   accumulatedLossBefore,
   latestClosePerPeriod,
   buildProfitDistributionDoc,
+  pendingDistributionCents,
   proposeDistribution,
   type ProfitDistributionDoc,
 } from "../../lib/profitDistribution";
 import type { CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import { cardObligations, distributionAvailability } from "../../lib/cardCycles";
+import { positionOfStore } from "../financial/position";
 import {
   authorizeProfitDistribution,
+  loadCloseReconciliations,
   loadClosesForStore,
   loadProfitDistributions,
+  loadStoreProfitDistributions,
 } from "../../app/firebase/firestoreData";
 import { useStore } from "../../app/StoreProvider";
+import type { CloseReconciliationDoc } from "../../lib/collectionReconciliation";
 
 // #459 — REPARTO DE UTILIDADES (real): sobre un periodo CERRADO (#458).
 // Resumen disponible por resultados, autorización exclusiva de la dueña del
@@ -48,7 +54,7 @@ function periodLabel(period: string): string {
 }
 
 export function ProfitDistributionScreen() {
-  const { activeStore, draftOwnerId } = useStore();
+  const { state, payments, financial, loadFinancialPosition, activeStore, draftOwnerId } = useStore();
   const [closes, setCloses] = useState<Array<CloseSnapshotDoc & { id: string }>>([]);
   const [distributions, setDistributions] = useState<Array<ProfitDistributionDoc & { id: string }>>([]);
   const [period, setPeriod] = useState<string>("");
@@ -91,6 +97,27 @@ export function ProfitDistributionScreen() {
     return () => { alive = false; };
   }, [activeStore?.id, period]);
 
+  // #632 r2: the SAME liquidity view Inicio shows — committed funds and card
+  // obligations must be visible HERE, where the money is authorized, not only
+  // on the position card. Read-once loads; no listeners.
+  const [storeDistributions, setStoreDistributions] = useState<Array<ProfitDistributionDoc & { id: string }>>([]);
+  const [reconciliations, setReconciliations] = useState<CloseReconciliationDoc[]>([]);
+  useEffect(() => {
+    if (activeStore && financial.status === "idle") void loadFinancialPosition();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeStore?.id, financial.status]);
+  useEffect(() => {
+    let alive = true;
+    if (!activeStore) return;
+    loadStoreProfitDistributions(activeStore.id)
+      .then((docs) => { if (alive) setStoreDistributions(docs); })
+      .catch(() => { if (alive) setStoreDistributions([]); });
+    loadCloseReconciliations(activeStore.id)
+      .then((docs) => { if (alive) setReconciliations(docs); })
+      .catch(() => { if (alive) setReconciliations([]); });
+    return () => { alive = false; };
+  }, [activeStore?.id]);
+
   const close = useMemo(() => closes.find((c) => c.period === period) ?? null, [closes, period]);
   const isOwner = !!activeStore?.ownerUid && activeStore.ownerUid === draftOwnerId;
 
@@ -108,6 +135,56 @@ export function ProfitDistributionScreen() {
       proposedAmountCents: cents(amountText),
     });
   }, [close, lossBefore, amountText]);
+
+  // #632 r2: liquidity/obligations derived from the SAME evidence as Inicio.
+  const liquidity = useMemo(() => {
+    if (!activeStore || financial.status !== "ready" || !financial.activatedAt) return null;
+    const storePurchases = state.purchases.filter((purchase) => purchase.storeId === activeStore.id);
+    const storeExpenses = state.expenses.filter((expense) => expense.storeId === activeStore.id);
+    const position = positionOfStore({
+      activatedAt: financial.activatedAt,
+      storeId: activeStore.id,
+      payments,
+      purchases: storePurchases,
+      expenses: storeExpenses,
+      cardPayments: financial.cardPayments,
+      pointOperations: state.pointOperations ?? [],
+    });
+    const activatedDay = financial.activatedAt.slice(0, 10);
+    const onOrAfterActivation = (date: string) => date.slice(0, 10) >= activatedDay;
+    const cycles = cardObligations({
+      charges: [
+        ...storePurchases.filter((purchase) => onOrAfterActivation(purchase.date)).map((purchase) => ({ date: purchase.date, cents: Math.round(purchase.totalConfirmed * 100), kind: "purchase" as const, paymentMethod: purchase.paymentMethod })),
+        ...storeExpenses.filter((expense) => onOrAfterActivation(expense.date)).map((expense) => ({ date: expense.date, cents: Math.round(expense.amount * 100), kind: "expense" as const, paymentMethod: expense.paymentMethod })),
+      ],
+      cardPayments: financial.cardPayments.filter((payment) => onOrAfterActivation(payment.date)).map((payment) => ({ date: payment.date, cents: payment.amountCents })),
+      personalCharges: reconciliations.flatMap((doc_) => (doc_.personalCardCharges ?? []).filter((charge) => onOrAfterActivation(charge.date)).map((charge) => ({ date: charge.date, cents: charge.amountCents }))),
+      statementConfirmations: reconciliations
+        .filter((doc_) => typeof doc_.cardStatement?.businessCents === "number")
+        .map((doc_) => ({ period: doc_.period, businessCents: doc_.cardStatement!.businessCents })),
+    });
+    const paidCentsByDistribution: Record<string, number> = {};
+    for (const doc_ of reconciliations) {
+      for (const transfer of doc_.priorDistributionTransfers ?? []) {
+        if (!transfer.distributionId) continue;
+        paidCentsByDistribution[transfer.distributionId] = (paidCentsByDistribution[transfer.distributionId] ?? 0) + transfer.amountCents;
+      }
+    }
+    const committedCents = pendingDistributionCents(storeDistributions, paidCentsByDistribution);
+    return {
+      registeredCashCents: position.registeredCashCents,
+      pendingCardObligationCents: cycles.pendingObligationCents,
+      committedCents,
+      view: distributionAvailability({
+        registeredCashCents: position.registeredCashCents,
+        pendingCardObligationCents: cycles.pendingObligationCents,
+        pendingDistributionCents: committedCents,
+      }),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeStore?.id, financial.status, financial.activatedAt, financial.cardPayments, state.purchases, state.expenses, state.pointOperations, payments, reconciliations, storeDistributions]);
+  const suggestedMax = liquidity?.view.suggestedMaxDistributionCents ?? null;
+  const excessOverSuggested = review && suggestedMax !== null && review.amountCents > suggestedMax ? review.amountCents - suggestedMax : 0;
 
   if (!activeStore) return null;
 
@@ -130,6 +207,7 @@ export function ProfitDistributionScreen() {
   const baseCents = proposal?.baseCents ?? 0;
   const maxPending = Math.max(0, baseCents - alreadyAuthorized);
   const proposalSplit = proposal?.split;
+
 
   return (
     <Screen>
@@ -172,9 +250,38 @@ export function ProfitDistributionScreen() {
               <span className="tnum">{money(maxPending)}</span>
             </div>
           </div>
-          <p className="mt-2 text-xs text-on-surface-soft">
-            Liquidez y obligaciones: no confirmadas — este máximo NO es efectivo para retirar sin conciliación de caja (#279).
-          </p>
+          {liquidity ? (
+            <div className="mt-3 border-t border-rule pt-2 space-y-1">
+              <p className="text-xs font-semibold text-ink">Liquidez y obligaciones (mismas cifras que Inicio)</p>
+              <div className="flex items-baseline justify-between text-xs">
+                <span className="text-on-surface-soft">Caja registrada</span>
+                <span className="tnum">{money(liquidity.registeredCashCents)}</span>
+              </div>
+              <div className="flex items-baseline justify-between text-xs">
+                <span className="text-on-surface-soft">Obligación de tarjeta pendiente</span>
+                <span className="tnum">{money(liquidity.pendingCardObligationCents)}</span>
+              </div>
+              <div className="flex items-baseline justify-between text-xs">
+                <span className="text-on-surface-soft">Repartos comprometidos sin pagar</span>
+                <span className="tnum">{money(liquidity.committedCents)}</span>
+              </div>
+              <div className="flex items-baseline justify-between text-xs border-t border-rule/60 pt-1 font-semibold">
+                <span className="text-ink">Para repartir se sugiere hasta</span>
+                <span className="tnum">{money(liquidity.view.suggestedMaxDistributionCents)}</span>
+              </div>
+              {liquidity.view.restrictions.length > 0 && (
+                <ul className="space-y-0.5">
+                  {liquidity.view.restrictions.map((restriction) => (
+                    <li key={restriction} className="text-xs text-on-surface-soft">· {restriction}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : (
+            <p className="mt-2 text-xs text-on-surface-soft">
+              Liquidez y obligaciones: no confirmadas — este máximo NO es efectivo para retirar sin conciliación de caja (#279).
+            </p>
+          )}
         </Card>
 
         <Card>
@@ -276,6 +383,12 @@ export function ProfitDistributionScreen() {
                   <li className="flex items-baseline justify-between"><span>Fondo Olivia 30%</span><span className="tnum"><Money exact amount={(review?.split.oliviaCents ?? 0) / 100} /></span></li>
                   <li className="flex items-baseline justify-between"><span>Inversionista 20%</span><span className="tnum"><Money exact amount={(review?.split.investorCents ?? 0) / 100} /></span></li>
                 </ul>
+                {excessOverSuggested > 0 && (
+                  <p role="alert" className="mt-2 text-sm text-warning">
+                    Supera el efectivo libre sugerido por {money(excessOverSuggested)} (sugerido: {money(suggestedMax ?? 0)} tras obligaciones
+                    de tarjeta y repartos comprometidos). La decisión sigue siendo tuya: confirma que hay caja más allá de la registrada.
+                  </p>
+                )}
                 <p className="mt-2 text-xs text-on-surface-soft">
                   Solo la dueña puede autorizar; la operación queda firmada a su nombre en el historial del periodo.
                 </p>

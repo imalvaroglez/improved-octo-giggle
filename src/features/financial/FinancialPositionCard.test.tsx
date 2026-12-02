@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../app/firebase/firestoreData", () => ({
   loadCloseReconciliations: vi.fn(async () => []),
+  loadStoreProfitDistributions: vi.fn(async () => []),
 }));
 
 vi.mock("../../app/StoreProvider", () => ({
@@ -132,5 +133,34 @@ describe("#279 r3 B2 — sobre-pago de tarjeta explícito", () => {
     fireEvent.click(screen.getByRole("button", { name: /Registrar pago/ }));
     await waitFor(() => expect(mocks.register).toHaveBeenCalledTimes(1));
     expect(mocks.register).toHaveBeenCalledWith(expect.objectContaining({ amountCents: 60000 }));
+  });
+});
+
+describe("FinancialPositionCard (#632 r2 — fondos comprometidos y discrepancias)", () => {
+  it("un reparto autorizado sin pagar resta de la sugerencia: $1,000 caja, $0 tarjeta, $700 comprometidos → $300", async () => {
+    const { loadStoreProfitDistributions } = await import("../../app/firebase/firestoreData");
+    vi.mocked(loadStoreProfitDistributions).mockReset().mockResolvedValue([
+      { id: "d1", intentId: "i1", storeId: "s1", period: "2026-10", closeId: "c1", authorizedAmountCents: 70000,
+        split: { ferCents: 35000, oliviaCents: 21000, investorCents: 14000 }, status: "authorized",
+        authorizedByUid: "u_owner", authorizedAt: "", createdBy: "u_owner", createdAt: "" },
+    ] as never);
+    mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }];
+    render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/para repartir se sugiere hasta/)).toBeTruthy());
+    expect(screen.getByText(/\$300\.00/)).toBeTruthy();
+    expect(screen.getByText(/comprometidos/)).toBeTruthy();
+  });
+
+  it("discrepancia negativa del estado visible: tickets $1,000 vs confirmado $800 → sin clasificar −$200.00", async () => {
+    const { loadCloseReconciliations } = await import("../../app/firebase/firestoreData");
+    vi.mocked(loadCloseReconciliations).mockReset().mockResolvedValue([
+      { id: "s1__2026-11", storeId: "s1", period: "2026-11", revision: 1, cardStatement: { businessCents: 80000 }, updatedBy: "u_owner", updatedAt: "" },
+    ] as never);
+    mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }];
+    mocks.purchases = [purchase({ date: "2026-11-03", totalConfirmed: 1000, paymentMethod: "credit_card" })];
+    render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
+    // La fila llega con la conciliación cargada (async). La nota «supera el
+    // estado confirmado» se acredita en cardCycles.test.ts (misma derivación).
+    expect(await screen.findByText(/sin clasificar .{0,2}\$200\.00/)).toBeTruthy();
   });
 });

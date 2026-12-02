@@ -127,6 +127,19 @@ export function profitDistributionDocId(storeId: string, period: string, intentI
   return `${storeId}__${period}__${intentId}`;
 }
 
+/** #632 r2: funds already COMMITTED — every authorized distribution minus
+ * the transfers Fer linked to it in her reconciliations. Never negative per
+ * distribution: an over-linked transfer does not create free funds. */
+export function pendingDistributionCents(
+  distributions: Array<Pick<ProfitDistributionDoc, "id" | "authorizedAmountCents">>,
+  paidCentsByDistribution: Record<string, number>
+): number {
+  return distributions.reduce(
+    (sum, distribution) => sum + Math.max(0, distribution.authorizedAmountCents - (paidCentsByDistribution[distribution.id] ?? 0)),
+    0
+  );
+}
+
 /** The doc for an OWNER-authorized distribution (rules demand id==body.id,
  * createdBy==uid — the #459 profitDistributions contract). */
 export function buildProfitDistributionDoc(input: {

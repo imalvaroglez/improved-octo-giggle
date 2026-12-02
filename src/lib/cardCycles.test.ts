@@ -25,7 +25,11 @@ describe("cardObligations (#632)", () => {
     expect(result.pendingObligationCents).toBe(10000);
   });
 
-  it("estado compartido $2,000 con negocio $800: la diferencia $1,200 queda SIN CLASIFICAR (ni deuda ni personal)", () => {
+  it("estado de NEGOCIO confirmado $2,000 con tickets $800: la reserva conserva $2,000 y $1,200 queda SIN CLASIFICAR (ni deuda oculta ni personal)", () => {
+    // r2 (hallazgo Testing): con el negocio del estado confirmado en $2,000,
+    // la reserva refleja $2,000 mientras los tickets faltantes se identifican;
+    // la diferencia $1,200 queda visible sin clasificar — no se atribuye a
+    // nadie y no se duplica al identificar después (ver prueba r2).
     const result = cardObligations({
       charges: [{ date: "2026-11-20", cents: 80000, kind: "purchase", paymentMethod: "credit_card" }],
       cardPayments: [],
@@ -35,9 +39,19 @@ describe("cardObligations (#632)", () => {
     expect(noviembre.statementBusinessCents).toBe(200000);
     expect(noviembre.unclassifiedCents).toBe(120000);
     expect(result.unclassifiedTotalCents).toBe(120000);
-    // La deuda de la tienda sigue siendo lo cargado a negocio, no el estado completo.
-    expect(noviembre.pendingCents).toBe(80000);
+    expect(noviembre.pendingCents).toBe(200000);
     expect(result.notes.some((note) => note.includes("no es deuda de la tienda ni gasto personal"))).toBe(true);
+  });
+
+  it("si Fer sólo confirma el negocio identificado ($800 de un estado compartido mayor), la reserva es ese $800 confirmado", () => {
+    const result = cardObligations({
+      charges: [{ date: "2026-11-20", cents: 80000, kind: "purchase", paymentMethod: "credit_card" }],
+      cardPayments: [],
+      statementConfirmations: [{ period: "2026-11", businessCents: 80000 }],
+    });
+    const noviembre = result.cycles.find((cycle) => cycle.period === "2026-11")!;
+    expect(noviembre.pendingCents).toBe(80000);
+    expect(noviembre.unclassifiedCents).toBe(0);
   });
 
   it("los cargos personales marcados quedan fuera del adeudo de negocio, en su ciclo", () => {
@@ -79,5 +93,85 @@ describe("distributionAvailability (#632)", () => {
     const view = distributionAvailability({ registeredCashCents: 100000, pendingCardObligationCents: 0 });
     expect(view.suggestedMaxDistributionCents).toBe(100000);
     expect(view.restrictions).toHaveLength(0);
+  });
+});
+
+describe("cardObligations r2 — obligación confirmada, discrepancias y orden (#632, hallazgos Testing)", () => {
+  it("cargos $500 con estado de negocio confirmado $800: la reserva refleja $800 y pagar $500 deja $300 pendientes", () => {
+    const antes = cardObligations({
+      charges: [{ date: "2026-11-05", cents: 50000, kind: "purchase", paymentMethod: "credit_card" }],
+      cardPayments: [],
+      statementConfirmations: [{ period: "2026-11", businessCents: 80000 }],
+    });
+    expect(antes.cycles.find((c) => c.period === "2026-11")!.pendingCents).toBe(80000);
+    expect(antes.pendingObligationCents).toBe(80000);
+    const despues = cardObligations({
+      charges: [{ date: "2026-11-05", cents: 50000, kind: "purchase", paymentMethod: "credit_card" }],
+      cardPayments: [{ date: "2026-12-01", cents: 50000 }],
+      statementConfirmations: [{ period: "2026-11", businessCents: 80000 }],
+    });
+    expect(despues.cycles.find((c) => c.period === "2026-11")!.pendingCents).toBe(30000);
+    expect(despues.pendingObligationCents).toBe(30000);
+  });
+
+  it("identificar DESPUÉS los tickets del estado confirmado no duplica la reserva", () => {
+    const resultado = cardObligations({
+      charges: [
+        { date: "2026-11-05", cents: 50000, kind: "purchase", paymentMethod: "credit_card" },
+        { date: "2026-11-18", cents: 30000, kind: "expense", paymentMethod: "credit_card" },
+      ],
+      cardPayments: [],
+      statementConfirmations: [{ period: "2026-11", businessCents: 80000 }],
+    });
+    const noviembre = resultado.cycles.find((c) => c.period === "2026-11")!;
+    expect(noviembre.businessChargedCents).toBe(80000);
+    expect(noviembre.pendingCents).toBe(80000); // no 160000
+    expect(noviembre.unclassifiedCents).toBe(0);
+  });
+
+  it("discrepancia NEGATIVA visible: cargos $1,000 contra estado confirmado $800 dejan −$200 por revisar", () => {
+    const resultado = cardObligations({
+      charges: [{ date: "2026-11-05", cents: 100000, kind: "purchase", paymentMethod: "credit_card" }],
+      cardPayments: [],
+      statementConfirmations: [{ period: "2026-11", businessCents: 80000 }],
+    });
+    const noviembre = resultado.cycles.find((c) => c.period === "2026-11")!;
+    expect(noviembre.unclassifiedCents).toBe(-20000);
+    expect(resultado.unclassifiedTotalCents).toBe(-20000);
+    expect(resultado.notes.some((note) => note.includes("supera"))).toBe(true);
+    // Los tickets existen: la reserva conservadora sigue en los cargos.
+    expect(noviembre.pendingCents).toBe(100000);
+  });
+
+  it("los ciclos se listan del más reciente al más antiguo (los recientes primero)", () => {
+    const resultado = cardObligations({
+      charges: [
+        { date: "2026-10-15", cents: 50000, kind: "purchase", paymentMethod: "credit_card" },
+        { date: "2026-11-20", cents: 10000, kind: "expense", paymentMethod: "credit_card" },
+      ],
+      cardPayments: [],
+    });
+    expect(resultado.cycles.map((c) => c.period)).toEqual(["2026-11", "2026-10"]);
+  });
+
+  it("la reserva conserva el importe confirmado: nota explícita mientras falten tickets", () => {
+    const resultado = cardObligations({
+      charges: [{ date: "2026-11-05", cents: 50000, kind: "purchase", paymentMethod: "credit_card" }],
+      cardPayments: [],
+      statementConfirmations: [{ period: "2026-11", businessCents: 80000 }],
+    });
+    expect(resultado.notes.some((note) => note.includes("no lo duplica") || note.includes("no duplicar"))).toBe(true);
+  });
+});
+
+describe("distributionAvailability r2 — fondos comprometidos (#632)", () => {
+  it("resta también los repartos comprometidos sin pagar: $1,000 de caja, $0 tarjeta, $700 comprometidos → $300", () => {
+    const view = distributionAvailability({
+      registeredCashCents: 100000,
+      pendingCardObligationCents: 0,
+      pendingDistributionCents: 70000,
+    });
+    expect(view.suggestedMaxDistributionCents).toBe(30000);
+    expect(view.restrictions.some((note) => note.includes("comprometidos"))).toBe(true);
   });
 });

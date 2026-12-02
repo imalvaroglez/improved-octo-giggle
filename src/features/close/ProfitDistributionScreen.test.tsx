@@ -10,18 +10,28 @@ import { ProfitDistributionScreen } from "./ProfitDistributionScreen";
 // pura vive en su propia pantalla (#459 Simulador).
 
 const mocks = vi.hoisted(() => ({
-  state: { orders: [], expenses: [], customers: [] },
+  state: { orders: [], expenses: [], customers: [], purchases: [] as never[], pointOperations: [] as never[] },
   activeStore: { id: "s1", name: "Tienda", type: "inventory_tiered", ownerUid: "u_owner" },
   draftOwnerId: "u_owner",
   loadClosesForStore: vi.fn(),
   loadProfitDistributions: vi.fn(),
   authorizeProfitDistribution: vi.fn(),
+  loadStoreProfitDistributions: vi.fn(async () => []),
+  loadCloseReconciliations: vi.fn(async () => []),
+  payments: [] as never[],
+  purchases: [],
+  expenses: [],
+  pointOperations: [],
+  financial: { status: "idle", activatedAt: undefined as string | undefined, cardPayments: [] as never[] } as { status: "idle" | "loading" | "ready" | "error"; activatedAt?: string; cardPayments: never[] },
+  loadFinancialPosition: vi.fn(async () => {}),
 }));
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ ...mocks, stateStatus: "ready" }) }));
 vi.mock("../../app/firebase/firestoreData", () => ({
   loadClosesForStore: mocks.loadClosesForStore,
   loadProfitDistributions: mocks.loadProfitDistributions,
   authorizeProfitDistribution: mocks.authorizeProfitDistribution,
+  loadStoreProfitDistributions: mocks.loadStoreProfitDistributions,
+  loadCloseReconciliations: mocks.loadCloseReconciliations,
 }));
 
 const closeDoc = (period: string, resultCents: number, version = 1) => ({
@@ -170,5 +180,61 @@ describe("#219 — contratos de captura del Reparto (auditoría Cierre/Reparto)"
     fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "131072.02" } });
     expect(screen.queryByText(/máximo dos decimales/i)).toBeNull();
     expect(screen.getByRole("button", { name: /Revisar y autorizar reparto/i })).toBeEnabled();
+  });
+});
+
+describe("#632 r2 — liquidez y obligaciones visibles en el reparto", () => {
+  beforeEach(() => {
+    cleanup();
+    mocks.loadClosesForStore.mockReset().mockResolvedValue([closeDoc("2026-11", 300000)]);
+    mocks.loadProfitDistributions.mockReset().mockResolvedValue([]);
+    mocks.authorizeProfitDistribution.mockReset().mockResolvedValue({ id: "d1" });
+    mocks.loadStoreProfitDistributions.mockReset().mockResolvedValue([]);
+    mocks.loadCloseReconciliations.mockReset().mockResolvedValue([]);
+    mocks.state.purchases = [];
+    mocks.state.pointOperations = [];
+    mocks.financial = { status: "idle", cardPayments: [] };
+    mocks.payments = [];
+  });
+
+  it("muestra caja, obligación de tarjeta y repartos comprometidos con el mismo límite que Inicio", async () => {
+    mocks.financial = { status: "ready", activatedAt: "2026-11-01T00:00:00.000Z", cardPayments: [] };
+    mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }] as never;
+    mocks.state.purchases = [{ id: "p1", storeId: "s1", date: "2026-11-03", lines: [], subtotal: 0, totalConfirmed: 500, paymentMethod: "credit_card", createdAt: "", updatedAt: "" } as never];
+    mocks.loadCloseReconciliations.mockResolvedValue([
+      { id: "s1__2026-11", storeId: "s1", period: "2026-11", revision: 1, cardStatement: { businessCents: 80000 }, updatedBy: "u_owner", updatedAt: "" },
+    ] as never);
+    mocks.loadStoreProfitDistributions.mockResolvedValue([
+      { id: "d1", intentId: "i1", storeId: "s1", period: "2026-10", closeId: "c1", authorizedAmountCents: 70000,
+        split: { ferCents: 35000, oliviaCents: 21000, investorCents: 14000 }, status: "authorized",
+        authorizedByUid: "u_owner", authorizedAt: "", createdBy: "u_owner", createdAt: "" },
+    ] as never);
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    expect(await screen.findByText(/Caja registrada/)).toBeTruthy();
+    expect(screen.getAllByText(/Obligación de tarjeta pendiente/).length).toBeGreaterThanOrEqual(1); // fila + restricción
+    expect(screen.getAllByText(/comprometidos/).length).toBeGreaterThanOrEqual(1);
+    // $1,000 caja − $800 tarjeta − $700 comprometidos → $0 sugerido.
+    expect(screen.getAllByText(/\$0\.00/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Para repartir se sugiere hasta/)).toBeTruthy();
+  });
+
+  it("la revisión nombra el exceso sobre el efectivo libre sugerido antes de autorizar", async () => {
+    mocks.financial = { status: "ready", activatedAt: "2026-11-01T00:00:00.000Z", cardPayments: [] };
+    mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }] as never;
+    mocks.state.purchases = [{ id: "p1", storeId: "s1", date: "2026-11-03", lines: [], subtotal: 0, totalConfirmed: 500, paymentMethod: "credit_card", createdAt: "", updatedAt: "" } as never];
+    mocks.loadCloseReconciliations.mockResolvedValue([
+      { id: "s1__2026-11", storeId: "s1", period: "2026-11", revision: 1, cardStatement: { businessCents: 80000 }, updatedBy: "u_owner", updatedAt: "" },
+    ] as never);
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    await screen.findByText(/¿Cuánto desea autorizar\?/);
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "800" } });
+    fireEvent.click(screen.getByRole("button", { name: /Revisar y autorizar reparto/ }));
+    // Caja $1,000 − obligación de tarjeta $800 = $200 libres; autorizar $800
+    // excede por $600 y la revisión lo nombra antes de Autorizar.
+    await waitFor(() =>
+      expect(screen.getAllByText((_, element) =>
+        element?.tagName === "P" && !!element.textContent?.includes("Supera el efectivo libre sugerido por") && !!element.textContent?.includes("$600.00")).length
+      ).toBeGreaterThan(0));
+    expect(screen.getByRole("button", { name: "Autorizar" })).toBeTruthy();
   });
 });
