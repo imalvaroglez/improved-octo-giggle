@@ -2674,4 +2674,40 @@ describe("#620 r2 — cortes navegables: orden por fecha efectiva, búsqueda y c
     fireEvent.click(screen.getByRole("button", { name: /Cargar más/ }));
     expect(screen.getAllByText(/neto/).length).toBe(25);
   });
+
+  it("distingue cortes repetidos por hora de registro sin exponer su ID interno", () => {
+    withCortes([
+      corte("corte_interno_a", "2026-09-29", "2026-09-29T16:42:10.000Z"),
+      corte("corte_interno_b", "2026-09-29", "2026-09-29T17:18:35.000Z"),
+    ]);
+    mount();
+    openCortes();
+    expect(screen.getByText(/Corte · 11:18:35/)).toBeInTheDocument();
+    expect(screen.getByText(/Corte · 10:42:10/)).toBeInTheDocument();
+    expect(screen.queryByText(/corte_interno_/i)).toBeNull();
+  });
+
+  it("la anulación explica por nombre y variante qué piezas regresan", () => {
+    withCortes([corte("corte_anular", "2026-09-29", "2026-09-29T17:18:35.000Z", {
+      lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 2 }],
+      writeOffs: [{ productId: "p1", markedPriceCents: 95000, qty: 1, reason: "daño" }],
+    })]);
+    mount();
+    openCortes();
+    fireEvent.click(screen.getByRole("button", { name: "Anular corte" }));
+    const dialog = screen.getByRole("dialog", { name: "Anular corte" });
+    expect(within(dialog).getByText(/2 vendidas · Café · Cartera de piel/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/1 de baja · Perfume Chanel Chance 100 ml/)).toBeInTheDocument();
+  });
+
+  it("el diálogo de corrección da espacio a productos, motivo y confirmación", () => {
+    withCortes([corte("corte_corregir", "2026-11-29", "2026-11-29T17:18:35.000Z")]);
+    mount();
+    openCortes();
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    const dialog = screen.getByRole("dialog", { name: "Corregir corte" });
+    expect(within(dialog).getByRole("textbox", { name: /Vendidas · Cartera de piel/ })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Motivo de la corrección")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Corregir corte" })).toBeInTheDocument();
+  });
 });

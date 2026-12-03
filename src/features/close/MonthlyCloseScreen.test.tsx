@@ -461,6 +461,17 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
     expect(mocks.authorizeMonthlyClose.mock.calls[0][1]).toBe(reviewed);
   });
 
+  it("el detalle de ventas usa una referencia legible y oculta IDs internos de cortes", async () => {
+    asOwnerOfLastMonth([lastMonthCut("corte_id_interno_123")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());
+    fireEvent.click(screen.getByText("Ventas de productos entregados").closest("button")!);
+    const detail = await screen.findByRole("dialog");
+    expect(within(detail).getByText(/Corte del/)).toBeInTheDocument();
+    expect(within(detail).queryByText(/corte_id_interno_123/)).toBeNull();
+    expect(within(detail).getByLabelText(/Buscar por folio/)).toBeInTheDocument();
+  });
+
   it("si cambió un corte o cobro del periodo, cierra la confirmación y lo anuncia para revisar los importes", async () => {
     asOwnerOfLastMonth([lastMonthCut("corte_nov_a")]);
     mocks.authorizeMonthlyClose.mockRejectedValueOnce(Object.assign(

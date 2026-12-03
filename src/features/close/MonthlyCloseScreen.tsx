@@ -9,6 +9,7 @@ import { Dialog } from "../../design-system/Dialog";
 import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact } from "../../lib/money";
 import type { OrderPayment } from "../../types";
+import { formatDate } from "../../lib/dates";
 
 // #129 (etapa de solo lectura) · #455 — composición contractual del dashboard
 // de cierre: una columna narrativa con protagonista de resultado, fórmula de
@@ -28,6 +29,11 @@ function shiftMonth(base: CloseMonth, offset: number): CloseMonth {
 }
 
 const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+
+function readableReference(reference: string, date?: string): string {
+  if (/^corte_(?:corr_)?/i.test(reference)) return date ? `Corte del ${formatDate(date)}` : "Corte del punto";
+  return reference;
+}
 
 /** Signed, 2-decimal, es-MX — the formula's costs and expenses carry a minus. */
 function signedMoney(cents: number): string {
@@ -93,7 +99,7 @@ function FigureDetailSheet({
     if (kindFilter && kind !== "todos" && row.kind !== kind) return false;
     if (!query.trim()) return true;
     const needle = query.trim().toLowerCase();
-    return `${row.reference} ${row.concept} ${row.customerName ?? ""}`.toLowerCase().includes(needle);
+    return `${readableReference(row.reference, row.date)} ${row.concept} ${row.customerName ?? ""}`.toLowerCase().includes(needle);
   });
   const sum = rows.reduce((total, row) => total + row.amountCents, 0);
   return (
@@ -116,7 +122,7 @@ function FigureDetailSheet({
           <div key={`${row.reference}-${row.date}-${index}`} className="flex items-baseline justify-between gap-3 text-sm border-b border-rule/60 pb-1">
             <div className="min-w-0">
               <span className="tnum text-xs text-on-surface-soft">{row.date}</span>{" "}
-              <span className="text-ink">{row.reference}</span>
+              <span className="text-ink">{readableReference(row.reference, row.date)}</span>
               {row.customerName && <span className="text-on-surface-soft"> · {row.customerName}</span>}
               <span className="text-on-surface-soft"> · {row.concept}</span>
             </div>
@@ -150,7 +156,7 @@ function FigureDetailSheet({
             <p className="text-xs font-semibold text-on-surface">Fuera del total</p>
             {excluded.map((entry, index) => (
               <p key={index} className="text-xs text-on-surface-soft">
-                {entry.reference} · {signedMoney(entry.amountCents)} — {entry.cause}
+                {readableReference(entry.reference)} · {signedMoney(entry.amountCents)} — {entry.cause}
               </p>
             ))}
           </div>

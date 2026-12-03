@@ -526,6 +526,21 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           || b.id.localeCompare(a.id)
       );
   }, [pointOperations]);
+  const corteReferenceById = useMemo(() => {
+    const counts = new Map<string, number>();
+    const labels = new Map<string, string>();
+    for (const corte of pointCortes) {
+      const timestamp = Date.parse(corte.confirmedAt);
+      const time = Number.isFinite(timestamp)
+        ? new Intl.DateTimeFormat("es-MX", { timeZone: "America/Mexico_City", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(timestamp)
+        : "hora no disponible";
+      const base = `Corte · ${time}`;
+      const index = (counts.get(base) ?? 0) + 1;
+      counts.set(base, index);
+      labels.set(corte.id, index === 1 ? base : `${base} · ${index}`);
+    }
+    return labels;
+  }, [pointCortes]);
   // #583: the undo motive (anulación o corrección) rides on the evidence op —
   // the registro keeps it consultable next to the corte it rewrote.
   const undoMotiveByCorte = useMemo(() => {
@@ -566,9 +581,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           return `${variant} ${productNameOf(line.productId)}`;
         })
         .join(" ");
-      return `${formatDate(corte.effectiveDate ?? "")} ${piezas} ${corteStatusLabel(corte)}`.toLowerCase().includes(needle);
+      return `${corteReferenceById.get(corte.id) ?? ""} ${formatDate(corte.effectiveDate ?? "")} ${piezas} ${corteStatusLabel(corte)}`.toLowerCase().includes(needle);
     });
-  }, [pointCortes, corteQuery, corteStatus, productNameOf, variantLabelOf]);
+  }, [pointCortes, corteQuery, corteStatus, productNameOf, variantLabelOf, corteReferenceById]);
   const correctTarget = pointOperations.find((op) => op.id === correcting) ?? null;
   const correctEligibility = correctTarget && corteUndoImpediments(correctTarget, pointOperations, sealedPeriods);
   const reductionOnly = correctEligibility?.reductionOnly ?? false;
@@ -1705,15 +1720,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     })
                     .join(", ");
                   return (
-                    <div key={corte.id} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                      <span className="text-on-surface-soft">
-                        {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
-                        <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
-                        {piezas ? <span className="block text-xs">{piezas}</span> : null}
-                      </span>
+                    <div key={corte.id} className="grid grid-cols-1 gap-2 border-b border-rule/60 pb-2 text-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
+                      <div className="min-w-0 text-on-surface-soft">
+                        <p>
+                          <span className="font-medium text-on-surface">{corteReferenceById.get(corte.id)}</span> · {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
+                          <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
+                        </p>
+                        {piezas ? <p className="text-xs">{piezas}</p> : null}
+                      </div>
+                      <div className="grid grid-cols-2 items-center gap-2 sm:w-64">
                       {corte.status === "pendiente_de_cobro" ? (
                         <Button
                           size="sm"
+                          className="col-span-2 w-full"
                           onClick={() => {
                             setPayingCorte(corte.id);
                             setPayIntentId(uid());
@@ -1724,16 +1743,16 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         </Button>
                       ) : null}
                       {undo.canUndo ? (
-                        <span className="flex flex-wrap gap-2">
-                          <Button variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
+                        <span className="col-span-2 grid grid-cols-2 gap-2">
+                          <Button className="w-full" variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
                             {undo.reductionOnly ? "Corregir corte (sólo reducir)" : "Corregir corte"}
                           </Button>
-                          <Button variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}>
+                          <Button className="w-full" variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}>
                             Anular corte
                           </Button>
                         </span>
                       ) : (
-                        <span className="text-xs text-on-surface-soft">
+                        <span className="col-span-2 text-xs text-on-surface-soft sm:text-right">
                           {undo.reasons[0]}
                           {corte.status === "cobrado"
                             ? " Para corregirlo, pide el ajuste desde el cierre de su mes."
@@ -1743,6 +1762,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                             : ""}
                         </span>
                       )}
+                      </div>
                     </div>
                   );
                 })}
@@ -2058,6 +2078,23 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   ? annulPieces.returns
                   : "Las piezas vendidas y dadas de baja vuelven exactamente como estaban y podrás capturar el corte de nuevo."}
               </p>
+              {annulTarget.lines?.some((line) => line.soldQty > 0) || annulTarget.writeOffs?.some((line) => line.qty > 0) ? (
+                <div>
+                  <p className="text-xs font-semibold text-on-surface">Piezas que regresan al almacén</p>
+                  <ul className="mt-1 space-y-1 text-sm text-on-surface-soft">
+                    {(annulTarget.lines ?? []).filter((line) => line.soldQty > 0).map((line, index) => (
+                      <li key={`sold-${index}`}>
+                        {line.soldQty} {line.soldQty === 1 ? "vendida" : "vendidas"} · {line.variantId ? `${variantLabelOf(line.productId, line.variantId)} · ` : ""}{productNameOf(line.productId)}
+                      </li>
+                    ))}
+                    {(annulTarget.writeOffs ?? []).filter((line) => line.qty > 0).map((line, index) => (
+                      <li key={`writeoff-${index}`}>
+                        {line.qty} de baja · {line.variantId ? `${variantLabelOf(line.productId, line.variantId)} · ` : ""}{productNameOf(line.productId)}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               <TextField
                 label="Motivo"
                 placeholder="p. ej. se capturó dos veces"
@@ -2071,6 +2108,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
 
       <Dialog
         open={!!correctTarget}
+        wide
         onClose={() => setCorrecting(null)}
         title="Corregir corte"
         tone="danger"
@@ -2114,7 +2152,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               value={correctQuery}
               onChange={(e) => setCorrectQuery(e.target.value)}
             />
-            <div className="max-h-80 space-y-1 overflow-y-auto">
+            <div className="max-h-60 space-y-1 overflow-y-auto sm:max-h-80">
               {correctRows
                 .filter((row) => {
                   if (reductionOnly && !originalSaleQty.has(row.key)) return false;
@@ -2123,7 +2161,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   return row.label.toLowerCase().includes(needle) || row.entry.productName.toLowerCase().includes(needle);
                 })
                 .map((row) => (
-                  <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
+                  <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-2 border-b border-rule pb-1 last:border-0 sm:grid-cols-[minmax(0,1fr)_7rem]">
                     <PointRowIdentity
                       name={row.entry.productName}
                       variant={row.entry.variantColor ?? undefined}
@@ -2132,6 +2170,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     <div className="w-28">
                       <TextField
                         label="Vendidas"
+                        labelClassName="sr-only"
+                        aria-label={`Vendidas · ${row.entry.productName}${row.entry.variantColor ? ` ${row.entry.variantColor}` : ""}`}
                         inputMode="numeric"
                         placeholder="0"
                         value={correctQtyByRow[row.key] ?? ""}
