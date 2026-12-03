@@ -158,55 +158,16 @@ test("order editor uses styled pickers and strict numeric fields", async ({ shar
   await expect(deposit).toHaveValue("1000.5");
 });
 
-test("catalog filters search 300 synthetic products by key without horizontal overflow", async ({ sharedPage: page }) => {
-  await gotoSantiHome(page);
-  await switchToStore(page, "Joyería");
-  await openCatalog(page);
-
-  const auth = await adminToken("admin@store.os", "password123");
-  const writes = Array.from({ length: 300 }, (_, index) => {
-    const suffix = String(index).padStart(3, "0");
-    return {
-      update: {
-        name: `projects/${PROJECT}/databases/(default)/documents/products/filter_volume_${suffix}`,
-        fields: toFields({
-          id: `filter_volume_${suffix}`,
-          storeId: "store_joyeria",
-          name: `Muestra de filtro ${suffix}`,
-          sku: `FILTRO-${suffix}`,
-          category: "jewelry",
-          status: "draft",
-          isPublic: false,
-          prices: { retail: 100 + index },
-          quantityOnHand: index % 5,
-          createdAt: "2026-12-02T12:00:00.000Z",
-          updatedAt: "2026-12-02T12:00:00.000Z",
-        }),
-      },
-    };
-  });
-  const seeded = await fetch(`${FIRESTORE_REST}:commit`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.token}` },
-    body: JSON.stringify({ writes }),
-  });
-  expect(seeded.ok).toBe(true);
-  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(300, { timeout: 20000 });
-
-  await page.getByRole("searchbox", { name: "Buscar productos" }).fill("filtro-299");
-  await expect(page.getByRole("heading", { name: "Muestra de filtro 299", exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(1);
-  await page.getByRole("combobox", { name: "Disponible" }).selectOption("positive");
-  await expect(page.getByRole("heading", { name: "Muestra de filtro 299", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Limpiar filtros" }).click();
-  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(300, { timeout: 20000 });
-
-  const widths = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
-  expect(widths.document).toBeLessThanOrEqual(widths.viewport);
-});
-
 test("inline customer creation keeps the order draft", async ({ sharedPage: page }) => {
   await gotoSantiHome(page);
+  // Earlier editor smoke tests intentionally leave an unsaved local draft.
+  // This scenario starts a fresh capture so the editor does not restore that
+  // prior customer/line state over the new inline-customer selection.
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith("store_os_order_draft_v3::")) localStorage.removeItem(key);
+    }
+  });
   await page.goto("/pedidos/nuevo", { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(500);
   await page.getByLabel("Producto").first().fill("Tenis Jordan 1 Retro");
@@ -216,6 +177,7 @@ test("inline customer creation keeps the order draft", async ({ sharedPage: page
   const name = `Cliente inline ${Date.now()}`;
   await page.getByLabel("Nombre", { exact: true }).fill(name);
   await page.getByRole("button", { name: "Guardar cliente" }).click();
+  await expect(page.getByRole("heading", { name: "Nuevo cliente" })).toHaveCount(0, { timeout: 20000 });
   await expect(page.getByRole("combobox", { name: "Cliente", exact: true })).toHaveValue(name);
   await expect(page.getByLabel("Cantidad").first()).toHaveValue("2");
   await expect(page.getByLabel("Producto").first()).toHaveValue("Tenis Jordan 1 Retro");
@@ -564,4 +526,51 @@ test("choose the exact color when adding a line to an existing order (#394)", as
   await gotoClean(page, `/pedidos/${orderId}`);
   await expect(page.getByRole("combobox", { name: /^Color\b/ })).toHaveValue("silver");
   await expect(page.getByLabel("Producto", { exact: true }).first()).toHaveValue(baseProduct.name);
+});
+
+test("catalog filters search 300 synthetic products by key without horizontal overflow", async ({ sharedPage: page }) => {
+  await gotoSantiHome(page);
+  await switchToStore(page, "Joyería");
+  await openCatalog(page);
+
+  const auth = await adminToken("admin@store.os", "password123");
+  const writes = Array.from({ length: 300 }, (_, index) => {
+    const suffix = String(index).padStart(3, "0");
+    return {
+      update: {
+        name: `projects/${PROJECT}/databases/(default)/documents/products/filter_volume_${suffix}`,
+        fields: toFields({
+          id: `filter_volume_${suffix}`,
+          storeId: "store_joyeria",
+          name: `Muestra de filtro ${suffix}`,
+          sku: `FILTRO-${suffix}`,
+          category: "jewelry",
+          status: "draft",
+          isPublic: false,
+          prices: { retail: 100 + index },
+          quantityOnHand: index % 5,
+          createdAt: "2026-12-02T12:00:00.000Z",
+          updatedAt: "2026-12-02T12:00:00.000Z",
+        }),
+      },
+    };
+  });
+  const seeded = await fetch(`${FIRESTORE_REST}:commit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.token}` },
+    body: JSON.stringify({ writes }),
+  });
+  expect(seeded.ok).toBe(true);
+  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(300, { timeout: 20000 });
+
+  await page.getByRole("searchbox", { name: "Buscar productos" }).fill("filtro-299");
+  await expect(page.getByRole("heading", { name: "Muestra de filtro 299", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(1);
+  await page.getByRole("combobox", { name: "Disponible" }).selectOption("positive");
+  await expect(page.getByRole("heading", { name: "Muestra de filtro 299", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Limpiar filtros" }).click();
+  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(300, { timeout: 20000 });
+
+  const widths = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
+  expect(widths.document).toBeLessThanOrEqual(widths.viewport);
 });
