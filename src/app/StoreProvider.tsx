@@ -1247,7 +1247,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // finishes the public side idempotently; its Conversion*Errors reach the
       // UI verbatim (they name what to resolve).
       const result = await convertProductVariantsAdapter({
-        store, categories: state.categories, allStoreProducts: state.products, mainId, mappings, expected,
+        store, categories: state.categories, allStoreProducts: state.products, allStorePointEntries: state.pointEntries, mainId, mappings, expected,
       });
       dispatch({ type: "UPDATE_PRODUCT", product: result.main });
       for (const source of result.sources) dispatch({ type: "UPDATE_PRODUCT", product: source });

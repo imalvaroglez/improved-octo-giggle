@@ -1,4 +1,4 @@
-import type { Order, OrderIncident, Product, ProductVariant, Purchase, VariantSize } from "../types";
+import type { Order, OrderIncident, PointEntry, Product, ProductVariant, Purchase, VariantSize } from "../types";
 import { effectivePurchaseStatus } from "../types";
 import { uid } from "./ids";
 import { committedBreakdownForProduct } from "./inventory";
@@ -128,6 +128,8 @@ export function buildConversionPreview(
     levelLabels?: Record<string, string>;
     /** The store's fichas, to check a new color's clave against the catalog. */
     products?: Product[];
+    /** Active point stock cannot be moved by archiving its catalog source. */
+    pointEntries?: PointEntry[];
   }
 ): ConversionPreview {
   const blockers: string[] = [];
@@ -278,6 +280,33 @@ export function buildConversionPreview(
       priceDifferences: differences,
     });
   }
+  // Several origins can target different sizes of one NEW color. The first
+  // origin seeds that color's price map during application, so equal names do
+  // not imply equal prices: stop if any source would silently lose its tariff.
+  const newColorOrigins = new Map<string, Product[]>();
+  for (const mapping of mappings) {
+    const source = byId.get(mapping.productId);
+    const color = mapping.color.trim();
+    if (!source || !color) continue;
+    const existingColor = mainProduct.variants?.some(
+      (variant) => variant.color.trim().toLocaleLowerCase("es-MX") === color.toLocaleLowerCase("es-MX")
+    );
+    if (existingColor) continue;
+    const key = color.toLocaleLowerCase("es-MX");
+    newColorOrigins.set(key, [...(newColorOrigins.get(key) ?? []), source]);
+  }
+  for (const origins of newColorOrigins.values()) {
+    if (origins.length < 2) continue;
+    const reference = origins[0];
+    const levels = new Set([...Object.keys(reference.prices ?? {}), ...origins.flatMap((origin) => Object.keys(origin.prices ?? {}))]);
+    const different = [...levels].some((level) => origins.some((origin) => origin.prices?.[level] !== reference.prices?.[level]))
+      || origins.some((origin) => (!!origin.prices) !== (!!reference.prices))
+      || (!reference.prices && origins.some((origin) => origin.price !== reference.price));
+    if (different) {
+      const colorName = mappings.find((mapping) => origins.some((origin) => origin.id === mapping.productId))?.color.trim() ?? "";
+      blockers.push(`El color ${colorName} reuniría los orígenes ${origins.map((origin) => origin.name).join(" y ")} con precios distintos. Ajusta las tarifas antes de unificar.`);
+    }
+  }
   const pending = pendingMovementsForSources(
     sources.filter((s) => mappings.some((m) => m.productId === s.id)),
     context.orders,
@@ -286,6 +315,16 @@ export function buildConversionPreview(
   );
   for (const movement of pending) {
     blockers.push(`${movement.label} — resuélvelo antes de unificar.`);
+  }
+  const mappedSourceIds = new Set(mappings.map((mapping) => mapping.productId));
+  for (const source of sources) {
+    if (!mappedSourceIds.has(source.id)) continue;
+    const pointQuantity = (context.pointEntries ?? [])
+      .filter((entry) => entry.storeId === source.storeId && entry.productId === source.id)
+      .reduce((sum, entry) => sum + Math.max(0, entry.quantity - entry.consumedQty), 0);
+    if (pointQuantity > 0) {
+      blockers.push(`${source.name} conserva ${pointQuantity} piezas en un punto de venta; resuelve ese inventario antes de unificar.`);
+    }
   }
   // Every origin shelf lands on its combination (blockers stop any other
   // outcome), so the unified design holds exactly what both sides held.

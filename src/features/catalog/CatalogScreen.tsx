@@ -325,6 +325,7 @@ export function CatalogScreen() {
   const [creating, setCreating] = useState(false);
   // #461 (UX misión): the editor captured something — ask before discarding.
   const [formTouched, setFormTouched] = useState(false);
+  const [archivedOnly, setArchivedOnly] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   // #461: assisted conversion of separated fichas into one color×size design.
   const [converting, setConverting] = useState(false);
@@ -360,6 +361,7 @@ export function CatalogScreen() {
   const effectiveSortKey: SortKey = sortKey === "stock" && !isTiered ? "createdAt" : sortKey;
   const defaultId = defaultTier(activeStore)?.id ?? "t_retail";
   const products = productsForStore(state.products, activeStore.id);
+  const viewProducts = products.filter((product) => archivedOnly ? product.status === "archived" : product.status !== "archived");
   const categories = activeCategoriesForStore(state.categories, activeStore.id);
   // Filter matches REAL categories (categoryIds, primary or secondary) — not
   // the legacy `category` enum the badges paint. Sorting is local to this
@@ -369,7 +371,7 @@ export function CatalogScreen() {
   // a hand-rolled lowStockAt-only check undercounted products without an
   // explicit threshold and disagreed with the number that sent Fer here.
   const needle = normalizeCatalogText(search);
-  const filtered = products.filter((product) =>
+  const filtered = viewProducts.filter((product) =>
     (!categoryFilter || (product.categoryIds ?? []).includes(categoryFilter)) &&
     (!isTiered || !restockOnly || stockAlertLevel(product) !== null) &&
     (!needle || normalizeCatalogText(`${product.name} ${product.sku ?? ""}`).includes(needle))
@@ -379,7 +381,7 @@ export function CatalogScreen() {
     if (cmp !== 0) return sortDesc ? -cmp : cmp;
     return a.name.localeCompare(b.name, "es");
   });
-  const filterActive = categoryFilter !== "" || (isTiered && restockOnly) || search !== "";
+  const filterActive = archivedOnly || categoryFilter !== "" || (isTiered && restockOnly) || search !== "";
   const sortOptions = (Object.keys(SORT_DEFAULTS) as SortKey[])
     .filter((k) => k !== "stock" || isTiered)
     .map((k) => ({ value: k, label: SORT_DEFAULTS[k].label }));
@@ -395,8 +397,8 @@ export function CatalogScreen() {
         title="Catálogo"
         subtitle={
           filterActive
-            ? `${filtered.length} de ${products.length} piezas`
-            : `${products.length} ${products.length === 1 ? "producto" : "productos"}`
+            ? `${filtered.length} de ${viewProducts.length} ${archivedOnly ? "fichas" : "piezas"}`
+            : `${viewProducts.length} ${viewProducts.length === 1 ? "producto" : "productos"}`
         }
         // #294 r2: at 390px the three actions overflowed the header (~115px
         // of horizontal scroll, «+ Agregar» invisible). Wrap to a second
@@ -435,6 +437,14 @@ export function CatalogScreen() {
 
       {products.length > 0 && (
         <div className="flex flex-wrap items-end gap-2 pb-1 mb-5">
+          <div className="w-40 shrink-0">
+            <SelectField
+              label="Vista"
+              value={archivedOnly ? "archived" : "current"}
+              onChange={(value) => setArchivedOnly(value === "archived")}
+              options={[{ value: "current", label: "Productos actuales" }, { value: "archived", label: "Archivados" }]}
+            />
+          </div>
           <div className="min-w-44 flex-1 max-w-xs">
             <TextField
               label="Buscar"
@@ -493,6 +503,12 @@ export function CatalogScreen() {
           title="Sin productos"
           subtitle="Agrega tu primer producto al catálogo."
           icon={<div className="text-6xl">🛍️</div>}
+        />
+      ) : viewProducts.length === 0 ? (
+        <EmptyState
+          title="Sin fichas archivadas"
+          subtitle="Las fichas que unificaste aparecerán aquí con su enlace al diseño actual."
+          icon={<div className="text-6xl">📦</div>}
         />
       ) : filtered.length === 0 ? (
         <EmptyState

@@ -202,6 +202,7 @@ export function combinationSaveError(
   if (typeof size.cost !== "number" || !Number.isFinite(size.cost)) {
     return `Confirma el costo de la talla ${size.size} del color ${color} para guardarla.`;
   }
+  if (size.cost < 0) return `El costo de la talla ${size.size} del color ${color} no puede ser negativo.`;
   return null;
 }
 
@@ -210,6 +211,9 @@ export function combinationSaveError(
 export function combinationPublishError(product: Pick<Product, "sku" | "variants">): string | null {
   for (const variant of product.variants ?? []) {
     if (!variantHasSizes(variant)) continue;
+    if (variant.sizes!.some((size) => !size.size.trim())) {
+      return `Cada talla del color ${variant.color} necesita un nombre.`;
+    }
     const labels = variant.sizes!.map((s) => s.size.trim().toLowerCase());
     if (new Set(labels).size !== variant.sizes!.length) {
       return `El color ${variant.color} tiene una talla repetida.`;

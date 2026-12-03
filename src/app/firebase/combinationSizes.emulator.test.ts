@@ -174,7 +174,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("assisted conversion of se
       "p-conv-o2": { physical: 4, quarantine: 0 },
     };
     await convertProductVariantsTx({
-      storeId: STORE, mainId: "p-conv-main", expected,
+      storeId: STORE, mainId: "p-conv-main", allStoreProducts: [seedBase.main, seedBase.o1, seedBase.o2] as never[], expected,
       mappings: [
         { productId: "p-conv-o1", color: "Dorado", size: "7" },
         { productId: "p-conv-o2", color: "Plateado", size: "9" },
@@ -209,7 +209,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("assisted conversion of se
     } as never as Order;
     await saveOrderWithStockTx({ uid: "conv-user" } as never, holding, null, "mut-conv-hold");
     await expect(convertProductVariantsTx({
-      storeId: STORE, mainId: "p-conv-main",
+      storeId: STORE, mainId: "p-conv-main", allStoreProducts: [seedBase.main, seedBase.o1, seedBase.o2] as never[],
       mappings: [{ productId: "p-conv-o1", color: "Dorado", size: "7" }],
       expected: { "p-conv-o1": { physical: 1, quarantine: 0 } },
     })).rejects.toThrow(/Pedido|por entregar|resu[eé]lvelo/i);
@@ -226,7 +226,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("assisted conversion of se
     );
     const { convertProductVariantsTx } = await import("./firestoreData");
     await expect(convertProductVariantsTx({
-      storeId: STORE, mainId: "p-conv-main",
+      storeId: STORE, mainId: "p-conv-main", allStoreProducts: [seedBase.main, seedBase.o1, seedBase.o2] as never[],
       mappings: [{ productId: "p-conv-o1", color: "Dorado", size: "7" }],
       expected: { "p-conv-o1": { physical: 3, quarantine: 0 } },
     })).rejects.toThrow(/precios distintos.*1,350.*1,400.*Fer decide cu[aá]l conservar/i);
@@ -245,7 +245,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("assisted conversion of se
     );
     const { convertProductVariantsTx } = await import("./firestoreData");
     await expect(convertProductVariantsTx({
-      storeId: STORE, mainId: "p-conv-main",
+      storeId: STORE, mainId: "p-conv-main", allStoreProducts: [seedBase.main, seedBase.o1, seedBase.o2] as never[],
       mappings: [{ productId: "p-conv-o1", color: "Dorado", size: "7" }],
       expected: { "p-conv-o1": { physical: 3, quarantine: 0 } },
     })).rejects.toThrow(/color Dorado de la ficha principal tiene 5 piezas contadas sin talla/);
@@ -255,11 +255,46 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("assisted conversion of se
     expect((await readProduct("p-conv-o1")).quantityOnHand).toBe(3);
   });
 
+  it("una clave de color nueva ya usada por otra ficha bloquea dentro de la transacción", async () => {
+    await seed();
+    await envConv.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), "products/p-conv-clash"), {
+      id: "p-conv-clash", storeId: STORE, name: "Otra ficha", sku: "OTRO", status: "draft",
+      variants: [{ id: "v_rosa", color: "Rosa", sku: "SOL-R", skuSuffix: "R", createdAt: "", updatedAt: "" }],
+    }));
+    const { convertProductVariantsTx } = await import("./firestoreData");
+    await expect(convertProductVariantsTx({
+      storeId: STORE, mainId: "p-conv-main", allStoreProducts: [seedBase.main, seedBase.o1, seedBase.o2, { id: "p-conv-clash", storeId: STORE } as never] as never[],
+      mappings: [{ productId: "p-conv-o1", color: "Rosa", size: "7" }],
+      expected: { "p-conv-o1": { physical: 3, quarantine: 0 } },
+    })).rejects.toThrow(/SOL-R que tomaría el color nuevo Rosa.*ya la usa otra ficha/);
+    expect((await readProduct("p-conv-o1")).status).toBe("published");
+    expect((await readProduct("p-conv-o1")).quantityOnHand).toBe(3);
+  });
+
+  it("inventario activo del origen en un punto bloquea la conversión dentro de la transacción", async () => {
+    await seed();
+    const entry = {
+      id: "entry-conv-active", storeId: STORE, pointId: "point-conv", productId: "p-conv-o1",
+      productName: "Anillo Sol origen", entryDate: "2026-11-22", quantity: 3, consumedQty: 1,
+      markedPriceCents: 135000, createdAt: "", updatedAt: "",
+    };
+    await envConv.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), "pointEntries", entry.id), entry));
+    const { convertProductVariantsTx } = await import("./firestoreData");
+    await expect(convertProductVariantsTx({
+      storeId: STORE, mainId: "p-conv-main", allStoreProducts: [seedBase.main, seedBase.o1, seedBase.o2] as never[],
+      allStorePointEntries: [entry as never],
+      mappings: [{ productId: "p-conv-o1", color: "Dorado", size: "7" }],
+      expected: { "p-conv-o1": { physical: 3, quarantine: 0 } },
+    })).rejects.toThrow(/Anillo Sol Dorado 7 conserva 2 piezas en un punto de venta/);
+    expect((await readProduct("p-conv-o1")).status).toBe("published");
+    expect((await readProduct("p-conv-o1")).quantityOnHand).toBe(3);
+  });
+
   it("existencia distinta a la de la vista previa: STALE sin mover nada", async () => {
     await seed();
     const { convertProductVariantsTx } = await import("./firestoreData");
     await expect(convertProductVariantsTx({
-      storeId: STORE, mainId: "p-conv-main",
+      storeId: STORE, mainId: "p-conv-main", allStoreProducts: [seedBase.main, seedBase.o1, seedBase.o2] as never[],
       mappings: [{ productId: "p-conv-o1", color: "Dorado", size: "7" }],
       expected: { "p-conv-o1": { physical: 99, quarantine: 0 } },
     })).rejects.toThrow(/cambió de existencia/i);

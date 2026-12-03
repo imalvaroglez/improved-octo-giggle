@@ -2203,8 +2203,14 @@ export function publicStockSignal(p: Product): "agotado" | "pocas" | "disponible
   // #461: a color's shelf is the per-combination sum when sizes exist
   // (variantStock) — the color's own quantityOnHand is derived and absent.
   const colors = isVariantProduct(p) ? p.variants! : undefined;
-  if (colors?.some((v) => variantStock(v) === null)) return "disponible";
-  const qty = colors ? colors.reduce((sum, v) => sum + Math.max(0, variantStock(v) ?? 0), 0) : p.quantityOnHand;
+  if (colors?.some((v) => variantHasSizes(v)
+    ? v.sizes!.some((size) => typeof size.quantityOnHand !== "number")
+    : variantStock(v) === null)) return "disponible";
+  const qty = colors
+    ? colors.reduce((sum, v) => sum + (variantHasSizes(v)
+      ? v.sizes!.reduce((sizeSum, size) => sizeSum + Math.max(0, size.quantityOnHand ?? 0), 0)
+      : Math.max(0, variantStock(v) ?? 0)), 0)
+    : p.quantityOnHand;
   if (typeof qty !== "number") return "disponible"; // on-demand / not tracked
   if (qty <= 0) return "agotado";
   if (typeof p.lowStockAt === "number" && qty <= p.lowStockAt) return "pocas";
@@ -2824,6 +2830,8 @@ export async function convertProductVariantsTx(params: {
   storeId: string;
   mainId: string;
   mappings: ConversionMapping[];
+  allStoreProducts: Product[];
+  allStorePointEntries?: PointEntry[];
   expected: Record<string, { physical?: number; quarantine: number }>;
 }): Promise<ConversionResult> {
   const { db } = getFirebase();
@@ -2846,6 +2854,29 @@ export async function convertProductVariantsTx(params: {
         throw new ConversionStaleError(`${source.name} cambió de existencia desde la vista previa; revisa la conversión de nuevo.`);
       }
     }
+    // Re-read the catalog entries that could hold a conflicting clave inside
+    // this transaction, then give the preview the same store-wide view as the
+    // operator saw. The prior preview checked these keys, but this transaction
+    // used to omit `products` and could silently admit an existing collision.
+    const sourceIds = new Set([params.mainId, ...params.mappings.map((mapping) => mapping.productId)]);
+    const freshStoreProducts: Product[] = [freshMain, ...freshSources];
+    for (const candidate of params.allStoreProducts) {
+      if (candidate.storeId !== params.storeId || sourceIds.has(candidate.id)) continue;
+      const snap = await tx.get(doc(db, "products", candidate.id));
+      if (snap.exists()) {
+        const current = { ...snap.data(), id: snap.id } as Product;
+        if (current.storeId === params.storeId) freshStoreProducts.push(current);
+      }
+    }
+    const freshPointEntries: PointEntry[] = [];
+    for (const entry of params.allStorePointEntries ?? []) {
+      if (entry.storeId !== params.storeId || !sourceIds.has(entry.productId) || entry.productId === params.mainId) continue;
+      const snap = await tx.get(doc(db, "pointEntries", entry.id));
+      if (snap.exists()) {
+        const current = { ...snap.data(), id: snap.id } as PointEntry;
+        if (current.storeId === params.storeId) freshPointEntries.push(current);
+      }
+    }
     // Blockers on FRESH store data — committed pieces, unreceived purchases
     // and open incidents (they live inside the order docs). Plain reads run
     // INSIDE the closure so every transaction retry re-runs them; this SDK's
@@ -2857,7 +2888,9 @@ export async function convertProductVariantsTx(params: {
     const orders = ordersSnap.docs.map((d) => ({ ...d.data(), id: d.id })) as Order[];
     const incidents = orders.flatMap((order) => order.incidents ?? []);
     const purchases = purchasesSnap.docs.map((d) => ({ ...d.data(), id: d.id })) as Purchase[];
-    const preview = buildConversionPreview(freshMain, freshSources, params.mappings, { orders, purchases, incidents });
+    const preview = buildConversionPreview(freshMain, freshSources, params.mappings, {
+      orders, purchases, incidents, products: freshStoreProducts, pointEntries: freshPointEntries,
+    });
     if (!preview.canConvert) throw new ConversionBlockedError(preview.blockers);
 
     const result = applyConversion(freshMain, freshSources, params.mappings);
@@ -2887,6 +2920,7 @@ export async function convertProductVariants(params: {
   store: Pick<Store, "id" | "slug"> & PublicPricingSource;
   categories: Category[];
   allStoreProducts: Product[];
+  allStorePointEntries?: PointEntry[];
   mainId: string;
   mappings: ConversionMapping[];
   expected: Record<string, { physical?: number; quarantine: number }>;
@@ -2909,7 +2943,14 @@ export async function convertProductVariants(params: {
     if (origins.some((o) => o?.mergedInto)) {
       throw new ConversionStaleError("La conversión quedó a medias (algunas fichas ya están fusionadas). Vuelve a abrir la conversión desde la ficha principal.");
     }
-    result = await convertProductVariantsTx({ storeId: params.store.id, mainId: params.mainId, mappings: params.mappings, expected: params.expected });
+    result = await convertProductVariantsTx({
+      storeId: params.store.id,
+      mainId: params.mainId,
+      mappings: params.mappings,
+      allStoreProducts: params.allStoreProducts,
+      allStorePointEntries: params.allStorePointEntries,
+      expected: params.expected,
+    });
     const mainSnap = await getDoc(doc(db, "products", params.mainId));
     freshMain = mainSnap.exists() ? ({ ...mainSnap.data(), id: mainSnap.id } as Product) : result.main;
   }

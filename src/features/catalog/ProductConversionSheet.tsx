@@ -51,7 +51,7 @@ export function ProductConversionSheet({ open, onClose }: Props) {
             main,
             drafts.map((d) => storeProducts.find((p) => p.id === d.productId)!).filter(Boolean),
             mappings,
-            { orders: state.orders, purchases: state.purchases, incidents, levelLabels, products: storeProducts }
+            { orders: state.orders, purchases: state.purchases, incidents, levelLabels, products: storeProducts, pointEntries: state.pointEntries }
           )
         : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -263,7 +263,7 @@ export function MergedIntoLink({ product, onOpen }: { product: Product; onOpen: 
   return (
     <>
       <Badge tone="neutral">Fusionada</Badge>
-      <Button variant="ghost" size="sm" className="!px-2" onClick={() => onOpen(product.mergedInto!.productId)}>
+      <Button variant="ghost" size="sm" className="!px-2" onClick={(event) => { event.stopPropagation(); onOpen(product.mergedInto!.productId); }}>
         Ver diseño unificado
       </Button>
     </>

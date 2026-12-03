@@ -150,4 +150,21 @@ describe("#461 — tallas públicas por color (señal gruesa, sin conteos)", () 
     } as Product;
     expect(publicStockSignal(allOut)).toBe("agotado");
   });
+
+  it("una talla con faltante no cancela las piezas positivas o sin rastrear de su hermana", async () => {
+    const { publicStockSignal } = await import("./firestoreData");
+    const mixed: Product = {
+      ...sized,
+      variants: [{
+        id: "v_gold", color: "Dorado", skuSuffix: "D", sku: "AUD-D", photos: [], createdAt: "", updatedAt: "",
+        sizes: [
+          { id: "s6", size: "6", quantityOnHand: -1, createdAt: "", updatedAt: "" },
+          { id: "s8", size: "8", quantityOnHand: 5, createdAt: "", updatedAt: "" },
+        ],
+      }],
+    } as Product;
+    expect(publicStockSignal(mixed)).toBe("disponible");
+    mixed.variants![0].sizes![1].quantityOnHand = undefined;
+    expect(publicStockSignal(mixed)).toBe("disponible");
+  });
 });

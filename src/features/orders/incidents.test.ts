@@ -241,6 +241,13 @@ describe("agreedSolutionStuckReason (#461)", () => {
     );
   });
 
+  it("un reemplazo acordado sobre una talla con existencia negativa vuelve a acordarse", () => {
+    expect(agreedSolutionStuckReason(
+      agreedIncident({ kind: "replacement_equivalent" }, { ...replacement, variantSizeId: "d6" }),
+      [sized(-1)],
+    )).toBe("La talla 6 del color Dorado está agotada: no hay piezas que entregar. Vuelve a acordar la solución.");
+  });
+
   it("con piezas (o con la talla sin rastrear) no se atasca por existencia; esperar reposición nunca se atasca por agotarse", () => {
     expect(agreedSolutionStuckReason(agreedIncident({ kind: "replacement_with_difference" }, { ...replacement, variantSizeId: "d6" }), [sized(4)])).toBeNull();
     expect(agreedSolutionStuckReason(agreedIncident({ kind: "replacement_equivalent" }, { ...replacement, variantSizeId: "d6" }), [sized(undefined)])).toBeNull();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Order, OrderIncident, Product, Purchase } from "../types";
+import type { Order, OrderIncident, Product, PointEntry, Purchase } from "../types";
 import { applyConversion, buildConversionPreview, pendingMovementsForSources, type ConversionPreview } from "./variantConversion";
 
 const now = "2026-11-22T12:00:00.000Z";
@@ -308,5 +308,28 @@ describe("#461 conversión — revisión de código 23-nov", () => {
     const storeClash = buildConversionPreview(main(), [origin("o1", { prices: { t_retail: 1400 } })], [{ productId: "o1", color: "Rosa", size: "6" }], context);
     expect(storeClash.canConvert).toBe(false);
     expect(storeClash.blockers.join(" ")).toMatch(/SOL-R que tomaría el color nuevo.*ya la usa/);
+  });
+
+  it("detiene dos orígenes con tarifas distintas que acabarían en colores del mismo nombre", () => {
+    const first = origin("o1", { prices: { t_retail: 1350 } });
+    const second = origin("o2", { prices: { t_retail: 1200 } });
+    const preview = buildConversionPreview(main(), [first, second], [
+      { productId: "o1", color: "Rosa", size: "6" },
+      { productId: "o2", color: "Rosa", size: "8" },
+    ], noPending);
+    expect(preview.canConvert).toBe(false);
+    expect(preview.blockers.join(" ")).toMatch(/color Rosa.*Anillo Sol o1.*Anillo Sol o2.*precios/i);
+  });
+
+  it("bloquea si el origen todavía tiene mercancía activa en un punto de venta", () => {
+    const entry = {
+      id: "entry-active", storeId: "s1", pointId: "punto-1", productId: "o1", productName: "Anillo Sol o1",
+      quantity: 3, consumedQty: 1,
+    } as PointEntry;
+    const preview = buildConversionPreview(main(), [origin("o1")], [
+      { productId: "o1", color: "Rosa", size: "7" },
+    ], { ...noPending, pointEntries: [entry] });
+    expect(preview.canConvert).toBe(false);
+    expect(preview.blockers.join(" ")).toMatch(/Anillo Sol o1 conserva 2 piezas en un punto de venta/i);
   });
 });

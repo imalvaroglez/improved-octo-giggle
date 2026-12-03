@@ -135,6 +135,50 @@ describe("ProductForm #124 — editor de colores", () => {
     expect(saved.variants?.[1].prices).toBeUndefined();
     expect(saved.prices).toEqual({ t_retail: 300 });
   });
+
+  it("conserva centavos escritos por tecla en el precio por color", async () => {
+    render(<ProductForm product={{
+      ...design,
+      status: "draft",
+      variants: [{ id: "v_gold", color: "Dorado", skuSuffix: "D", prices: { t_retail: 300 }, createdAt: "", updatedAt: "" }],
+    }} onDone={() => {}} />);
+    const input = screen.getByLabelText(/Dorado · Regular/) as HTMLInputElement;
+    for (const value of ["1", "12", "12.", "12.5", "12.50"]) {
+      fireEvent.change(input, { target: { value } });
+      expect(input.value, `después de capturar ${value}`).toBe(value);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    await waitFor(() => expect(mocks.upsertProduct).toHaveBeenCalledTimes(1));
+    expect((mocks.upsertProduct.mock.calls[0][0] as Product).variants?.[0].prices).toEqual({ t_retail: 12.5 });
+  });
+
+  it("al borrar un precio por color lo deja vacío y hereda el precio del diseño", async () => {
+    render(<ProductForm product={{
+      ...design,
+      status: "draft",
+      prices: { t_retail: 300 },
+      variants: [{ id: "v_gold", color: "Dorado", skuSuffix: "D", prices: { t_retail: 350 }, createdAt: "", updatedAt: "" }],
+    }} onDone={() => {}} />);
+    const input = screen.getByLabelText(/Dorado · Regular/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "" } });
+    expect(input.value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    await waitFor(() => expect(mocks.upsertProduct).toHaveBeenCalledTimes(1));
+    expect((mocks.upsertProduct.mock.calls[0][0] as Product).variants?.[0].prices).toBeUndefined();
+  });
+
+  it("bloquea un precio de color negativo antes de guardar", async () => {
+    render(<ProductForm product={{
+      ...design,
+      status: "draft",
+      variants: [{ id: "v_gold", color: "Dorado", skuSuffix: "D", prices: { t_retail: 300 }, createdAt: "", updatedAt: "" }],
+    }} onDone={() => {}} />);
+    fireEvent.change(screen.getByLabelText(/Dorado · Regular/), { target: { value: "-50" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    expect(await screen.findByText(/no pueden ser negativos/i)).toBeTruthy();
+    expect(mocks.upsertProduct).not.toHaveBeenCalled();
+  });
+
 });
 
 describe("#355 — conversión de una ficha existente a venta por color", () => {
@@ -437,6 +481,35 @@ describe("ProductForm #461 — tallas por color (corte 2)", () => {
     fireEvent.click(screen.getByRole("button", { name: "+ Talla" }));
     fireEvent.change(screen.getByLabelText(/^Talla$/), { target: { value: label } });
   }
+
+  it("conserva los centavos del costo por talla mientras se escribe", async () => {
+    const product = variantDesign();
+    product.variants![0].quantityOnHand = 0;
+    render(<ProductForm product={product} onDone={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "+ Talla" }));
+    fireEvent.change(screen.getByLabelText(/^Talla$/), { target: { value: "6" } });
+    const input = screen.getByLabelText(/Costo de la talla/) as HTMLInputElement;
+    for (const value of ["1", "12", "12.", "12.5", "12.50"]) {
+      fireEvent.change(input, { target: { value } });
+      expect(input.value, `después de capturar ${value}`).toBe(value);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    await waitFor(() => expect(mocks.upsertProduct).toHaveBeenCalledTimes(1));
+    expect((mocks.upsertProduct.mock.calls[0][0] as Product).variants?.[0].sizes?.[0].cost).toBe(12.5);
+  });
+
+  it("permite guardar una talla heredada cuyo costo sigue siendo desconocido", async () => {
+    const product = variantDesign();
+    product.variants![0].quantityOnHand = 0;
+    product.variants![0].sizes = [{
+      id: "legacy_size", size: "6", sku: "SOL-D-6", cost: undefined, quantityOnHand: 0,
+      createdAt: "", updatedAt: "",
+    }];
+    render(<ProductForm product={product} onDone={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    await waitFor(() => expect(mocks.upsertProduct).toHaveBeenCalledTimes(1));
+    expect((mocks.upsertProduct.mock.calls[0][0] as Product).variants?.[0].sizes?.[0].cost).toBeUndefined();
+  });
 
   it("agregar talla: clave sugerida (SOL-D-6) editable y costo VACÍO con el costo del color como sugerencia visible", () => {
     abrirConTalla("6");

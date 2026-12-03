@@ -14,7 +14,7 @@ import {
   MultiPhotoPicker,
   type GalleryTile,
 } from "../../design-system";
-import { parseAmount, formatMoney, sanitizeDecimalInput, sanitizeSignedIntegerInput , sanitizeIntegerInput } from "../../lib/money";
+import { parseAmount, formatMoney, sanitizeDecimalInput, sanitizeSignedIntegerInput , sanitizeIntegerInput, sanitizeMoneyInput } from "../../lib/money";
 import { committedBreakdownForProduct, DEFAULT_LOW_STOCK_AT } from "../../lib/inventory";
 import { defaultTier, suggestedPrice, tiersForStore } from "../../lib/pricing";
 import { baseCostForTier, resolveRule, suggestedPriceFor, hasRules } from "../../lib/pricingRules";
@@ -97,6 +97,9 @@ export function ProductForm({
   // #124/#467: color variants can keep inherited design prices or own maps.
   const [variantsEnabled, setVariantsEnabled] = useState((product.variants?.length ?? 0) > 0);
   const [variants, setVariants] = useState<ProductVariant[]>(product.variants ?? []);
+  // Keep editable money text separate from numeric domain values so React
+  // rerenders do not erase a decimal point or trailing zero while typing.
+  const [variantMoneyDrafts, setVariantMoneyDrafts] = useState<Record<string, string>>({});
   const [variantStaged, setVariantStaged] = useState<Record<string, StagedImage[]>>({});
   const [variantPhotoError, setVariantPhotoError] = useState<string | null>(null);
   const [confirmDisableVariants, setConfirmDisableVariants] = useState(false);
@@ -371,6 +374,10 @@ export function ProductForm({
       setSaving(false);
     };
     if (!draft.name.trim() || saving) return;
+    if (Object.values(variantMoneyDrafts).some((raw) => {
+      const amount = parseAmount(raw);
+      return raw.trim() !== "" && (amount == null || amount < 0);
+    })) return fail("Los precios y costos no pueden ser negativos.");
     // #489: every save moves stock, even without new photos. Lock before
     // the first await so repeated taps cannot replay the same manual delta.
     setSaving(true);
@@ -411,10 +418,31 @@ export function ProductForm({
 
     // #124: upload each color's staged photos (variant id in the object path),
     // then materialize the full variant array with claves.
-    let finalVariants: ProductVariant[] = variants;
+    const capturedVariants = variants.map((variant) => {
+      const prices = { ...(variant.prices ?? {}) };
+      for (const tier of tiers) {
+        const raw = variantMoneyDrafts[`${variant.id}:price:${tier.id}`];
+        if (raw === undefined) continue;
+        const amount = parseAmount(raw);
+        if (raw.trim() === "" || amount === undefined) delete prices[tier.id];
+        else prices[tier.id] = amount;
+      }
+      const sizes = variant.sizes?.map((size) => {
+        const raw = variantMoneyDrafts[`${variant.id}:size:${size.id}:cost`];
+        if (raw === undefined) return size;
+        const amount = parseAmount(raw);
+        return { ...size, cost: raw.trim() === "" || amount === undefined ? undefined : amount };
+      });
+      return {
+        ...variant,
+        prices: Object.keys(prices).length ? prices : undefined,
+        ...(sizes ? { sizes } : {}),
+      };
+    });
+    let finalVariants: ProductVariant[] = capturedVariants;
     if (variantsEnabled && cloud) {
       const withPhotos: ProductVariant[] = [];
-      for (const variant of variants) {
+      for (const variant of capturedVariants) {
         const stagedList = variantStaged[variant.id] ?? [];
         let uploadedVariant: ProductImageType[] = [];
         if (stagedList.length > 0) {
@@ -498,8 +526,13 @@ export function ProductForm({
       // per-combination data gate (confirmed cost).
       const sizesError = combinationPublishError({ sku: draft.sku, variants: finalVariants });
       if (sizesError) return fail(sizesError);
-      for (const variant of variants) {
+      for (const variant of finalVariants) {
         for (const size of variant.sizes ?? []) {
+          const previous = (product.variants ?? []).find((candidate) => candidate.id === variant.id)
+            ?.sizes?.find((candidate) => candidate.id === size.id);
+          // Existing unknown costs stay unknown; only a new combination (or
+          // an explicitly cleared known cost) requires a fresh confirmation.
+          if (previous && previous.cost === undefined && size.cost === undefined) continue;
           const combinationError = combinationSaveError(variant.color.trim() || "color", variant, size, draft.sku);
           if (combinationError) return fail(combinationError);
         }
@@ -919,9 +952,10 @@ export function ProductForm({
                         } else if (isDefault) {
                           suggested = suggestedPrice(acquisitionCost, store.pricingRule);
                         }
-                        const value = ownPrices
+                        const rawKey = `${variant.id}:price:${tier.id}`;
+                        const value = variantMoneyDrafts[rawKey] ?? (ownPrices
                           ? variant.prices?.[tier.id]?.toString() ?? ""
-                          : inherited;
+                          : inherited);
                         return <div key={tier.id}>
                           <TextField
                             label={`${variant.color.trim() || "Color"} · ${tier.label}${isDefault ? " · público" : ""}`}
@@ -929,11 +963,20 @@ export function ProductForm({
                             placeholder="0"
                             value={value}
                             onChange={(event) => {
-                              const prices = ownPrices
-                                ? { ...variant.prices }
-                                : Object.fromEntries(Object.entries(tierPrices).map(([id, amount]) => [id, parseAmount(amount) ?? 0]));
-                              prices[tier.id] = parseAmount(event.target.value) ?? 0;
-                              patchVariant(variant.id, { prices });
+                              const raw = sanitizeMoneyInput(event.target.value);
+                              setVariantMoneyDrafts((drafts) => ({ ...drafts, [rawKey]: raw }));
+                              const amount = parseAmount(raw);
+                              if (raw.trim() === "") {
+                                const prices = { ...(variant.prices ?? {}) };
+                                delete prices[tier.id];
+                                patchVariant(variant.id, { prices: Object.keys(prices).length ? prices : undefined });
+                              } else if (amount != null && amount >= 0) {
+                                const prices = ownPrices
+                                  ? { ...variant.prices }
+                                  : Object.fromEntries(Object.entries(tierPrices).map(([id, value]) => [id, parseAmount(value) ?? 0]));
+                                prices[tier.id] = amount;
+                                patchVariant(variant.id, { prices });
+                              }
                             }}
                             hint={suggested != null
                               ? `Sugerido: ${formatMoney(suggested)}`
@@ -949,6 +992,7 @@ export function ProductForm({
                                 : Object.fromEntries(Object.entries(tierPrices).map(([id, amount]) => [id, parseAmount(amount) ?? 0]));
                               prices[tier.id] = suggested;
                               patchVariant(variant.id, { prices });
+                                setVariantMoneyDrafts((drafts) => ({ ...drafts, [rawKey]: String(suggested) }));
                             }}
                           >Usar sugerido</Button>}
                         </div>;
@@ -1026,8 +1070,15 @@ export function ProductForm({
                               label="Costo de la talla"
                               inputMode="decimal"
                               placeholder={variant.cost != null ? String(Math.round(variant.cost * 100) / 100) : cost || "0"}
-                              value={size.cost != null ? String(Math.round(size.cost * 100) / 100) : ""}
-                              onChange={(e) => patchSize(variant.id, size.id, { cost: parseAmount(e.target.value) ?? undefined })}
+                              value={variantMoneyDrafts[`${variant.id}:size:${size.id}:cost`] ?? (size.cost != null ? String(Math.round(size.cost * 100) / 100) : "")}
+                              onChange={(e) => {
+                                const key = `${variant.id}:size:${size.id}:cost`;
+                                const raw = sanitizeMoneyInput(e.target.value);
+                                setVariantMoneyDrafts((drafts) => ({ ...drafts, [key]: raw }));
+                                const amount = parseAmount(raw);
+                                if (raw.trim() === "") patchSize(variant.id, size.id, { cost: undefined });
+                                else if (amount != null && amount >= 0) patchSize(variant.id, size.id, { cost: amount });
+                              }}
                               hint="Sugerencia del color; confírmalo o ajústalo para guardar."
                             />
                             <TextField

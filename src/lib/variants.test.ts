@@ -232,6 +232,7 @@ describe("#461 combinaciones color × talla", () => {
     expect(combinationSaveError("Dorado", v, { size: "6" } as VariantSize)).toMatch(/costo/i);
     expect(combinationSaveError("Dorado", v, { size: "6", sku: "MOV-014-D-6", cost: 0 } as VariantSize)).toBeNull();
     expect(combinationSaveError("Dorado", v, { size: "6", sku: "MOV-014-D-6", cost: 120 } as VariantSize)).toBeNull();
+    expect(combinationSaveError("Dorado", v, { size: "6", sku: "MOV-014-D-6", cost: -1 } as VariantSize)).toContain("no puede ser negativo");
   });
 
   it("publicación: tallas duplicadas en un color bloquean; la misma talla en colores distintos sí se admite", () => {
@@ -239,6 +240,12 @@ describe("#461 combinaciones color × talla", () => {
     dup.variants![0].sizes!.push(size("s6b", "6", { sku: "MOV-014-D-6B" }));
     expect(combinationPublishError(dup)).toMatch(/talla.*repetida|repetida.*talla|Dorado/i);
     expect(combinationPublishError(ring())).toBeNull();
+  });
+
+  it("publicación rechaza una talla sin nombre", () => {
+    const unnamed = ring();
+    unnamed.variants![0].sizes![0].size = "  ";
+    expect(combinationPublishError(unnamed)).toContain("necesita un nombre");
   });
 
   it("publicación exige clave única por combinación", () => {

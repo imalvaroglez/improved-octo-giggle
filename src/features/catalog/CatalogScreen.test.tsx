@@ -139,6 +139,20 @@ afterEach(() => {
 });
 
 describe("CatalogScreen filtro por categoría real", () => {
+  it("separa fichas fusionadas en Archivados y el enlace abre el diseño unificado", async () => {
+    const state = sortFilterState();
+    state.products.push(tieredProduct({
+      id: "p_origin", name: "Anillo anterior", status: "archived", mergedInto: { productId: "p1", variantId: "v_gold", sizeId: "s6", at: "" },
+    }));
+    const view = await renderCatalog(state);
+    expect(view.container.querySelector("h3")?.textContent).not.toBe("Anillo anterior");
+    changeSelect("Vista", "archived");
+    await waitFor(() => expect(cardNames()).toEqual(["Anillo anterior"]));
+    fireEvent.click(screen.getByRole("button", { name: "Ver diseño unificado" }));
+    const editor = await screen.findByRole("dialog", { name: "Editar producto" });
+    expect(within(editor).getByDisplayValue("Anillo Blossom")).toBeTruthy();
+  });
+
   it("filtra por categoría activa, muestra 'N de M piezas' y Limpiar restaura", async () => {
     // #346: queries scoped to THIS render's container (the #291 technique) so
     // only this screen's own grid can satisfy or defeat the assertion.

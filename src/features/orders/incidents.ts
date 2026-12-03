@@ -171,7 +171,7 @@ export function agreedSolutionStuckReason(
     return "La talla que se iba a entregar ya no existe en ese color.";
   }
   if (agreed.kind === "wait_restock") return null; // restocking an agotada piece is the point
-  const outOfStock = (onHand: number | undefined) => onHand === 0;
+  const outOfStock = (onHand: number | undefined) => typeof onHand === "number" && onHand < 1;
   if (variant && target.variantSizeId) {
     const size = variant.sizes?.find((candidate) => candidate.id === target.variantSizeId);
     if (size && outOfStock(size.quantityOnHand)) {
