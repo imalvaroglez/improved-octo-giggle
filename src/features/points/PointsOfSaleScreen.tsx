@@ -584,6 +584,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       .map((item) => ({
         productId: item.row.entry.productId,
         ...(item.row.entry.variantId ? { variantId: item.row.entry.variantId } : {}),
+        ...(item.row.entry.variantSizeId ? { variantSizeId: item.row.entry.variantSizeId } : {}),
         markedPriceCents: item.row.entry.markedPriceCents,
         soldQty: Math.floor(item.sold),
       }));
@@ -595,6 +596,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         return {
           productId: row.entry.productId,
           ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
+          ...(row.entry.variantSizeId ? { variantSizeId: row.entry.variantSizeId } : {}),
           markedPriceCents: row.entry.markedPriceCents,
           qty: Math.floor(qty),
           reason: baja.reason.trim(),
@@ -1119,6 +1121,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         .map((item) => ({
           productId: item.row.entry.productId,
           ...(item.row.entry.variantId ? { variantId: item.row.entry.variantId } : {}),
+          ...(item.row.entry.variantSizeId ? { variantSizeId: item.row.entry.variantSizeId } : {}),
           markedPriceCents: item.row.entry.markedPriceCents,
           soldQty: Math.floor(item.sold),
         }));
@@ -1130,6 +1133,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           return {
             productId: row.entry.productId,
             ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
+            ...(row.entry.variantSizeId ? { variantSizeId: row.entry.variantSizeId } : {}),
             markedPriceCents: row.entry.markedPriceCents,
             qty: Math.floor(qty),
             reason: baja.reason.trim(),

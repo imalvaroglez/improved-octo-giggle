@@ -147,8 +147,8 @@ export interface CorrectPointCutParams {
   corteId: string;
   intentId: string;
   motive: string;
-  lines: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>;
-  writeOffs: Array<{ productId: string; variantId?: string; qty: number; reason: string }>;
+  lines: Array<{ productId: string; variantId?: string; variantSizeId?: string; markedPriceCents: number; soldQty: number }>;
+  writeOffs: Array<{ productId: string; variantId?: string; variantSizeId?: string; qty: number; reason: string }>;
 }
 
 export interface CorrectPointCutResult {

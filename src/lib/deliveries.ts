@@ -118,12 +118,14 @@ export function deliveryEvidenceError(
   if (delivered.size === 0) return null;
   const savedItems = orderItems(previous);
   const savedDimensions = new Set(
-    savedItems.flatMap((item) => (item.productId ? [stockDimensionKey(item.productId, item.variantId)] : []))
+    savedItems.flatMap((item) =>
+      item.productId ? [stockDimensionKey(item.productId, item.variantId, item.variantSizeId)] : []
+    )
   );
   const orderedNext = new Map<string, number>();
   for (const item of nextItems) {
     if (!item.productId) continue;
-    const key = stockDimensionKey(item.productId, item.variantId);
+    const key = stockDimensionKey(item.productId, item.variantId, item.variantSizeId);
     orderedNext.set(key, (orderedNext.get(key) ?? 0) + item.quantity);
   }
   for (const [key, quantity] of delivered) {
@@ -132,9 +134,9 @@ export function deliveryEvidenceError(
     if (!savedDimensions.has(key)) continue;
     if ((orderedNext.get(key) ?? 0) >= quantity) continue;
     const line = savedItems.find(
-      (item) => item.productId && stockDimensionKey(item.productId, item.variantId) === key
+      (item) => item.productId && stockDimensionKey(item.productId, item.variantId, item.variantSizeId) === key
     );
-    const where = `${line?.productName ?? "La pieza"}${line?.variantColor ? ` · ${line.variantColor}` : ""}`;
+    const where = `${line?.productName ?? "La pieza"}${line?.variantColor ? ` · ${line.variantColor}` : ""}${line?.variantSize ? ` · talla ${line.variantSize}` : ""}`;
     return `«${where}» ya tiene ${quantity} ${quantity === 1 ? "pieza entregada" : "piezas entregadas"}: no se puede quitar la línea ni bajar la cantidad por debajo de lo entregado, porque la entrega quedaría sin respaldo. Si esas piezas no se entregaron, registra la diferencia desde la incidencia del pedido.`;
   }
   return null;

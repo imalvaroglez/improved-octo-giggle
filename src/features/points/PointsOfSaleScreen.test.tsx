@@ -1715,6 +1715,27 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(mocks.correctPointCut.mock.calls[0][0].commissionRate).toBeUndefined();
   });
 
+  it("conserva la talla exacta al corregir una venta del corte", async () => {
+    withCorteOf3();
+    state.pointEntries = [{
+      ...state.pointEntries[0], variantSizeId: "s6", variantSize: "6", quantity: 3, consumedQty: 2,
+    } as PointEntry];
+    state.pointOperations = [{
+      ...CORTE_3P,
+      lines: [{ ...CORTE_3P.lines[0], variantSizeId: "s6" }],
+    }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Confirmar talla" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+    await screen.findByText(/Corte corregido/i);
+    expect(mocks.correctPointCut.mock.calls[0][0].lines).toEqual([
+      { productId: "p2", variantId: "v-cafe", variantSizeId: "s6", markedPriceCents: 68000, soldQty: 3 },
+    ]);
+  });
+
   it("corregir la variante: mover una pieza de Café a Negra viaja en las líneas", async () => {
     withCorteOf3();
     mount();

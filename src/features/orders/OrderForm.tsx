@@ -415,7 +415,7 @@ export function OrderForm({
     if (delivered.size === 0) return byLine;
     for (const line of lines) {
       if (!line.productId) continue;
-      const quantity = delivered.get(stockDimensionKey(line.productId, line.variantId)) ?? 0;
+      const quantity = delivered.get(stockDimensionKey(line.productId, line.variantId, line.variantSizeId)) ?? 0;
       if (quantity > 0) byLine.set(line.key, quantity);
     }
     return byLine;

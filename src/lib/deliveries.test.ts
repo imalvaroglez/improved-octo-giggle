@@ -283,4 +283,20 @@ describe("deliveryEvidenceError (#584)", () => {
     const drift = orderOf([{ ...RING }], [delivery([{ productId: "p7", quantity: 3 }], "2026-11-10")]);
     expect(deliveryEvidenceError(drift, [{ ...RING }])).toBeNull();
   });
+
+  it("conserva la evidencia de la talla exacta al editar un pedido", () => {
+    const size6 = {
+      productId: "p2", variantId: "v_gold", variantColor: "Dorado", variantSizeId: "s6", variantSize: "6",
+      productName: "Anillo", quantity: 2, unitPrice: 400, subtotal: 800, lineId: "l6",
+    };
+    const size5 = { ...size6, variantSizeId: "s5", variantSize: "5", lineId: "l5" };
+    const previous = orderOf(
+      [size6, size5],
+      [delivery([{ productId: "p2", variantId: "v_gold", variantSizeId: "s6", quantity: 1 }], "2026-11-10")]
+    );
+
+    expect(deliveryEvidenceError(previous, [size5])).toContain("Anillo · Dorado · talla 6");
+    expect(deliveryEvidenceError(previous, [size5])).toContain("1 pieza entregada");
+    expect(deliveryEvidenceError(previous, [{ ...size6, quantity: 1 }, size5])).toBeNull();
+  });
 });
