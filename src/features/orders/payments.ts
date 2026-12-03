@@ -8,9 +8,10 @@
 // exact-cents helpers; NaN never enters the state.
 import type { Order, OrderPayment, OrderPaymentMethod } from "../../types";
 import { parseAmount } from "../../lib/money";
+import { todayIso } from "../../lib/dates";
 import { docReceivedCents, incidentsRefundCommittedCents, incidentsSaleAdjustmentCents, orderAmountCents } from "../../lib/orderMoney";
 export { docReceivedCents } from "../../lib/orderMoney";
-import { creditFieldCents, orderItems } from "../../lib/orders";
+import { creditFieldCents, effectiveOrderStatus, orderItems } from "../../lib/orders";
 
 /** Deterministic id of the one-time materialization of the legacy `deposit`. */
 export const INHERITED_DEPOSIT_PAYMENT_ID = "inherited_deposit";
@@ -41,14 +42,27 @@ export type PaymentFormInput = {
   inherited?: { method: "cash" | "transfer"; date: string };
 };
 
-/** Form input for a correction/refund (positive magnitude, explicit direction). */
-export type AdjustmentFormInput = {
+/** A correction that adds money keeps the historical unknown method. */
+type PositiveAdjustmentFormInput = {
   kind: "adjustment";
-  direction: "subtract" | "add";
+  direction: "add";
   id: string;
   amountText: string;
   note: string;
 };
+
+/** A refund records the actual method and effective date as evidence. */
+type RefundAdjustmentFormInput = {
+  kind: "adjustment";
+  direction: "subtract";
+  id: string;
+  amountText: string;
+  note: string;
+  method: "cash" | "transfer";
+  date: string;
+};
+
+export type AdjustmentFormInput = PositiveAdjustmentFormInput | RefundAdjustmentFormInput;
 
 export type PaymentRecordInput = PaymentFormInput | AdjustmentFormInput;
 
@@ -141,18 +155,42 @@ export function buildAdjustmentRecord(
   const amount = input.direction === "subtract" ? -magnitude : magnitude;
   const note = input.note.trim();
   if (!note) throw new Error("Escribe el motivo del ajuste.");
+  let date = now.slice(0, 10);
+  let method: OrderPaymentMethod = "unknown";
+  if (input.direction === "subtract") {
+    if (input.method !== "cash" && input.method !== "transfer") {
+      throw new Error("Selecciona un método de devolución.");
+    }
+    date = normalizeAdjustmentDate(input.date, now);
+    method = input.method;
+  }
   return {
     id: input.id,
     orderId: order.id,
     storeId: order.storeId,
-    date: now.slice(0, 10),
-    method: "unknown",
+    date,
+    method,
     kind: "adjustment",
     amount,
     note,
     createdAt: now,
     createdBy: by,
   };
+}
+
+function normalizeAdjustmentDate(dateText: string, now: string): string {
+  const date = dateText.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new Error("Captura una fecha válida para la devolución.");
+  }
+  const parsed = new Date(`${date}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+    throw new Error("Captura una fecha válida para la devolución.");
+  }
+  if (date > todayIso(new Date(now))) {
+    throw new Error("La fecha de devolución no puede ser futura.");
+  }
+  return date;
 }
 
 /**
@@ -244,6 +282,11 @@ export function orderPaymentsFor(
 export function maxAdjustmentSubtractCents(order: Partial<Order> & Record<string, unknown>): number {
   const acc = order.paymentsReceivedCents;
   const accumulatorCeiling = typeof acc === "number" && Number.isFinite(acc) ? Math.max(0, acc) : 0;
+  if (effectiveOrderStatus(order as Order) === "cancelled") {
+    const refundCommitted = incidentsRefundCommittedCents((order as Order).incidents);
+    const consumed = creditFieldCents(order, "creditConsumedCents");
+    return Math.max(0, accumulatorCeiling - refundCommitted - consumed);
+  }
   // #366 H4 (review): ONLY when this order sustains consumed credit does the
   // honest ceiling subtract the effective total (same invariant as the
   // transaction). Credit-free orders keep the #270/#288 ceiling unchanged.

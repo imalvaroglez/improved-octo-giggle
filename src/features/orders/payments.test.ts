@@ -277,14 +277,45 @@ describe("favor side nets like the customer card (#357: stale «A favor» in Cob
 });
 
 describe("adjustments keep the evidence (decision iii)", () => {
-  it("builds a signed adjustment with a required note", () => {
-    const record = buildAdjustmentRecord(order(), { kind: "adjustment", id: "adj1", direction: "subtract", amountText: "150", note: " Devolución en efectivo " }, "u1", "2026-11-02T10:00:00.000Z");
-    expect(record).toMatchObject({ id: "adj1", kind: "adjustment", method: "unknown", amount: -150, note: "Devolución en efectivo", date: "2026-11-02" });
+  it("builds a refund with the operator-supplied method, effective date and required note", () => {
+    const record = buildAdjustmentRecord(order(), { kind: "adjustment", id: "adj1", direction: "subtract", amountText: "150", method: "transfer", date: "2026-11-01", note: " Devolución por transferencia " }, "u1", "2026-11-02T10:00:00.000Z");
+    expect(record).toMatchObject({ id: "adj1", kind: "adjustment", method: "transfer", amount: -150, note: "Devolución por transferencia", date: "2026-11-01" });
   });
 
   it("rejects a zero adjustment or one without a note", () => {
-    expect(() => buildAdjustmentRecord(order(), { kind: "adjustment", id: "a", direction: "subtract", amountText: "0", note: "motivo" }, "u1")).toThrow(/cero/i);
-    expect(() => buildAdjustmentRecord(order(), { kind: "adjustment", id: "a", direction: "subtract", amountText: "10", note: "  " }, "u1")).toThrow(/motivo/i);
+    const refund = { kind: "adjustment" as const, id: "a", direction: "subtract" as const, amountText: "10", method: "cash" as const, date: "2026-11-02", note: "motivo" };
+    expect(() => buildAdjustmentRecord(order(), { ...refund, amountText: "0" }, "u1")).toThrow(/cero/i);
+    expect(() => buildAdjustmentRecord(order(), { ...refund, note: "  " }, "u1")).toThrow(/motivo/i);
+  });
+
+  it("rejects a refund without an explicit method or effective date", () => {
+    const missingMethod = { kind: "adjustment" as const, id: "a", direction: "subtract" as const, amountText: "10", date: "2026-11-02", note: "Devolución" };
+    const missingDate = { ...missingMethod, method: "cash" as const, date: "" };
+    expect(() => buildAdjustmentRecord(order(), missingMethod as never, "u1", "2026-11-02T10:00:00.000Z")).toThrow(/método/i);
+    expect(() => buildAdjustmentRecord(order(), missingDate, "u1", "2026-11-02T10:00:00.000Z")).toThrow(/fecha/i);
+  });
+
+  it("rejects an impossible or future refund date", () => {
+    const refund = { kind: "adjustment" as const, id: "a", direction: "subtract" as const, amountText: "10", method: "cash" as const, date: "2026-02-30", note: "Devolución" };
+    expect(() => buildAdjustmentRecord(order(), refund, "u1", "2026-11-02T10:00:00.000Z")).toThrow(/fecha/i);
+    expect(() => buildAdjustmentRecord(order(), { ...refund, date: "2026-11-03" }, "u1", "2026-11-02T10:00:00.000Z")).toThrow(/futura/i);
+  });
+
+  it("compares a refund date with the operator's local calendar day near midnight UTC", () => {
+    const previousTimeZone = process.env.TZ;
+    process.env.TZ = "America/Mexico_City";
+    try {
+      const tomorrowInMexico = { kind: "adjustment" as const, id: "a", direction: "subtract" as const, amountText: "10", method: "cash" as const, date: "2026-12-04", note: "Devolución" };
+      expect(() => buildAdjustmentRecord(order(), tomorrowInMexico, "u1", "2026-12-04T01:00:00.000Z")).toThrow(/futura/i);
+    } finally {
+      if (previousTimeZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTimeZone;
+    }
+  });
+
+  it("keeps the historical unknown method for positive adjustments", () => {
+    const record = buildAdjustmentRecord(order(), { kind: "adjustment", id: "adj2", direction: "add", amountText: "10", note: "Corrección" }, "u1", "2026-11-02T10:00:00.000Z");
+    expect(record).toMatchObject({ kind: "adjustment", method: "unknown", amount: 10, date: "2026-11-02" });
   });
 
   it("a refund subtracts from received without deleting any record", () => {
@@ -394,11 +425,14 @@ describe("canonical balance while receipt details load", () => {
 
 
 describe("explicit adjustment direction (#218)", () => {
-  it.each([["subtract", "150", -150], ["add", "80", 80]] as const)("%s signs a positive amount", (direction, amountText, expected) => {
-    expect(buildAdjustmentRecord(order(), { kind: "adjustment", id: "a", direction, amountText, note: "Corrección" }, "u1").amount).toBe(expected);
+  it("subtracts a positive amount", () => {
+    expect(buildAdjustmentRecord(order(), { kind: "adjustment", id: "a", direction: "subtract", amountText: "150", method: "cash", date: "2026-11-02", note: "Devolución" }, "u1", "2026-11-02T10:00:00.000Z").amount).toBe(-150);
+  });
+  it("adds a positive amount", () => {
+    expect(buildAdjustmentRecord(order(), { kind: "adjustment", id: "a", direction: "add", amountText: "80", note: "Corrección" }, "u1").amount).toBe(80);
   });
   it.each(["-150", "+80", "0", "-0", "1-2"])("rejects signed or nonpositive input %s", (amountText) => {
-    expect(() => buildAdjustmentRecord(order(), { kind: "adjustment", id: "a", direction: "subtract", amountText, note: "Corrección" }, "u1")).toThrow();
+    expect(() => buildAdjustmentRecord(order(), { kind: "adjustment", id: "a", direction: "subtract", amountText, method: "cash", date: "2026-11-02", note: "Corrección" }, "u1", "2026-11-02T10:00:00.000Z")).toThrow();
   });
 });
 
@@ -418,6 +452,20 @@ describe("#270 subtract cap bound", () => {
     expect(maxAdjustmentSubtractCents({ paymentsReceivedCents: Number.NaN })).toBe(0);
     expect(maxAdjustmentSubtractCents({ paymentsReceivedCents: Number.POSITIVE_INFINITY })).toBe(0);
     expect(maxAdjustmentSubtractCents({ paymentsReceivedCents: "20000" as unknown as number })).toBe(0);
+  });
+
+  it("keeps committed incident refunds and consumed credit unavailable on a cancelled order", () => {
+    const incident: NonNullable<Order["incidents"]>[number] = {
+      id: "incident-refund-25",
+      productName: "Anillo",
+      quantity: 1,
+      reason: "Pieza dañada",
+      originalUnitPriceCents: 2500,
+      resolution: { kind: "refund", saleAdjustmentUnitCents: 2500, refundOwedCents: 2500, destination: "refund_pending" },
+      events: [{ id: "incident-confirmed", at: "2026-11-02T12:00:00.000Z", by: "u1", kind: "confirmed", detail: { refundExecutedCents: 2500 } }],
+    };
+    expect(maxAdjustmentSubtractCents(order({ orderStatus: "cancelled", paymentsReceivedCents: 10000, incidents: [incident] }))).toBe(7500);
+    expect(maxAdjustmentSubtractCents(order({ orderStatus: "cancelled", paymentsReceivedCents: 10000, creditConsumedCents: 3000, incidents: [incident] }))).toBe(4500);
   });
 });
 
@@ -468,7 +516,7 @@ describe("#219 Cobros — contratos de captura (auditoría del flujo)", () => {
       ).not.toThrow();
     }
     expect(() =>
-      buildAdjustmentRecord(order(), { kind: "adjustment", id: "adj_big", direction: "subtract", amountText: "131072.02", note: "x" }, "u1")
+      buildAdjustmentRecord(order(), { kind: "adjustment", id: "adj_big", direction: "subtract", amountText: "131072.02", method: "cash", date: "2026-11-02", note: "x" }, "u1", "2026-11-02T10:00:00.000Z")
     ).not.toThrow();
   });
 
@@ -477,7 +525,7 @@ describe("#219 Cobros — contratos de captura (auditoría del flujo)", () => {
       buildPaymentRecord(order(), { kind: "payment", id: "pay_p", method: "cash", amountText: "0.001" }, "u1")
     ).toThrow(/centavos|decimales/);
     expect(() =>
-      buildAdjustmentRecord(order(), { kind: "adjustment", id: "adj_p", direction: "subtract", amountText: "0.001", note: "x" }, "u1")
+      buildAdjustmentRecord(order(), { kind: "adjustment", id: "adj_p", direction: "subtract", amountText: "0.001", method: "cash", date: "2026-11-02", note: "x" }, "u1", "2026-11-02T10:00:00.000Z")
     ).toThrow(/centavos|decimales/);
   });
 });

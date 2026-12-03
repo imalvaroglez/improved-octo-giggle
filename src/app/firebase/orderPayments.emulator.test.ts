@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
 import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc, writeBatch, deleteField } from "firebase/firestore";
 import { readFileSync } from "node:fs";
-import type { Order, OrderPayment } from "../../types";
+import type { Order, OrderIncident, OrderPayment } from "../../types";
 
 const holder = vi.hoisted(() => ({ db: null as any }));
 vi.mock("./config", () => ({ getFirebase: () => ({ db: holder.db }) }));
@@ -129,7 +129,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
   });
 
   it("accepts a signed adjustment with its note (corrections stay valid evidence)", async () => {
-    const saved = await registerOrderPaymentTx({ ...payment("adj_ok", -100), kind: "adjustment", method: "unknown", note: "Devolución en efectivo" });
+    const saved = await registerOrderPaymentTx({ ...payment("adj_ok", -100), kind: "adjustment", method: "cash", note: "Devolución en efectivo" });
     expect(saved.payments[0]).toMatchObject({ amount: -100, amountCents: -10000 });
     expect((await getDoc(doc(holder.db, "orders/pay-order"))).data()?.paymentsReceivedCents).toBe(60000);
   });
@@ -176,7 +176,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     let total = 0;
     const amounts = [0.1, 0.29, 1.005, 2.675, 1.0049999999999997, -1.005, -2.675, 1e-7, -1e-7, 8999999999999.064, -8999999999999.074, 9000000000000];
     for (const [i, amount] of amounts.entries()) {
-      const record = { ...payment(`round-${i}`, amount), orderId, ...(amount < 0 ? { kind: "adjustment" as const, method: "unknown" as const, note: "Corrección con precisión heredada" } : {}) };
+      const record = { ...payment(`round-${i}`, amount), orderId, ...(amount < 0 ? { kind: "adjustment" as const, method: "cash" as const, note: "Corrección con precisión heredada" } : {}) };
       const saved = await registerOrderPaymentTx(record);
       const cents = signedAmountCents(amount);
       expect(saved.payments[0]).toMatchObject({ amount, amountCents: cents });
@@ -314,13 +314,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     await setDoc(doc(holder.db, "orders", orderId), { storeId: "tx-store", deposit: 0, items: [], createdAt: "", updatedAt: "" });
     const first = await registerOrderPaymentTx({ ...payment("canonical-first", 400), orderId });
     expect(first.order).toMatchObject({ paymentsReceivedCents: 40000, paymentsRevision: 1 });
-    await registerOrderPaymentTx({ ...payment("canonical-adjustment", -150), orderId, kind: "adjustment", method: "unknown", note: "Corrección" });
+    await registerOrderPaymentTx({ ...payment("canonical-adjustment", -150), orderId, kind: "adjustment", method: "cash", note: "Corrección" });
     const retry = await registerOrderPaymentTx({ ...payment("canonical-first", 400), orderId });
     expect(retry.payments).toHaveLength(1);
     expect(retry.order).toMatchObject({ paymentsReceivedCents: 25000, paymentsRevision: 2 });
-    // Adjustment date is system metadata, not a user-edited intent field.
-    const nextDay = await registerOrderPaymentTx({ ...payment("canonical-adjustment", -150), orderId, kind: "adjustment", method: "unknown", note: "Corrección", date: "2026-11-04" });
-    expect(nextDay.order).toMatchObject({ paymentsReceivedCents: 25000, paymentsRevision: 2 });
+    // A retry with the same id but a different refund date is a different
+    // intent and must not be accepted as the already-saved evidence.
+    await expect(registerOrderPaymentTx({ ...payment("canonical-adjustment", -150), orderId, kind: "adjustment", method: "cash", note: "Corrección", date: "2026-11-04" })).rejects.toThrow(/otros datos guardados/);
     expect((await getDocs(collection(holder.db, "orders", orderId, "payments"))).size).toBe(2);
     await expect(updateDoc(doc(holder.db, "orders", orderId), { paymentsRevision: 1 })).rejects.toThrow();
     await expect(registerOrderPaymentTx({ ...payment("canonical-first", 900), orderId })).rejects.toThrow(/otros datos guardados/);
@@ -364,7 +364,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     await setDoc(doc(holder.db, "orders", orderId), { storeId: "tx-store", items: [], createdAt: "", updatedAt: "" });
     await registerOrderPaymentTx({ ...payment("deposit-218-absent-first", 100), orderId });
     await registerOrderPaymentTx({ ...payment("deposit-218-absent-second", 50), orderId });
-    const adjusted = await registerOrderPaymentTx({ ...payment("deposit-218-absent-adjust", -10), orderId, kind: "adjustment", method: "unknown", note: "Corrección" });
+    const adjusted = await registerOrderPaymentTx({ ...payment("deposit-218-absent-adjust", -10), orderId, kind: "adjustment", method: "cash", note: "Corrección" });
     expect(adjusted.order.paymentsReceivedCents).toBe(14000);
     expect((await getDocs(collection(holder.db, "orders", orderId, "payments"))).size).toBe(3);
   });
@@ -393,7 +393,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     await registerOrderPaymentTx({ ...payment("cap-270-receipt", 100), orderId });
     // The adversarial repro: $100 received, a $600 "devolución" (typo of $60).
     await expect(
-      registerOrderPaymentTx({ ...payment("cap-270-huge", -600), orderId, kind: "adjustment", method: "unknown", note: "Devolución con typo" })
+      registerOrderPaymentTx({ ...payment("cap-270-huge", -600), orderId, kind: "adjustment", method: "cash", note: "Devolución con typo" })
     ).rejects.toThrow(/Puedes restar hasta \$100\.00/);
     expect((await getDoc(parent)).data()?.paymentsReceivedCents).toBe(10000);
     expect((await getDoc(doc(holder.db, "orders", orderId, "payments/cap-270-huge"))).exists()).toBe(false);
@@ -411,12 +411,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     const parent = doc(holder.db, "orders", orderId);
     await setDoc(parent, { storeId: "tx-store", deposit: 0, items: [], createdAt: "", updatedAt: "" });
     await registerOrderPaymentTx({ ...payment("cap-270-floor-receipt", 100), orderId });
-    const partial = await registerOrderPaymentTx({ ...payment("cap-270-floor-partial", -40), orderId, kind: "adjustment", method: "unknown", note: "Devolución parcial" });
+    const partial = await registerOrderPaymentTx({ ...payment("cap-270-floor-partial", -40), orderId, kind: "adjustment", method: "cash", note: "Devolución parcial" });
     expect(partial.order.paymentsReceivedCents).toBe(6000);
-    const exact = await registerOrderPaymentTx({ ...payment("cap-270-floor-exact", -60), orderId, kind: "adjustment", method: "unknown", note: "Devolución del resto" });
+    const exact = await registerOrderPaymentTx({ ...payment("cap-270-floor-exact", -60), orderId, kind: "adjustment", method: "cash", note: "Devolución del resto" });
     expect(exact.order.paymentsReceivedCents).toBe(0);
     await expect(
-      registerOrderPaymentTx({ ...payment("cap-270-floor-cent", -0.01), orderId, kind: "adjustment", method: "unknown", note: "Un centavo de más" })
+      registerOrderPaymentTx({ ...payment("cap-270-floor-cent", -0.01), orderId, kind: "adjustment", method: "cash", note: "Un centavo de más" })
     ).rejects.toThrow(/Puedes restar hasta \$0\.00/);
     expect((await getDoc(parent)).data()?.paymentsReceivedCents).toBe(0);
   });
@@ -429,7 +429,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     const parent = doc(holder.db, "orders", orderId);
     await setDoc(parent, { storeId: "tx-store", deposit: 500, items: [], createdAt: "", updatedAt: "" });
     await expect(
-      registerOrderPaymentTx({ ...payment("cap-270-deposit-sub", -100), orderId, kind: "adjustment", method: "unknown", note: "Devolución del anticipo" })
+      registerOrderPaymentTx({ ...payment("cap-270-deposit-sub", -100), orderId, kind: "adjustment", method: "cash", note: "Devolución del anticipo" })
     ).rejects.toThrow(/Puedes restar hasta \$0\.00/);
     expect((await getDoc(parent)).data()?.paymentsReceivedCents).toBeUndefined();
     expect((await getDocs(collection(holder.db, "orders", orderId, "payments"))).size).toBe(0);
@@ -441,8 +441,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     await setDoc(parent, { storeId: "tx-store", deposit: 0, items: [], createdAt: "", updatedAt: "" });
     await registerOrderPaymentTx({ ...payment("cap-270-race-receipt", 100), orderId });
     const results = await Promise.allSettled([
-      registerOrderPaymentTx({ ...payment("cap-270-race-a", -60), orderId, kind: "adjustment", method: "unknown", note: "Devolución A" }),
-      registerOrderPaymentTx({ ...payment("cap-270-race-b", -60), orderId, kind: "adjustment", method: "unknown", note: "Devolución B" }),
+      registerOrderPaymentTx({ ...payment("cap-270-race-a", -60), orderId, kind: "adjustment", method: "cash", note: "Devolución A" }),
+      registerOrderPaymentTx({ ...payment("cap-270-race-b", -60), orderId, kind: "adjustment", method: "cash", note: "Devolución B" }),
     ]);
     // Each fits alone ($100 received), together they do not ($120): exactly
     // one survives the transactional re-read, the other fails with the cap.
@@ -473,7 +473,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     await expect(deepen.commit()).rejects.toThrow();
     // And a subtract via the transaction is capped at zero received.
     await expect(
-      registerOrderPaymentTx({ ...payment("cap-270-legacy-sub", -1), orderId, kind: "adjustment", method: "unknown", note: "Restar sobre negativo" })
+      registerOrderPaymentTx({ ...payment("cap-270-legacy-sub", -1), orderId, kind: "adjustment", method: "cash", note: "Restar sobre negativo" })
     ).rejects.toThrow(/Puedes restar hasta \$0\.00/);
     expect((await getDoc(parent)).data()?.paymentsReceivedCents).toBe(-30000);
   });
@@ -598,6 +598,38 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     expect(docs.size).toBe(1); // only the prior evidence
   });
 
+  it("rules deny one batch that cancels an active order while adding its refund", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, "orders/cancel-and-refund"), {
+        storeId: "tx-store", items: [], deposit: 0, orderStatus: "confirmed",
+        inheritedDepositMaterialized: true, paymentsReceivedCents: 10000,
+        paymentsRevision: 0, createdAt: "", updatedAt: "",
+      });
+      await setDoc(doc(db, "orders/cancel-and-refund/payments/received"), {
+        id: "received", orderId: "cancel-and-refund", storeId: "tx-store",
+        date: "2026-11-01", method: "cash", kind: "payment", amount: 100,
+        amountCents: 10000, createdAt: "2026-11-01T10:00:00.000Z", createdBy: "tx-user",
+      });
+    });
+    const parent = doc(holder.db, "orders/cancel-and-refund");
+    const refund = {
+      ...payment("cancel-refund-batch", -100),
+      orderId: "cancel-and-refund", kind: "adjustment" as const,
+      method: "transfer" as const, date: "2026-11-02", note: "Devolución en transferencia",
+      amountCents: -10000,
+    };
+    const batch = writeBatch(holder.db);
+    batch.set(doc(holder.db, "orders/cancel-and-refund/payments/cancel-refund-batch"), refund);
+    batch.update(parent, {
+      orderStatus: "cancelled", paymentsReceivedCents: 0,
+      lastPaymentId: refund.id, paymentsRevision: 1,
+    });
+    await expect(batch.commit()).rejects.toThrow();
+    expect((await getDoc(parent)).data()).toMatchObject({ orderStatus: "confirmed", paymentsReceivedCents: 10000 });
+    expect((await getDoc(doc(holder.db, "orders/cancel-and-refund/payments/cancel-refund-batch"))).exists()).toBe(false);
+  });
+
   it("#369 regla: cancelado LEGADO con campo plano status también rechaza el lote SDK", async () => {
     // Review #1 hallazgo MENOR: docs previos a orderStatus solo portan `status`.
     await env.withSecurityRulesDisabled(async (ctx) => {
@@ -618,14 +650,21 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     expect(docs.size).toBe(0);
   });
 
-  it("#369 a signed adjustment on a cancelled order stays valid evidence (the exit is a separate PO decision)", async () => {
-    const saved = await registerOrderPaymentTx({
+  it("client transactions require the trusted path for refunds on cancelled orders", async () => {
+    await expect(registerOrderPaymentTx({
       ...payment("canc_adj", -30), orderId: "cancelled-pay-order",
-      kind: "adjustment", method: "unknown", note: "Devolución en efectivo",
-    });
-    expect(saved.payments[0]).toMatchObject({ amount: -30, kind: "adjustment" });
+      kind: "adjustment", method: "cash", note: "Devolución en efectivo",
+    })).rejects.toThrow(/validación segura/);
     const order = (await getDoc(doc(holder.db, "orders/cancelled-pay-order"))).data()!;
-    expect(order.paymentsReceivedCents).toBe(0); // 3000 − 3000, evidence kept
+    expect(order.paymentsReceivedCents).toBe(3000);
+    expect((await getDoc(doc(holder.db, "orders/cancelled-pay-order/payments/canc_adj"))).exists()).toBe(false);
+    const refund = { ...payment("canc_owner_batch", -30), orderId: "cancelled-pay-order", kind: "adjustment" as const, note: "Devolución", amountCents: -3000 };
+    const batch = writeBatch(holder.db);
+    batch.set(doc(holder.db, "orders/cancelled-pay-order/payments/canc_owner_batch"), refund);
+    batch.update(doc(holder.db, "orders/cancelled-pay-order"), {
+      paymentsReceivedCents: 0, lastPaymentId: "canc_owner_batch", paymentsRevision: 2,
+    });
+    await expect(batch.commit()).rejects.toThrow();
   });
 
   it("#474 QA: la devolución de un cancelado la registra solo la dueña — transacción y reglas", async () => {
@@ -644,7 +683,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     });
     const refund = (id: string, createdBy: string): OrderPayment => ({
       id, orderId: "refund-cancelled", storeId: "refund-store", date: "2026-11-02",
-      method: "unknown", kind: "adjustment", amount: -150, note: "Devolución en efectivo",
+      method: "transfer", kind: "adjustment", amount: -150, note: "Devolución por transferencia",
       createdAt: "2026-11-02T10:00:00.000Z", createdBy,
     });
     // A member of the store is stopped by the TRANSACTION with the owner-only reason.
@@ -652,11 +691,60 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     await expect(registerOrderPaymentTx(refund("refund-member", "tx-colleague"))).rejects.toThrow(/Solo la dueña/);
     // She is ALSO stopped by the rules writing the receipt directly.
     await expect(setDoc(doc(holder.db, "orders/refund-cancelled/payments/refund-direct"), { ...refund("refund-direct", "tx-colleague"), amountCents: -15000 })).rejects.toThrow();
-    // The owner registers the devolución; the accumulator leaves at $0.
+    // The owner transaction stops before any client write and hands off to
+    // the callable at the app boundary; the callable flow is tested separately.
     holder.db = env.authenticatedContext("tx-user").firestore();
-    const saved = await registerOrderPaymentTx(refund("refund-owner", "tx-user"));
-    expect(saved.payments).toHaveLength(1);
+    await expect(registerOrderPaymentTx(refund("refund-owner", "tx-user"))).rejects.toThrow(/validación segura/);
+    const parent = doc(holder.db, "orders/refund-cancelled");
+    const before = (await getDoc(parent)).data()!;
+    const ownerDirect = { ...refund("refund-owner-direct", "tx-user"), amountCents: -15000 };
+    const ownerBatch = writeBatch(holder.db);
+    ownerBatch.set(doc(holder.db, "orders/refund-cancelled/payments/refund-owner-direct"), ownerDirect);
+    ownerBatch.update(parent, {
+      lastPaymentId: "refund-owner-direct",
+      paymentsRevision: (before.paymentsRevision ?? 0) + 1,
+      paymentsReceivedCents: 0,
+    });
+    await expect(ownerBatch.commit()).rejects.toThrow();
     const orderDoc = (await getDoc(doc(holder.db, "orders/refund-cancelled"))).data();
-    expect(orderDoc?.paymentsReceivedCents).toBe(0);
+    expect(orderDoc?.paymentsReceivedCents).toBe(15000);
+    expect(orderDoc?.paymentsRevision).toBeUndefined();
+    expect((await getDocs(collection(holder.db, "orders/refund-cancelled/payments"))).size).toBe(1);
+  });
+
+  it("does not refund money already returned or committed through an incident on a cancelled order", async () => {
+    const orderId = "refund-cancelled-incident";
+    const incident: OrderIncident = {
+      id: "incident-refund-25",
+      lineId: "refund-line",
+      productId: "refund-product",
+      productName: "Anillo",
+      quantity: 1,
+      reason: "Pieza dañada",
+      originalUnitPriceCents: 2500,
+      resolution: { kind: "refund", saleAdjustmentUnitCents: 2500, refundOwedCents: 2500, destination: "refund_pending" },
+      events: [{ id: "incident-confirmed", at: "2026-11-02T12:00:00.000Z", by: "tx-user", kind: "confirmed", detail: { refundExecutedCents: 2500 } }],
+    };
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "orders", orderId), {
+        storeId: "tx-store", items: [], deposit: 0, orderStatus: "cancelled",
+        paymentsReceivedCents: 10000, incidents: [incident], createdAt: "", updatedAt: "",
+      });
+      await setDoc(doc(ctx.firestore(), "orders", orderId, "payments", "received"), {
+        ...payment("received", 100), orderId, storeId: "tx-store", amountCents: 10000,
+      });
+    });
+    const refund = (id: string, amount: number): OrderPayment => ({
+      ...payment(id, -amount), orderId, storeId: "tx-store", kind: "adjustment", method: "transfer",
+      note: "Devolución por transferencia", createdBy: "tx-user",
+    });
+
+    await expect(registerOrderPaymentTx(refund("refund-too-much", 76))).rejects.toThrow(/validación segura/);
+    expect((await getDoc(doc(holder.db, "orders", orderId))).data()?.paymentsReceivedCents).toBe(10000);
+    expect((await getDoc(doc(holder.db, "orders", orderId, "payments", "refund-too-much"))).exists()).toBe(false);
+
+    await expect(registerOrderPaymentTx(refund("refund-remaining", 75))).rejects.toThrow(/validación segura/);
+    expect((await getDoc(doc(holder.db, "orders", orderId))).data()?.paymentsReceivedCents).toBe(10000);
+    expect((await getDocs(collection(holder.db, "orders", orderId, "payments"))).size).toBe(1);
   });
 });

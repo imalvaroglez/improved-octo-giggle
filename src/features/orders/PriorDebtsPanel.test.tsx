@@ -81,6 +81,16 @@ describe("PriorDebtsPanel (#559)", () => {
     expect(screen.getAllByRole("button", { name: /^Ver pedido$/ })).toHaveLength(2);
   });
 
+  it("keeps five prior orders fully reachable in the expanded mobile list", () => {
+    state.orders = Array.from({ length: 5 }, (_, index) =>
+      priced(`prior-${index + 1}`, 200, 0, `2026-11-0${index + 1}T10:00:00Z`)
+    );
+    renderPanel({ expanded: true });
+    const list = screen.getByRole("list");
+    expect(list.querySelectorAll("li")).toHaveLength(5);
+    expect(list).toHaveClass("max-h-[min(50vh,24rem)]", "overflow-y-auto");
+  });
+
   it("nets her available credit once (#189) and explains the discount", () => {
     state.orders = [prior, priced("favor", 100, 115, "2026-11-01T10:00:00Z")]; // credit $15
     renderPanel();

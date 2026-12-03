@@ -463,17 +463,17 @@ service cloud.firestore {
       let magnitude = int(prefix) + (next >= '5' ? 1 : 0);
       return amount < 0 ? -magnitude : magnitude;
     }
-    /** #474 (QA 18-nov): on a CANCELLED order, a refund (negative adjustment)
-     * is the owner's call alone (super_admin may too, by platform policy).
-     * Anything else — positive adjustments, non-cancelled orders — is
-     * unaffected. Single let-bound get: the CEL expression budget is tight. */
-    function ownerOnlyRefundOk(orderId, data) {
-      let order = get(/databases/$(database)/documents/orders/$(orderId)).data;
+    /** Cancelled-order refunds use the trusted callable: rules cannot sum
+     * incident commitments or credit already spent by other orders. Reject
+     * every client write for this one shape; Admin SDK writes bypass rules. */
+    function cancelledRefundUsesTrustedPath(orderId, data) {
+      let path = /databases/$(database)/documents/orders/$(orderId);
+      let before = get(path).data;
+      let after = getAfter(path).data;
       return data.kind != 'adjustment'
-        || data.amount > 0
-        || order.get('orderStatus', order.get('status', '')) != 'cancelled'
-        || isOwner(order.storeId)
-        || isSuperAdmin();
+        || data.amount >= 0
+        || (before.get('orderStatus', before.get('status', '')) != 'cancelled'
+          && after.get('orderStatus', after.get('status', '')) != 'cancelled');
     }
         function validReceipt(data, orderId, paymentId) {
       return data.id == paymentId && data.orderId == orderId
@@ -495,15 +495,17 @@ service cloud.firestore {
         && data.kind in ['payment', 'adjustment']
         && (data.kind == 'adjustment' || data.amount > 0)
         && (data.kind != 'adjustment' || (data.note is string && data.note.trim().size() > 0))
-        // #474 (QA 18-nov): a refund (negative adjustment) on a CANCELLED
-        // order is the OWNER's call alone — members never register the exit.
-        // One let-bound parent read keeps this far under the CEL budget.
-        && ownerOnlyRefundOk(orderId, data)
+        // Cancelled refunds are written only by the trusted callable, which
+        // checks the owner and the full incident/credit ceiling atomically.
+        && cancelledRefundUsesTrustedPath(orderId, data)
         && ((paymentId == 'inherited_deposit' && data.kind == 'payment'
               && data.method in ['cash', 'transfer']
               && data.date is string && data.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}'))
             || (paymentId != 'inherited_deposit'
-              && ((data.kind == 'adjustment' && data.method in ['cash', 'transfer', 'unknown'])
+              && ((data.kind == 'adjustment' && data.amount > 0 && data.method in ['cash', 'transfer', 'unknown'])
+                || (data.kind == 'adjustment' && data.amount < 0
+                  && data.method in ['cash', 'transfer']
+                  && data.date is string && data.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}'))
                 || (data.kind == 'payment' && data.method in ['cash', 'transfer']
                   && data.date is string && data.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')))));
     }
@@ -521,21 +523,21 @@ service cloud.firestore {
       let path = /databases/$(database)/documents/orders/$(orderId)/payments/$(paymentId);
       let receipt = getAfter(path).data;
       let inheritedChanged = before.get('inheritedDepositMaterialized', false) != after.get('inheritedDepositMaterialized', false);
-      // #455 r5: DATING-ONLY materialization of the legacy deposit — the
-      // TOTAL anticipo captured at creation has no new cobro to ride, so the
-      // inherited receipt itself is the movement's evidence: no receipt id in
-      // lastPaymentId, no cobro. Narrow by construction: only an order with
-      // NO accumulator yet, deposit untouched, lastPaymentId untouched, the
-      // accumulator born EXACTLY from the inherited receipt's amount, one
-      // revision bump. Anything else keeps demanding a real cobro.
+      // #455 r5 / #689: materialize the legacy deposit without a new cobro.
+      // Existing cobros remain in the accumulator; add only this pending
+      // deposit and keep the deposit plus lastPaymentId untouched.
       let inheritedOnly = inheritedChanged
         && before.get('inheritedDepositMaterialized', false) == false
-        && !('paymentsReceivedCents' in before)
         && after.get('lastPaymentId', '') == before.get('lastPaymentId', '')
         && after.get('deposit', 0) == before.get('deposit', 0)
         && validInheritedReceipt(orderId, before, after)
+        && before.get('paymentsReceivedCents', 0) is int
+        && before.get('paymentsReceivedCents', 0) >= 0
+        && before.get('paymentsReceivedCents', 0) <= 9007199254740991
         && after.paymentsReceivedCents is int
-        && after.paymentsReceivedCents == getAfter(/databases/$(database)/documents/orders/$(orderId)/payments/inherited_deposit).data.amountCents
+        && after.paymentsReceivedCents <= 9007199254740991
+        && after.paymentsReceivedCents == before.get('paymentsReceivedCents', 0)
+          + getAfter(/databases/$(database)/documents/orders/$(orderId)/payments/inherited_deposit).data.amountCents
         && after.get('paymentsRevision', 0) is int
         && after.get('paymentsRevision', 0) == before.get('paymentsRevision', 0) + 1;
       return inheritedOnly

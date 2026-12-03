@@ -94,10 +94,9 @@ export function PriorDebtsPanel({
             {open ? "Ocultar pedidos pendientes" : `Ver pedidos pendientes${view.rows.length > 1 ? ` (${view.rows.length})` : ""}`}
           </Button>
           {open && (
-            // Same height cap as the cuotas calendar in this form: a long
-            // debt list must never cover the form fields inside the sticky
-            // summary on mobile (code review #566 finding 2).
-            <ul className="max-h-48 space-y-1 overflow-y-auto">
+            // Cobros shows five complete rows at mobile height before the list
+            // needs its own scroll; the editor keeps its shorter inline list.
+            <ul className={`${expanded ? "max-h-[min(50vh,24rem)]" : "max-h-48"} space-y-1 overflow-y-auto`}>
               {view.rows.map((row) => (
                 <li key={row.orderId} className="flex items-center justify-between gap-3">
                   <span className="min-w-0 truncate text-sm text-on-surface">

@@ -18,7 +18,8 @@ vi.mock("../lib/storage", () => ({
 vi.mock("./firebase/firestoreData", async (importOriginal) => ({
   ...await importOriginal<typeof import("./firebase/firestoreData")>(),
   loadCloudState: hooks.load, subscribeCloudState: hooks.subscribe,
-  registerOrderPaymentTx: hooks.register, fetchOrderPayments: hooks.fetch, saveOrderWithStockTx: hooks.save,
+  registerOrderPayment: hooks.register, registerOrderPaymentTx: hooks.register,
+  fetchOrderPayments: hooks.fetch, saveOrderWithStockTx: hooks.save,
   saveEntity: vi.fn().mockResolvedValue(undefined), projectPublicForStore: vi.fn().mockResolvedValue(undefined),
   ensureStoreFinancials: vi.fn().mockResolvedValue({ storeId: "retry-store", activatedAt: "2026-11-01T00:00:00.000Z" }),
   loadCardPayments: vi.fn().mockResolvedValue([]),
@@ -101,7 +102,7 @@ describe("payment response ordering", () => {
     });
     await mount();
     const old = context.registerOrderPayment(context.state.orders[0], input);
-    await act(async () => context.registerOrderPayment(context.state.orders[0], { kind: "adjustment", id: "adjustment", direction: "subtract", amountText: "150", note: "Corrección" }));
+    await act(async () => context.registerOrderPayment(context.state.orders[0], { kind: "adjustment", id: "adjustment", direction: "subtract", amountText: "150", method: "cash", date: "2026-11-02", note: "Corrección" }));
     expect(screen.getByTestId("received")).toHaveTextContent("25000");
     await act(async () => {
       finishOld({ payments: [receipt], order: { ...order, paymentsRevision: 1, paymentsReceivedCents: 40000 } });

@@ -11,12 +11,13 @@ import {
   useToast,
 } from "../../design-system";
 import { todayIso } from "../../lib/dates";
-import { effectiveOrderStatus, orderReference } from "../../lib/orders";
+import { creditFieldCents, effectiveOrderStatus, orderReference } from "../../lib/orders";
 import { uid } from "../../lib/ids";
 import { formatMoneyExact, parseAmount, sanitizeMoneyInput } from "../../lib/money";
 import { navigate } from "../../lib/router";
+import { incidentsRefundCommittedCents, incidentsRefundExecutedCents } from "../../lib/orderMoney";
 import type { Order, OrderPayment } from "../../types";
-import { PAYMENT_METHOD_LABELS, maxAdjustmentSubtractCents, paymentSummary, signedAmountCents } from "./payments";
+import { PAYMENT_METHOD_LABELS, maxAdjustmentSubtractCents, paymentSummary, paymentsCents, signedAmountCents } from "./payments";
 import { PriorDebtsPanel } from "./PriorDebtsPanel";
 import { INSTALLMENT_FREQUENCY_LABELS, installmentPlanView } from "./installments";
 
@@ -74,6 +75,8 @@ export function OrderPaymentsSheet({
   const [adjustAmountText, setAdjustAmountText] = useState("");
   const [adjustDirection, setAdjustDirection] = useState<"subtract" | "add">("subtract");
   const [adjustNote, setAdjustNote] = useState("");
+  const [adjustMethod, setAdjustMethod] = useState<"" | "cash" | "transfer">("");
+  const [adjustDate, setAdjustDate] = useState(todayIso());
   // #474: money LEAVING needs an explicit, two-step confirmation — the first
   // tap only ARMS with the exact amount; any edit disarms. Mirrors the
   // card-overpay confirmation (#279 B2).
@@ -132,6 +135,18 @@ export function OrderPaymentsSheet({
   const owed = summary.balanceCents > 0;
   // #357: a fully-consumed surplus reads "Saldo $0.00", never "A favor $0.00".
   const favor = summary.balanceCents < 0;
+  const refundRecordedCents = cancelled
+    ? Math.max(0, -paymentsCents(summary.records.filter((payment) => payment.kind === "adjustment" && payment.amount < 0)))
+    : 0;
+  const totalReceivedCents = cancelled ? summary.receivedCents + refundRecordedCents : summary.receivedCents;
+  const incidentRefundExecutedCents = cancelled ? incidentsRefundExecutedCents(order.incidents) : 0;
+  const incidentRefundCommitted = cancelled ? incidentsRefundCommittedCents(order.incidents) : 0;
+  const refundOwedCents = cancelled
+    ? Math.max(0, summary.receivedCents - incidentRefundExecutedCents - creditFieldCents(order, "creditConsumedCents"))
+    : 0;
+  const totalRefundedCents = refundRecordedCents + incidentRefundExecutedCents;
+  const refundBreakdownUnavailable = cancelled && (loading || loadFailed);
+  const refundBreakdownPlaceholder = loadFailed ? "No disponible" : "Cargando…";
   // #165/#168: the expected calendar for plan orders. The calendar's money
   // comes from the order DOC (transactional accumulator) — by construction the
   // same Σ as the records listed below; the breakdown loads with this sheet.
@@ -144,7 +159,7 @@ export function OrderPaymentsSheet({
     try {
       await registerOrderPayment(order, input);
       if (!active()) return;
-      toast.success("Cobro registrado");
+      toast.success(input.kind === "adjustment" && input.direction === "subtract" ? "Devolución registrada" : "Cobro registrado");
       onDone();
     } catch (error) {
       if (!active()) return;
@@ -218,9 +233,9 @@ export function OrderPaymentsSheet({
         cents = null; // malformed or out-of-precision: the save path reports it
       }
       if (cents != null && cents > maxCents) {
-        toast.error(
-          `El ajuste excede lo recibido en este pedido. Puedes restar hasta ${formatMoneyExact(maxCents / 100)}.`
-        );
+        toast.error(cancelled && incidentRefundCommitted > 0
+          ? `El importe supera lo disponible para devolver. Considerando los reembolsos ya comprometidos en incidencias, puedes restar hasta ${formatMoneyExact(maxCents / 100)}.`
+          : `El ajuste excede lo recibido en este pedido. Puedes restar hasta ${formatMoneyExact(maxCents / 100)}.`);
         return;
       }
     }
@@ -242,6 +257,14 @@ export function OrderPaymentsSheet({
           toast.error("Escribe el motivo del ajuste.");
           return;
         }
+      if (adjustDirection === "subtract" && adjustMethod !== "cash" && adjustMethod !== "transfer") {
+        toast.error("Selecciona el método de devolución.");
+        return;
+      }
+      if (adjustDirection === "subtract" && !adjustDate) {
+        toast.error("Captura la fecha de devolución.");
+        return;
+      }
         setAdjustArmed(centsNow);
         return; // armed only; nothing registered
       }
@@ -250,10 +273,15 @@ export function OrderPaymentsSheet({
     setAdjustArmed(null);
     const id = intentIdRef.current.adjust ?? uid("adj");
     intentIdRef.current.adjust = id;
-    await save({ kind: "adjustment", id, direction: adjustDirection, amountText: adjustAmountText, note: adjustNote }, () => {
+    const adjustmentInput = adjustDirection === "subtract"
+      ? { kind: "adjustment" as const, id, direction: "subtract" as const, amountText: adjustAmountText, note: adjustNote, method: adjustMethod as "cash" | "transfer", date: adjustDate }
+      : { kind: "adjustment" as const, id, direction: "add" as const, amountText: adjustAmountText, note: adjustNote };
+    await save(adjustmentInput, () => {
       setAdjustAmountText("");
       setAdjustDirection("subtract");
       setAdjustNote("");
+      setAdjustMethod("");
+      setAdjustDate(todayIso());
       setAdjustOpen(false);
       intentIdRef.current.adjust = null;
     });
@@ -269,18 +297,29 @@ export function OrderPaymentsSheet({
         setAdjustOpen(false);
         onClose();
       }}
-      title="Cobros del pedido"
+      title={`Cobros del pedido #${orderReference(order.id)}`}
     >
       <div className="space-y-4">
-        <div className="grid grid-cols-3 gap-3">
+        <p className="text-sm text-on-surface-soft" data-order-context>
+          Cliente: {order.customerName?.trim() || "Sin cliente"}
+        </p>
+        <div className={cancelled ? "grid grid-cols-2 gap-3 md:grid-cols-4" : "grid grid-cols-3 gap-3"}>
           <StatRow label="Total">
             <Money exact amount={summary.totalCents / 100} />
           </StatRow>
-          <StatRow label="Recibido">
-            <Money exact amount={summary.receivedCents / 100} />
+          <StatRow label={cancelled ? "Total recibido" : "Recibido"}>
+            {refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={totalReceivedCents / 100} />}
           </StatRow>
-          <StatRow label={favor ? "A favor" : "Saldo"} tone={owed ? "danger" : favor ? "success" : "default"}>
-            <Money exact amount={Math.abs(summary.balanceCents) / 100} />
+          {cancelled && (
+            <StatRow label="Devuelto">
+              {refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={totalRefundedCents / 100} />}
+            </StatRow>
+          )}
+          <StatRow
+            label={cancelled ? "Por devolver" : favor ? "A favor" : "Saldo"}
+            tone={cancelled ? refundOwedCents > 0 ? "danger" : "default" : owed ? "danger" : favor ? "success" : "default"}
+          >
+            <Money exact amount={cancelled ? refundOwedCents / 100 : Math.abs(summary.balanceCents) / 100} />
           </StatRow>
         </div>
 
@@ -291,8 +330,8 @@ export function OrderPaymentsSheet({
           storeId={order.storeId}
           customerId={order.customerId}
           currentOrderId={order.id}
-          currentPendingCents={Math.max(0, summary.balanceCents)}
-          currentCreditCents={Math.max(0, -summary.balanceCents)}
+          currentPendingCents={cancelled ? 0 : Math.max(0, summary.balanceCents)}
+          currentCreditCents={cancelled ? 0 : Math.max(0, -summary.balanceCents)}
           expanded
           onVisitOrder={(orderId) => {
             onClose();
@@ -300,7 +339,7 @@ export function OrderPaymentsSheet({
           }}
         />
 
-        {summary.creditAppliedCents > 0 && (
+        {!cancelled && summary.creditAppliedCents > 0 && (
           <div className="space-y-1 rounded-xl bg-surface p-3 ring-1 ring-edge">
             <p className="text-sm">
               Total del pedido: <Money exact amount={summary.totalCents / 100} />
@@ -327,9 +366,9 @@ export function OrderPaymentsSheet({
           <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
             <p className="text-xs text-on-surface-soft">
               Anticipo previo: <Money exact amount={summary.inheritedPendingCents / 100} /> recibido
-              antes de llevar registro — ese dinero ya está en tus manos. Se registra (fecha y método,
-              estímalos si no los recuerdas) junto con el primer cobro nuevo; el monto de abajo es
-              SOLO lo que falte cobrar hoy, nunca el total del pedido.
+              antes de llevar registro — ese dinero ya está en tus manos. {cancelled
+                ? "Registra su fecha y método antes de devolverlo; si no los recuerdas, puedes estimarlos."
+                : "Se registra (fecha y método, estímalos si no los recuerdas) junto con el primer cobro nuevo; el monto de abajo es SOLO lo que falte cobrar hoy, nunca el total del pedido."}
             </p>
             <div className="grid grid-cols-2 gap-3">
               <SelectField
@@ -405,7 +444,7 @@ export function OrderPaymentsSheet({
           <p role="status" className="text-sm text-on-surface-soft">Cargando cobros…</p>
         ) : loadFailed ? (
           <div className="space-y-2">
-            <p role="alert" className="text-sm text-danger">No se pudo cargar el detalle. Vuelve a cargarlo antes de registrar otro cobro.</p>
+            <p role="alert" className="text-sm text-danger">No se pudo cargar el detalle. El total recibido y devuelto no está disponible; vuelve a cargar antes de registrar otra devolución.</p>
             <Button variant="secondary" onClick={() => setReload((value) => value + 1)}>Volver a cargar cobros</Button>
           </div>
         ) : summary.records.length > 0 ? (
@@ -417,7 +456,7 @@ export function OrderPaymentsSheet({
                     {paymentDateLabel(p)} · {PAYMENT_METHOD_LABELS[p.method] ?? p.method}
                     {p.kind === "adjustment" && (
                       <span className="ml-1 align-middle">
-                        <Badge tone="warning">Ajuste</Badge>
+                        <Badge tone="warning">{p.amount < 0 ? "Devolución" : "Ajuste"}</Badge>
                       </span>
                     )}
                   </p>
@@ -452,15 +491,24 @@ export function OrderPaymentsSheet({
         ) : null}
 
         {summary.inheritedPendingCents > 0
-          && summary.totalCents - summary.receivedCents <= 0 ? (
+          && (summary.totalCents - summary.receivedCents <= 0 || cancelled) ? (
           <div className="space-y-2 border-t border-edge pt-4">
-            <p className="text-sm text-on-surface">
-              El anticipo previo ya cubre el total — no hay nada nuevo que cobrar en este pedido.
-            </p>
-            <p className="text-xs text-on-surface-soft">
-              Registra arriba su fecha y método para que el cierre mensual cuadre con tu caja;
-              estímalos si no los recuerdas. Duplicar el cobro crearía saldo a favor por error.
-            </p>
+            {cancelled ? (
+              <>
+                <p className="text-sm text-on-surface">El pedido está cancelado. Registra arriba la fecha y el método del anticipo previo para habilitar su devolución.</p>
+                <p className="text-xs text-on-surface-soft">Este paso documenta dinero ya recibido; no agrega otro cobro. Si no recuerdas esos datos, puedes estimarlos.</p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm text-on-surface">
+                  El anticipo previo ya cubre el total — no hay nada nuevo que cobrar en este pedido.
+                </p>
+                <p className="text-xs text-on-surface-soft">
+                  Registra arriba su fecha y método para que el cierre mensual cuadre con tu caja;
+                  estímalos si no los recuerdas. Duplicar el cobro crearía saldo a favor por error.
+                </p>
+              </>
+            )}
             <Button
               variant="secondary"
               disabled={dating || !/^\d{4}-\d{2}-\d{2}$/.test(inheritedDate)}
@@ -545,8 +593,9 @@ export function OrderPaymentsSheet({
               </p>
               {adjustDirection === "subtract" && (
                 <p className="text-xs text-on-surface-soft">
-                  Puedes restar hasta {formatMoneyExact(maxAdjustmentSubtractCents(order) / 100)} — lo
-                  cobrado en este pedido.{" "}
+                  Puedes restar hasta {formatMoneyExact(maxAdjustmentSubtractCents(order) / 100)} — {cancelled && incidentRefundCommitted > 0
+                    ? "descontando los reembolsos ya comprometidos en incidencias."
+                    : "lo cobrado en este pedido."}{" "}
                   {/* #288: with a pending legacy anticipo, Recibido shows accumulator +
                       anticipo while the cap counts only cobros — same screen, two
                       numbers. One line connects them instead of reading like a bug. */}
@@ -590,6 +639,26 @@ export function OrderPaymentsSheet({
                 onChange={(e) => { setAdjustArmed(null); setAdjustNote(e.target.value); }}
                 placeholder="p. ej. devolución en efectivo"
               />
+              {adjustDirection === "subtract" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <SelectField
+                    label="Método de devolución"
+                    value={adjustMethod}
+                    onChange={(value) => { setAdjustArmed(null); setAdjustMethod(value); }}
+                    options={[
+                      { value: "", label: "Selecciona método" },
+                      { value: "cash", label: PAYMENT_METHOD_LABELS.cash },
+                      { value: "transfer", label: PAYMENT_METHOD_LABELS.transfer },
+                    ]}
+                  />
+                  <TextField
+                    label="Fecha de devolución"
+                    type="date"
+                    value={adjustDate}
+                    onChange={(event) => { setAdjustArmed(null); setAdjustDate(event.target.value); }}
+                  />
+                </div>
+              )}
               <div className="flex gap-2">
                 <Button
                   variant="secondary"
@@ -616,8 +685,14 @@ export function OrderPaymentsSheet({
                 </Button>
               </div>
             </div>
+          ) : cancelled && summary.inheritedPendingCents > 0 ? (
+            <p className="text-xs text-on-surface-soft">Registra primero la fecha y el método del anticipo previo para habilitar la devolución.</p>
           ) : (
-            <Button variant="ghost" full disabled={saving || loading || loadFailed} onClick={() => setAdjustOpen(true)}>
+            <Button variant="ghost" full disabled={saving || loading || loadFailed} onClick={() => {
+              setAdjustMethod("");
+              setAdjustDate(todayIso());
+              setAdjustOpen(true);
+            }}>
               Registrar ajuste o devolución
             </Button>
           ))}
