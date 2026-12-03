@@ -33,6 +33,23 @@ const MAX_ENTRY_DOCS = 200;
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+function isRealDate(value) {
+  if (typeof value !== "string" || !DATE_RE.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+function mexicoMonthKey(value) {
+  if (DATE_RE.test(value)) return isRealDate(value) ? value.slice(0, 7) : null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "America/Mexico_City", year: "numeric", month: "2-digit",
+  }).formatToParts(date);
+  return `${parts.find((part) => part.type === "year")?.value}-${parts.find((part) => part.type === "month")?.value}`;
+}
+
 async function requireOperator(db, storeId, auth) {
   const uid = auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
@@ -84,7 +101,7 @@ export const convertOrderToFirstSurtido = onCall(
     if (typeof pointId !== "string" || !pointId) throw new HttpsError("invalid-argument", "Falta el punto de venta.");
     if (typeof orderId !== "string" || !orderId) throw new HttpsError("invalid-argument", "Falta el pedido.");
     if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
-    if (typeof physicalDate !== "string" || !DATE_RE.test(physicalDate)) {
+    if (!isRealDate(physicalDate)) {
       throw new HttpsError("invalid-argument", "La fecha física no es válida.");
     }
     if (piecesStayedAtPoint !== undefined && typeof piecesStayedAtPoint !== "boolean") {
@@ -104,7 +121,10 @@ export const convertOrderToFirstSurtido = onCall(
         // #568 r2 (hallazgo Testing × #617): the idempotent retry must prove
         // the SAME store, point AND order — finding conv_${intentId} alone
         // blessed a foreign conversion's data as «already converted».
-        if (savedOp.get("storeId") !== storeId || savedOp.get("pointId") !== pointId || savedOp.get("orderId") !== orderId) {
+        const savedConfirmation = savedOp.get("piecesStayedAtPoint");
+        if (savedOp.get("storeId") !== storeId || savedOp.get("pointId") !== pointId || savedOp.get("orderId") !== orderId ||
+            savedOp.get("physicalDate") !== physicalDate ||
+            (savedConfirmation !== undefined && savedConfirmation !== (piecesStayedAtPoint === true))) {
           throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
         }
         return { converted: false, alreadyConverted: true, pointId: savedOp.get("pointId") };
@@ -141,7 +161,7 @@ export const convertOrderToFirstSurtido = onCall(
       if ((order.deposit ?? 0) > 0) {
         throw new HttpsError("failed-precondition", "El pedido tiene un anticipo registrado; no puede convertirse.");
       }
-      if ((order.paymentsReceivedCents ?? 0) > 0 || order.paymentStatus === "partial" || order.paymentStatus === "paid") {
+      if ((order.paymentsReceivedCents ?? 0) > 0 || (order.paymentsRevision ?? 0) > 0 || order.paymentStatus === "partial" || order.paymentStatus === "paid") {
         throw new HttpsError("failed-precondition", "El pedido ya tiene cobros registrados.");
       }
       if ((order.creditAppliedCents ?? 0) > 0) {
@@ -211,18 +231,25 @@ export const convertOrderToFirstSurtido = onCall(
           .map((close) => close.get("period") ?? close.get("month"))
           .filter((period) => typeof period === "string")
       );
-      const periodDates = [physicalDate];
+      const periodKeys = new Set([mexicoMonthKey(physicalDate)]);
       for (const delivery of Array.isArray(order.deliveries) ? order.deliveries : []) {
         const deliveredAt = delivery?.deliveredAt;
-        if (typeof deliveredAt !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(deliveredAt)) {
+        const period = typeof deliveredAt === "string" ? mexicoMonthKey(deliveredAt) : null;
+        if (!period) {
           throw new HttpsError(
             "failed-precondition",
             "La fecha de entrega del pedido requiere revisión antes de convertirlo."
           );
         }
-        periodDates.push(deliveredAt.slice(0, 10));
+        periodKeys.add(period);
       }
-      if (periodDates.some((date) => closedPeriods.has(date.slice(0, 7)))) {
+      if (order.orderStatus === "delivered" && !hasDeliveries && closedPeriods.size > 0) {
+        throw new HttpsError(
+          "failed-precondition",
+          "La fecha de entrega de este pedido no se puede comprobar; revisa el cierre autorizado antes de convertirlo."
+        );
+      }
+      if ([...periodKeys].some((period) => period && closedPeriods.has(period))) {
         throw new HttpsError(
           "failed-precondition",
           "Ese mes ya está cerrado y autorizado; no se puede convertir la entrega del pedido."
@@ -331,11 +358,18 @@ export const convertOrderToFirstSurtido = onCall(
         intentionId: intentId,
         orderId,
         physicalDate,
+        piecesStayedAtPoint: piecesStayedAtPoint === true,
         entryCount: entries.length,
         units,
         confirmedBy: by,
         confirmedAt: at,
       });
+      for (const period of periodKeys) {
+        if (!period) continue;
+        tx.set(db.collection("adminStores").doc(storeId).collection("pointCloseRevisions").doc(period), {
+          revision: FieldValue.increment(1),
+        }, { merge: true });
+      }
       return { converted: true, entryCount: entries.length, units };
     });
   }

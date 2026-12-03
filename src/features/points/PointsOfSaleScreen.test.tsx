@@ -232,6 +232,26 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(mocks.convertOrderToFirstSurtido.mock.calls[0][0].physicalDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
+  it("muestra dentro de la vista previa que una fecha de entrega pertenece a un mes cerrado y bloquea el surtido", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.orders = [orderDoc("order-closed", {
+      deliveries: [{ id: "d-closed", orderId: "order-closed", storeId: "store_olivia", deliveredAt: "2026-10-20", recordedAt: NOW, by: "u1", lines: [
+        { productId: "p1", quantity: 2 }, { productId: "p2", variantId: "v-cafe", quantity: 3 },
+      ] }],
+    })];
+    mocks.closes = [{ period: "2026-10" }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
+    fireEvent.click(screen.getByRole("checkbox", { name: /quedaron en este punto para venderse después/ }));
+    expect((await screen.findByRole("alert")).textContent).toContain("cerrado y autorizado");
+    expect(screen.getByRole("button", { name: /Surtir 5 piezas/ })).toBeDisabled();
+    expect(mocks.convertOrderToFirstSurtido).not.toHaveBeenCalled();
+  });
+
   it("#568: pedido con entrega COMPLETA es elegible y la vista previa exige la confirmación de Fer", async () => {
     state.points = [
       { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },

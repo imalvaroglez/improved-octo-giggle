@@ -77,6 +77,23 @@ describe("orderConversionImpediments — «Usar como surtido inicial»", () => {
     expect(check.lineIssues).toEqual([]);
   });
 
+  it("bloquea la conversión si la fecha física o una entrega pertenece a un cierre autorizado", () => {
+    const delivered = confirmedOrder({ deliveries: [{
+      id: "d1", orderId: "o1", storeId: "s1", deliveredAt: "2026-10-31T23:30:00-06:00",
+      recordedAt: NOW, by: "op", lines: [{ productId: "p1", quantity: 2 }, { productId: "p2", variantId: "v-cafe", quantity: 3 }],
+    } as unknown as NonNullable<Order["deliveries"]>[number]] });
+    const physicalDateClosed = orderConversionImpediments(confirmedOrder(), [product(), variantProduct()], {
+      physicalDate: "2026-10-20", sealedPeriods: new Set(["2026-10"]),
+    });
+    const deliveryClosed = orderConversionImpediments(delivered, [product(), variantProduct()], {
+      physicalDate: "2026-11-02", sealedPeriods: new Set(["2026-10"]), piecesStayedAtPoint: true,
+    });
+    expect(physicalDateClosed.canConvert).toBe(false);
+    expect(physicalDateClosed.reasons.join(" ")).toContain("cerrado y autorizado");
+    expect(deliveryClosed.canConvert).toBe(false);
+    expect(deliveryClosed.reasons.join(" ")).toContain("cerrado y autorizado");
+  });
+
   it("rechaza pedidos que no están confirmados (ni entregados, #568)", () => {
     // «delivered» salió de esta lista el 28-nov: con registro completo y la
     // confirmación de Fer sí puede ser el surtido inicial (pruebas #568).
@@ -99,6 +116,12 @@ describe("orderConversionImpediments — «Usar como surtido inicial»", () => {
     const withCredit = orderConversionImpediments(confirmedOrder({ creditAppliedCents: 5000 }), [product(), variantProduct()]);
     expect(withCredit.canConvert).toBe(false);
     expect(withCredit.reasons.join(" ")).toContain("crédito");
+
+    const netZeroHistory = orderConversionImpediments(confirmedOrder({
+      paymentsReceivedCents: 0, paymentsRevision: 2,
+    }), [product(), variantProduct()]);
+    expect(netZeroHistory.canConvert).toBe(false);
+    expect(netZeroHistory.reasons.join(" ")).toContain("cobros registrados");
   });
 
   it("#568: entrega completa habilita la conversión; parcial la explica y bloquea", () => {

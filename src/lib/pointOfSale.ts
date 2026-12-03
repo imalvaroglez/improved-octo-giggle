@@ -23,6 +23,16 @@ export type ConversionCheck = {
   lineIssues: ConversionLineIssue[];
 };
 
+function mexicoMonthKey(value: string): string | null {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value.slice(0, 7);
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "America/Mexico_City", year: "numeric", month: "2-digit",
+  }).formatToParts(date);
+  return `${parts.find((part) => part.type === "year")?.value}-${parts.find((part) => part.type === "month")?.value}`;
+}
+
 const ORDER_STATUS_LABEL: Partial<Record<string, string>> = {
   asked: "Preguntó",
   quoted: "Cotizado",
@@ -51,7 +61,7 @@ const ORDER_STATUS_LABEL: Partial<Record<string, string>> = {
 export function orderConversionImpediments(
   order: Order,
   products: Product[],
-  opts: { latestOrderRevision?: number; piecesStayedAtPoint?: boolean } = {}
+  opts: { latestOrderRevision?: number; piecesStayedAtPoint?: boolean; physicalDate?: string; sealedPeriods?: ReadonlySet<string> } = {}
 ): ConversionCheck {
   const reasons: string[] = [];
   const lineIssues: ConversionLineIssue[] = [];
@@ -73,6 +83,9 @@ export function orderConversionImpediments(
   }
   if ((order.paymentsReceivedCents ?? 0) > 0 || order.paymentStatus === "partial" || order.paymentStatus === "paid") {
     reasons.push("El pedido ya tiene cobros registrados.");
+  }
+  if ((order.paymentsRevision ?? 0) > 0) {
+    reasons.push("El pedido ya tiene cobros registrados, aunque su saldo neto actual sea cero.");
   }
   if ((order.creditAppliedCents ?? 0) > 0) {
     reasons.push("El pedido tiene crédito aplicado desde otro pedido.");
@@ -97,6 +110,20 @@ export function orderConversionImpediments(
     reasons.push(
       "Confirma que todas las piezas quedaron en este punto para venderse después; sin esa confirmación el pedido no se convierte."
     );
+  }
+  if (opts.sealedPeriods?.size) {
+    const dates = [opts.physicalDate, ...(order.deliveries ?? []).map((delivery) => delivery.deliveredAt)].filter(
+      (date): date is string => typeof date === "string"
+    );
+    if (order.orderStatus === "delivered" && !hasDeliveryLedger) {
+      reasons.push("La fecha de entrega de este pedido no se puede comprobar; revisa el cierre autorizado antes de convertirlo.");
+    }
+    if (dates.some((date) => {
+      const period = mexicoMonthKey(date);
+      return period !== null && opts.sealedPeriods!.has(period);
+    })) {
+      reasons.push("Ese mes ya está cerrado y autorizado; no se puede convertir la entrega del pedido.");
+    }
   }
   if (order.incidents && order.incidents.length > 0) {
     reasons.push("El pedido tiene incidencias registradas.");

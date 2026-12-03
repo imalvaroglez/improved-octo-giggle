@@ -245,6 +245,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [surtidoOrder, setSurtidoOrder] = useState<Order | null>(null);
   const [pickingOrder, setPickingOrder] = useState(false);
   const [physicalDate, setPhysicalDate] = useState(todayIso());
+  const [conversionError, setConversionError] = useState<string | null>(null);
   // #568 (contrato 28-nov): Fer's explicit confirmation that every piece of
   // the picked order stayed at the point to sell later. Only asked (and only
   // sent) when the order carries a delivery ledger; reset on every pick so a
@@ -891,6 +892,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // exactly when the order carries delivery evidence.
   // #568 r2: delivered WITHOUT a ledger needs the confirmation too.
   const needsPiecesStayed = (surtidoOrder?.deliveries ?? []).length > 0 || surtidoOrder?.orderStatus === "delivered";
+  const conversionCheck = surtidoOrder
+    ? orderConversionImpediments(surtidoOrder, state.products.filter((product) => product.storeId === storeId), {
+        physicalDate,
+        sealedPeriods,
+        piecesStayedAtPoint: needsPiecesStayed ? piecesStayed : true,
+      })
+    : null;
+  const conversionReason = conversionCheck?.reasons[0] ?? conversionCheck?.lineIssues[0]?.reason ?? null;
 
   async function confirmConversion() {
     if (!surtidoOrder || !openPoint) return;
@@ -903,7 +912,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       return;
     }
     if (!isRealDate(physicalDate)) {
-      toast.error("La fecha física de entrega no es una fecha real.");
+      setConversionError("La fecha física de entrega no es una fecha real.");
       return;
     }
     // #568 (contrato 28-nov): a ledger on the order means the delivered
@@ -914,9 +923,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     // la confirmación explícita se exige igual (hallazgo Testing 2-dic).
     const needsStayConfirmation = hasDeliveryLedger || surtidoOrder.orderStatus === "delivered";
     if (needsStayConfirmation && !piecesStayed) {
-      toast.error("Confirma que todas las piezas quedaron en este punto para venderse después.");
+      setConversionError("Confirma que todas las piezas quedaron en este punto para venderse después.");
       return;
     }
+    const currentCheck = orderConversionImpediments(surtidoOrder, state.products.filter((product) => product.storeId === storeId), {
+      physicalDate,
+      sealedPeriods,
+      piecesStayedAtPoint: needsStayConfirmation ? piecesStayed : true,
+    });
+    if (!currentCheck.canConvert) {
+      setConversionError(currentCheck.reasons[0] ?? currentCheck.lineIssues[0]?.reason ?? "El pedido requiere revisión antes de convertirlo.");
+      return;
+    }
+    setConversionError(null);
     setBusy(true);
     try {
       const result = await convertOrderToFirstSurtido({
@@ -936,8 +955,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setPickingOrder(false);
     } catch (error) {
       // The callable re-validates authoritatively; its Spanish message names
-      // the real impediment — surface it, never fake a success.
-      toast.error(error instanceof Error ? error.message : "No se pudo convertir el pedido.");
+      // the real impediment — surface it inside the open dialog, never behind its veil.
+      setConversionError(error instanceof Error ? error.message : "No se pudo convertir el pedido.");
     } finally {
       setBusy(false);
     }
@@ -1864,6 +1883,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               // asked later, in the preview — here it only hides real
               // impediments (money, pending pieces, incidents…).
               const check = orderConversionImpediments(order, state.products.filter((p) => p.storeId === storeId), {
+                physicalDate,
+                sealedPeriods,
                 piecesStayedAtPoint: true,
               });
               return (
@@ -1875,6 +1896,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   onClick={() => {
                     setIntentId(uid());
                     setPiecesStayed(false);
+                    setConversionError(null);
                     setSurtidoOrder(order);
                   }}
                 >
@@ -1902,7 +1924,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           <>
             <Button variant="ghost" onClick={() => setSurtidoOrder(null)}>Cancelar</Button>
             <Button
-              disabled={busy || previewEntries.length === 0 || !isRealDate(physicalDate) || (needsPiecesStayed && !piecesStayed)}
+              disabled={busy || previewEntries.length === 0 || !isRealDate(physicalDate) || (needsPiecesStayed && !piecesStayed) || (conversionCheck !== null && !conversionCheck.canConvert)}
               onClick={() => void confirmConversion()}
             >
               Surtir {previewEntries.reduce((sum, e) => sum + e.quantity, 0)} piezas
@@ -1913,6 +1935,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         {surtidoOrder && openPoint ? (
           <div className="space-y-3">
             <TextField label="Fecha física de entrega" inputMode="numeric" placeholder="AAAA-MM-DD" value={physicalDate} onChange={(e) => setPhysicalDate(e.target.value)} />
+            {conversionError || conversionReason ? (
+              <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">
+                {conversionError ?? conversionReason}
+              </p>
+            ) : null}
             <p className="text-sm text-on-surface-soft">
               Destino: <span className="font-semibold text-on-surface">{openPoint.name}</span> · pedido {orderReference(surtidoOrder.id)}.
               La reserva deja de contar como comprometida; el saldo del pedido y sus cobros se conservan. El almacén no vuelve a descontar.

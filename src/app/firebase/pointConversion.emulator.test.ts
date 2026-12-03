@@ -426,10 +426,55 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#568 r2 — confirmación
           createdAt: NOW, updatedAt: NOW,
         });
       }
+      await setDoc(doc(fs, "products/storeA_payload_p"), { storeId: "storeA", name: "Pieza payload", category: "jewelry", quantityOnHand: 1, isPublic: true, createdAt: NOW, updatedAt: NOW });
+      await setDoc(doc(fs, "points/storeA_payload_pt"), { id: "storeA_payload_pt", storeId: "storeA", name: "Punto payload", active: true, createdAt: NOW, updatedAt: NOW });
+      await setDoc(doc(fs, "orders/storeA_payload_order"), {
+        id: "storeA_payload_order", storeId: "storeA", customerId: "c1", deposit: 0,
+        orderStatus: "confirmed", paymentStatus: "unpaid",
+        items: [{ lineId: "l1", productId: "storeA_payload_p", productName: "Pieza payload", quantity: 1, unitPrice: 100, subtotal: 100 }],
+        createdAt: NOW, updatedAt: NOW,
+      });
       await setDoc(doc(fs, "orders/storeA_otro"), {
         id: "storeA_otro", storeId: "storeA", customerId: "c1", deposit: 0,
         orderStatus: "confirmed", paymentStatus: "unpaid",
         items: [{ lineId: "l1", productId: "storeA_p", productName: "Pieza A", quantity: 1, unitPrice: 100, subtotal: 100 }],
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "adminStores/r2-close-store"), { ownerUid: "tx-user2", memberUids: ["tx-user2", op.uid] });
+      await setDoc(doc(fs, "products/r2-close-p"), { storeId: "r2-close-store", name: "Collar cierre", category: "jewelry", quantityOnHand: 2, isPublic: true, createdAt: NOW, updatedAt: NOW });
+      await setDoc(doc(fs, "closes/r2-close-store__2026-10"), {
+        id: "r2-close-store__2026-10", storeId: "r2-close-store", period: "2026-10",
+        authorizedByUid: "tx-user2", authorizedAt: NOW, version: 1,
+      });
+      await setDoc(doc(fs, "orders/r2-legacy-closed"), {
+        id: "r2-legacy-closed", storeId: "r2-close-store", customerId: "c1", deposit: 0,
+        orderStatus: "delivered", paymentStatus: "unpaid",
+        items: [{ lineId: "l1", productId: "r2-close-p", productName: "Collar cierre", quantity: 1, unitPrice: 100, subtotal: 100 }],
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "points/r2-store__legacy-closed"), {
+        id: "r2-store__legacy-closed", storeId: "r2-close-store", name: "Punto legado", active: true,
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "orders/r2-utc-month"), {
+        id: "r2-utc-month", storeId: "r2-close-store", customerId: "c1", deposit: 0,
+        orderStatus: "delivered", paymentStatus: "unpaid",
+        items: [{ lineId: "l1", productId: "r2-close-p", productName: "Collar cierre", quantity: 1, unitPrice: 100, subtotal: 100 }],
+        deliveries: [{ id: "d-utc", orderId: "r2-utc-month", storeId: "r2-close-store", deliveredAt: "2026-11-01T03:00:00.000Z", recordedAt: NOW, by: "u1", lines: [{ productId: "r2-close-p", quantity: 1 }] }],
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "points/r2-store__utc-month"), {
+        id: "r2-store__utc-month", storeId: "r2-close-store", name: "Punto UTC", active: true,
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "orders/r2-revision"), {
+        id: "r2-revision", storeId: "r2-store", customerId: "c1", deposit: 0,
+        orderStatus: "confirmed", paymentStatus: "unpaid",
+        items: [{ lineId: "l1", productId: "r2p", productName: "Collar r2", quantity: 1, unitPrice: 100, subtotal: 100 }],
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "points/r2-store__revision"), {
+        id: "r2-store__revision", storeId: "r2-store", name: "Punto revisión", active: true,
         createdAt: NOW, updatedAt: NOW,
       });
     });
@@ -463,5 +508,47 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#568 r2 — confirmación
       await expect(
         convertR2(opA.app, { storeId: "storeA", pointId: "storeA__pto", orderId: "storeA_otro", physicalDate: "2026-12-01", intentId: "r2-shared" })
       ).rejects.toMatchObject({ code: "functions/already-exists" });
+  });
+
+  it("un reintento con distinta fecha o confirmación no acepta un payload diferente", async () => {
+    const data = { storeId: "storeA", pointId: "storeA_payload_pt", orderId: "storeA_payload_order", physicalDate: "2026-12-01", intentId: "r2-payload" };
+    await convertR2(opA.app, data);
+    await expect(convertR2(opA.app, { ...data, physicalDate: "2026-12-02" })).rejects.toMatchObject({ code: "functions/already-exists" });
+    await expect(convertR2(opA.app, { ...data, piecesStayedAtPoint: true })).rejects.toMatchObject({ code: "functions/already-exists" });
+  });
+
+  it("mantiene idempotentes los movimientos legados sin campo de confirmación", async () => {
+    await r2env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "pointOperations/conv_r2-legacy-intent"), {
+        id: "conv_r2-legacy-intent", storeId: "r2-store", pointId: "r2-store__pto",
+        kind: "first_surtido", intentionId: "r2-legacy-intent", orderId: "r2-order",
+        physicalDate: "2026-12-01", entryCount: 1, units: 2,
+      });
+    });
+    const retry = await convertR2(op.app, {
+      storeId: "r2-store", pointId: "r2-store__pto", orderId: "r2-order",
+      physicalDate: "2026-12-01", intentId: "r2-legacy-intent", piecesStayedAtPoint: true,
+    });
+    expect(retry.data).toMatchObject({ converted: false, alreadyConverted: true, pointId: "r2-store__pto" });
+  });
+
+  it("bloquea fechas de cierre desconocidas y convierte fechas en el mes CDMX, registrando su revisión", async () => {
+    await expect(convertR2(op.app, {
+      storeId: "r2-close-store", pointId: "r2-store__legacy-closed", orderId: "r2-legacy-closed",
+      physicalDate: "2026-12-01", intentId: "r2-legacy-closed", piecesStayedAtPoint: true,
+    })).rejects.toThrow(/fecha de entrega.*no se puede comprobar/i);
+    expect((await getDoc(doc(getFirestore(op.app), "orders/r2-legacy-closed"))).data()?.convertedToPointId).toBeUndefined();
+
+    await expect(convertR2(op.app, {
+      storeId: "r2-close-store", pointId: "r2-store__utc-month", orderId: "r2-utc-month",
+      physicalDate: "2026-11-02", intentId: "r2-utc-month", piecesStayedAtPoint: true,
+    })).rejects.toThrow(/mes ya está cerrado/i);
+
+    const successful = await convertR2(op.app, {
+      storeId: "r2-store", pointId: "r2-store__revision", orderId: "r2-revision",
+      physicalDate: "2026-11-21", intentId: "r2-revision",
+    });
+    expect(successful.data).toMatchObject({ converted: true });
+    expect((await getDoc(doc(getFirestore(op.app), "adminStores/r2-store/pointCloseRevisions/2026-11"))).data()?.revision).toBe(1);
   });
 });

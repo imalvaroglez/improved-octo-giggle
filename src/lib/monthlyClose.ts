@@ -187,6 +187,10 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     // #129 r2: corrupt amounts/dates degrade THIS order into coverage instead
     // of throwing RangeError and killing the whole preview.
     const convertedToPoint = Boolean(order.convertedToPointId);
+    // #568: once the reservation moved to a physical point, its point cuts
+    // are the sales source. Old order payment/incident ledgers must not be
+    // recognized a second time from the converted order.
+    if (convertedToPoint) continue;
     if (!convertedToPoint) {
       let unreadable = false;
       const seenDeliveryIds = new Set<string>();
