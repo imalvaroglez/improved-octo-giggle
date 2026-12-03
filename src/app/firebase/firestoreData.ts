@@ -2531,7 +2531,8 @@ export async function projectPublicForStore(
         : null;
     })
     .filter((p): p is Product => p !== null);
-  const fingerprint = originFingerprint(current, categories);
+  const storeCategories = categories.filter((category) => category.storeId === store.id);
+  const fingerprint = originFingerprint(current, storeCategories);
   const version = options.versionId ?? `v${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`;
 
   // 3. PACK: byte-budgeted segments; an oversized piece aborts BEFORE writing.
@@ -2541,8 +2542,8 @@ export async function projectPublicForStore(
     storeSlug: store.slug,
     storeId: store.id,
     version,
-    categories: categories
-      .filter((c) => c.storeId === store.id && c.active)
+    categories: storeCategories
+      .filter((c) => c.active)
       .sort((a, b) => a.sortOrder - b.sortOrder)
       .map((c) => ({ id: c.id, name: c.name, slug: c.slug, description: c.description ?? null, imageUrl: c.imageUrl ?? null, sortOrder: c.sortOrder })),
     segments,

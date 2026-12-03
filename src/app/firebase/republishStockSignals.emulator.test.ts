@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { initializeTestEnvironment, type RulesTestContext, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
 import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Product, Store } from "../../types";
+import type { Category, Product, Store } from "../../types";
 import { FIREBASE_DEV_PROJECT_ID } from "./projectIds";
 import { segmentDocId } from "../../lib/publicCatalogSegments";
 
@@ -95,6 +95,18 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
 
     await expect(projectPublicForStore(store, [product], [], options)).rejects.toBeInstanceOf(PublicCatalogConflictError);
     expect((await getDoc(doc(db, "publicCatalogs", store.slug))).exists()).toBe(false);
+  });
+
+  it("publica cuando el estado global contiene categorías de otras tiendas", async () => {
+    const ownCategory = { id: "own-category", storeId: store.id, name: "Relojes", slug: "relojes", active: true, sortOrder: 1, updatedAt: "2026-12-03" };
+    const otherCategory = { id: "other-category", storeId: "other-store", name: "Otra", slug: "otra", active: true, sortOrder: 1, updatedAt: "2026-12-03" };
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), "categories", ownCategory.id), ownCategory);
+    });
+
+    await expect(projectPublicForStore(store, [product], [ownCategory, otherCategory] as unknown as Category[]))
+      .resolves.toBeUndefined();
+    expect((await getDoc(doc(db, "publicCatalogs", store.slug))).get("version")).toBeTruthy();
   });
 
   it("uses fresh stock and preserves the existing detail when retrying with stale input", async () => {
