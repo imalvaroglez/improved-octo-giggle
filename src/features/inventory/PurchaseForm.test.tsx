@@ -54,6 +54,7 @@ it("starts a manual purchase without offering PDF import", () => {
   open({ ...purchase(), lines: [], subtotal: 0, totalConfirmed: 0 });
   expect(screen.getByRole("button", { name: "+ Agregar línea" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Importar pedido (PDF)" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/importa su PDF/)).not.toBeInTheDocument();
 });
 
 it("opens the document for a purchase stored before ticket-level references", async () => {

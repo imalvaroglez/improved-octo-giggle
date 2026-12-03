@@ -59,7 +59,7 @@ test.afterAll(async () => {
 });
 
 test("opens a historical purchase document through the signed-in Storage session", async ({ sharedPage: page }) => {
-  const path = "purchases/store_joyeria/historical.pdf";
+  const path = `purchases/store_joyeria/historical-${Date.now()}.pdf`;
   const storageHost = process.env.FIREBASE_STORAGE_EMULATOR_HOST || "127.0.0.1:9199";
   const url = `http://${storageHost}/v0/b/${FIREBASE_DEV_STORAGE_BUCKET}/o/${encodeURIComponent(path)}`;
   const { token } = await adminToken("admin@store.os", "password123");

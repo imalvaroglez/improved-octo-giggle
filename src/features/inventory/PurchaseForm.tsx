@@ -645,7 +645,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
           {counts.new_product > 0 && <FilterChip active={filter === "new_product"} onClick={() => setFilter("new_product")} label={`Nuevos (${counts.new_product})`} />}
           {counts.linked > 0 && <FilterChip active={filter === "linked"} onClick={() => setFilter("linked")} label={`Vinculadas (${counts.linked})`} />}
         </div>}
-        {visible.length === 0 && <p className="text-sm text-ink-soft">{review ? "No hay productos con este filtro." : "Agrega los productos de este ticket o importa su PDF."}</p>}
+        {visible.length === 0 && <p className="text-sm text-ink-soft">{review ? "No hay productos con este filtro." : "Agrega los productos de este ticket."}</p>}
         {visible.map(({ line, status: st, idx }) => (
           <Card key={line.lineId} className="p-3! bg-surface-muted! space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
