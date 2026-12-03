@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, within, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { OliviaStorefront } from "./OliviaStorefront";
 import { OLIVIA_CONTENT } from "../../lib/oliviaContent";
-import { PublicCatalogNotFoundError, PublicCatalogUnpublishedError } from "../../app/firebase/publicCatalog";
+import { PublicCatalogNotFoundError, PublicCatalogUnpublishedError, PublicProductNotFoundError } from "../../app/firebase/publicCatalog";
 import type {
   PublicStore,
   PublicCatalog,
@@ -45,6 +45,12 @@ vi.mock("../../app/firebase/publicCatalog", () => ({
   PublicCatalogUnpublishedError: class PublicCatalogUnpublishedError extends Error {
     constructor(public slug: string) {
       super(`El catálogo de "${slug}" aún no está publicado.`);
+    }
+  },
+  PublicProductNotFoundError: class PublicProductNotFoundError extends Error {
+    constructor(public productSlug: string) {
+      super(`No hay producto público para "${productSlug}".`);
+      this.name = "PublicProductNotFoundError";
     }
   },
 }));
@@ -915,6 +921,17 @@ describe("#359 logo por omisión con URL versionada", () => {
     const img = await screen.findByAltText("Logo de Olivia");
     expect(img.getAttribute("src")).toBe("https://firebasestorage.example/storefront/s1/brand-abc.jpg");
     view.unmount();
+  });
+});
+
+describe("#461 enlace público de ficha absorbida", () => {
+  it("explica que la ficha retirada ya no está disponible y conserva la ruta", async () => {
+    mocks.loadPublicProduct.mockRejectedValue(new PublicProductNotFoundError("anillo-origen"));
+    render(<OliviaStorefront route={{ name: "public_product", params: { slug: "olivia", productSlug: "anillo-origen" } }} />);
+
+    expect(await screen.findByText("Esta pieza ya no está disponible")).toBeTruthy();
+    expect(mocks.loadPublicProduct).toHaveBeenCalledWith("olivia", "anillo-origen", store);
+    expect(screen.getByRole("link", { name: "Volver al catálogo" }).getAttribute("href")).toBe("/catalogo/olivia");
   });
 });
 

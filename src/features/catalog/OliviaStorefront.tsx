@@ -5,7 +5,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import "../../design-system/olivia.css";
 import "../../design-system/olivia-editorial.css";
 import { Button, Badge, EmptyState, SkeletonCard, ProductImage, ProductGallery, TextField, SelectField, OLIVIA_BRAND } from "../../design-system";
-import { loadPublicStore, loadPublicCatalogSummary, loadPublicProduct, PublicCatalogNotFoundError, PublicCatalogUnpublishedError, type PublicStore, type PublicCatalog, type PublicProductSummary, type PublicProductDetail } from "../../app/firebase/publicCatalog";
+import { loadPublicStore, loadPublicCatalogSummary, loadPublicProduct, PublicCatalogNotFoundError, PublicCatalogUnpublishedError, PublicProductNotFoundError, type PublicStore, type PublicCatalog, type PublicProductSummary, type PublicProductDetail } from "../../app/firebase/publicCatalog";
 import { navigate, type RouteMatch } from "../../lib/router";
 import { normalizeCatalogText } from "../../lib/catalogText";
 import { publicPrice } from "../../lib/money";
@@ -260,12 +260,16 @@ function ProductCard({ p, slug }: { p: PublicProductSummary; slug: string }) {
 function ProductView({ initialStore, productSlug }: { initialStore: PublicStore; productSlug: string }) {
   const [product, setProduct] = useState<PublicProductDetail | null>(null);
   const [store, setStore] = useState(initialStore);
-  const [failed, setFailed] = useState(false);
+  const [loadError, setLoadError] = useState<"missing" | "failed" | null>(null);
   useEffect(() => {
     let cancelled = false;
     loadPublicProduct(initialStore.slug, productSlug, initialStore).then((next) => {
       if (!cancelled) { setProduct(next.product); setStore(next.store); }
-    }).catch(() => { if (!cancelled) setFailed(true); });
+    }).catch((error) => {
+      if (!cancelled) {
+        setLoadError(error instanceof PublicProductNotFoundError || (typeof error === "object" && error !== null && "name" in error && error.name === "PublicProductNotFoundError") ? "missing" : "failed");
+      }
+    });
     return () => { cancelled = true; };
   }, [initialStore, productSlug]);
   useSeo({
@@ -275,7 +279,10 @@ function ProductView({ initialStore, productSlug }: { initialStore: PublicStore;
     ogImageUrl: product?.images[0]?.url,
     jsonLd: product ? { "@context": "https://schema.org", "@type": "Product", name: product.name, description: product.publicDescription, image: product.images.map((i) => i.url), url: `${window.location.origin}/catalogo/${store.slug}/producto/${productSlug}`, ...(typeof publicPrice(product) === "number" ? { offers: { "@type": "Offer", price: String(publicPrice(product)), priceCurrency: "MXN", availability: isSoldOut(product, store) ? "https://schema.org/OutOfStock" : "https://schema.org/InStock" } } : {}) } : undefined,
   });
-  if (failed) return <div className="olv-container olv-empty"><EmptyState title="No se pudo abrir la pieza" subtitle="Puede que ya no esté disponible. Revisa tu conexión o vuelve al catálogo." /><StorefrontLink to={`/catalogo/${store.slug}`} className="olv-link-button">Volver al catálogo</StorefrontLink></div>;
+  if (loadError) return <div className="olv-container olv-empty"><EmptyState
+    title={loadError === "missing" ? "Esta pieza ya no está disponible" : "No se pudo abrir la pieza"}
+    subtitle={loadError === "missing" ? "La pieza ya no forma parte de este catálogo." : "Revisa tu conexión e intenta de nuevo, o vuelve al catálogo."}
+  /><StorefrontLink to={`/catalogo/${store.slug}`} className="olv-link-button">Volver al catálogo</StorefrontLink></div>;
   if (!product) return <div className="olv-container olv-loading"><SkeletonCard /></div>;
   return <ProductDetail key={product.productSlug} product={product} store={store} />;
 }
