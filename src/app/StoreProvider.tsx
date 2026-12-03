@@ -443,7 +443,7 @@ type StoreContextValue = {
   classifyPurchasePayment: (purchase: Purchase, classification: { paymentMethod?: PurchasePaymentMethod; ticketPaymentMethods: Record<string, PurchasePaymentMethod> }) => Promise<Purchase>;
   /**
    * Bulk-create private draft products and save the purchase that links them
-   * in one atomic commit (cloud-only: the PDF import flow requires cloud).
+   * in one atomic cloud commit.
    * One reducer action reflects the whole batch locally.
    */
   createDraftProductsForPurchase: (products: Product[], purchase: Purchase) => Promise<void>;

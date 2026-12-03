@@ -3,7 +3,7 @@ import { FIREBASE_EMULATOR_ENABLED, getFirebase } from "./config";
 
 // Shared callable transport: ONE Functions instance per app, region-locked
 // (us-east1, never a project id), connected to the local emulator exactly
-// once. Every callable client (PDF import, trusted credit ops) goes through
+// once. Every callable client goes through
 // this so duplicate connects can't race.
 let fns: Functions | null = null;
 let fnsConnected = false;
