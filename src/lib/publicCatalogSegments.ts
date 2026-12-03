@@ -103,7 +103,7 @@ export function packCatalogSegments(
 /** The manifest stored at publicCatalogs/{slug}: tiny, stable, anonymous-read.
  * `segmentOf` maps each product slug to its segment index so an incremental
  * edit finds its segment with ZERO extra reads. */
-export type CatalogManifest = {
+export type CatalogVersionSnapshot = {
   storeSlug: string;
   storeId: string;
   version: string;
@@ -112,6 +112,11 @@ export type CatalogManifest = {
   segmentOf: Record<string, number>;
   fingerprint: string;
   publishedAt: string;
+};
+
+export type CatalogManifest = CatalogVersionSnapshot & {
+  /** Previous activated projection retained for an explicit atomic rollback. */
+  rollback?: CatalogVersionSnapshot;
 };
 
 export function buildCatalogManifest(input: {

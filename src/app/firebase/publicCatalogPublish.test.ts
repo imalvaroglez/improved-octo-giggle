@@ -156,9 +156,12 @@ describe("projectPublicForStore — publicación segmentada (#547)", () => {
 
     // Reintento de la MISMA ejecución (v2) converge y activa.
     await projectPublicForStore(STORE, second, [] as never, { limits: TIGHT, versionId: "v2" });
-    expect((docs.get("publicCatalogs/olivia") as { version: string }).version).toBe("v2");
-    // La limpieza retiró los segmentos de v1.
-    for (const id of beforeSegments) expect(docs.get(`publicCatalogSegments/${id}`)).toBeUndefined();
+    const active = docs.get("publicCatalogs/olivia") as { version: string; rollback?: { version: string } };
+    expect(active.version).toBe("v2");
+    expect(active.rollback?.version).toBe("v1");
+    // La publicación conserva una versión anterior completa para revertir.
+    for (const id of beforeSegments) expect(docs.get(`publicCatalogSegments/${id}`)).toBeDefined();
+    expect(docs.get("publicProducts/s1__pieza-0__v1")).toEqual(priorDetail);
   });
 });
 

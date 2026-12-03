@@ -16,6 +16,7 @@ import {
   receivePurchaseTx,
   rebuildPublicCatalog,
   republishStockSignals,
+  rollbackPublicCatalog,
   upsertPublicProduct,
 } from "./firestoreData";
 
@@ -107,6 +108,25 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     await expect(projectPublicForStore(store, [product], [ownCategory, otherCategory] as unknown as Category[]))
       .resolves.toBeUndefined();
     expect((await getDoc(doc(db, "publicCatalogs", store.slug))).get("version")).toBeTruthy();
+  });
+
+  it("retains the previous catalog version as a rollback candidate", async () => {
+    await projectPublicForStore(store, [product], [], { versionId: "rollback-v1" });
+    await updateDoc(doc(db, productPath), { name: "Reloj actualizado", updatedAt: "v2" });
+    await projectPublicForStore(store, [product], [], { versionId: "rollback-v2" });
+
+    const oldSegmentId = segmentDocId(store.slug, "rollback-v1", 0);
+    expect((await getDoc(doc(db, "publicCatalogSegments", oldSegmentId))).exists()).toBe(true);
+    await env.withSecurityRulesDisabled(async (context) => {
+      expect((await getDoc(doc(context.firestore(), "publicProducts", `${store.id}__${product.slug}__rollback-v1`))).exists()).toBe(true);
+    });
+    expect((await getDoc(doc(db, "publicCatalogs", store.slug))).get("version")).toBe("rollback-v2");
+
+    await rollbackPublicCatalog(store.slug);
+    expect((await getDoc(doc(db, "publicCatalogs", store.slug))).get("version")).toBe("rollback-v1");
+    expect((await getDoc(doc(db, "publicStores", store.slug))).get("catalogVersion")).toBe("rollback-v1");
+    const publicDb = env.unauthenticatedContext().firestore();
+    expect((await getDoc(doc(publicDb, "publicCatalogSegments", oldSegmentId))).exists()).toBe(true);
   });
 
   it("uses fresh stock and preserves the existing detail when retrying with stale input", async () => {
@@ -428,6 +448,44 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     expect(manifest?.products).toBeUndefined();
     expect(manifest?.segments).toHaveLength(1);
     expect(segment?.products[0]).toMatchObject({ productSlug: product.slug, name: "Reloj actualizado", price: 95 });
+  });
+
+  it("keeps untouched segments out of an incremental product update", async () => {
+    const second = { ...product, id: "untouched-product", name: "Anillo intacto", slug: "anillo-intacto", sortOrder: 2 };
+    const updated = { ...product, name: "Reloj actualizado", prices: { t_retail: 95 } };
+    const firstSegmentId = segmentDocId(store.slug, "v1", 0);
+    const secondSegmentId = segmentDocId(store.slug, "v1", 1);
+    await env.withSecurityRulesDisabled(async (context) => {
+      const admin = context.firestore();
+      await setDoc(doc(admin, productPath), updated);
+      await setDoc(doc(admin, "products", second.id), second);
+      await setDoc(doc(admin, "publicCatalogs", store.slug), {
+        storeId: store.id, storeSlug: store.slug, version: "v1", categories: [],
+        segments: [
+          { id: firstSegmentId, index: 0, count: 1, bytes: 120 },
+          { id: secondSegmentId, index: 1, count: 1, bytes: 120 },
+        ],
+        segmentOf: { [product.slug!]: 0, [second.slug!]: 1 }, fingerprint: "before",
+      });
+      await setDoc(doc(admin, "publicCatalogSegments", firstSegmentId), {
+        index: 0, storeId: store.id, storeSlug: store.slug, version: "v1",
+        products: [{ productSlug: product.slug, name: product.name, price: 80, sortOrder: 1 }],
+      });
+      await setDoc(doc(admin, "publicCatalogSegments", secondSegmentId), {
+        index: 1, storeId: store.id, storeSlug: store.slug, version: "v1",
+        products: [{ productSlug: second.slug, name: second.name, price: 120, sortOrder: 2 }], untouched: "preserve",
+      });
+    });
+    const before = (await getDoc(doc(db, "publicCatalogSegments", secondSegmentId))).data();
+    expect(before?.untouched).toBe("preserve");
+
+    await rebuildPublicCatalog(store.slug, store.id, [updated, second], store, [updated.id]);
+
+    const untouched = (await getDoc(doc(db, "publicCatalogSegments", secondSegmentId))).data();
+    expect(untouched?.untouched).toBe("preserve");
+    expect(untouched?.products[0]).toMatchObject({ productSlug: second.slug, name: second.name });
+    const manifest = (await getDoc(doc(db, "publicCatalogs", store.slug))).data();
+    expect(manifest?.segmentOf).toEqual({ [product.slug!]: 0, [second.slug!]: 1 });
   });
 
   it("preserves per-color signals of untouched products when rebuilding after a delete", async () => {
