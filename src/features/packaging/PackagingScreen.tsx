@@ -8,6 +8,7 @@ import {
   Badge,
   Button,
   Card,
+  CheckboxField,
   Dialog,
   Screen,
   ScreenHeader,
@@ -19,6 +20,8 @@ import { tiersForStore } from "../../lib/pricing";
 import { formatMoneyExact, parseAmount, sanitizeMoneyInput } from "../../lib/money";
 import { uid } from "../../lib/ids";
 import { supplyAvailableQuantity } from "../../lib/expenses";
+import { supplyEstimateCents } from "../../lib/packaging";
+import { navigate } from "../../lib/router";
 import type { PackagingMaterial, StorePackaging, TierPackaging } from "../../types";
 
 function emptyPackaging(): StorePackaging {
@@ -29,12 +32,16 @@ function clonePackaging(packaging: StorePackaging | undefined): StorePackaging {
   return packaging ? JSON.parse(JSON.stringify(packaging)) : emptyPackaging();
 }
 
+type UsageSelection = { tierId: string; group: "perPiece" | "perOrder"; units: number };
+
 export function PackagingScreen() {
   const { state, activeStore, savePackaging } = useStore();
   const toast = useToast();
   const [draft, setDraft] = useState<StorePackaging>(() => clonePackaging(activeStore?.packaging));
   const [busy, setBusy] = useState(false);
   const [materialDialog, setMaterialDialog] = useState<PackagingMaterial | "new" | null>(null);
+  const [supplySetup, setSupplySetup] = useState<{ material?: PackagingMaterial } | null>(null);
+  const [savedChanges, setSavedChanges] = useState(false);
 
   const tiers = useMemo(() => tiersForStore(activeStore), [activeStore]);
   const supplies = useMemo(
@@ -50,6 +57,8 @@ export function PackagingScreen() {
   );
   const materialName = (id: string) => draft.materials.find((m) => m.id === id)?.name ?? "—";
   const dirty = JSON.stringify(draft) !== JSON.stringify(activeStore?.packaging ?? emptyPackaging());
+  const returnCategoryId = new URLSearchParams(window.location.search).get("categoria");
+  const hasAvailableSupplies = supplies.some((expense) => supplyAvailableQuantity(expense) > 0);
 
   // Review F5: a remote edit (another device) refreshes the draft while this
   // one has no local changes; a dirty draft is never clobbered.
@@ -59,6 +68,7 @@ export function PackagingScreen() {
   }, [JSON.stringify(activeStore?.packaging ?? null), dirty]);
 
   function patchDraft(mutate: (packaging: StorePackaging) => void) {
+    setSavedChanges(false);
     setDraft((current) => {
       const next = clonePackaging(current);
       mutate(next);
@@ -109,11 +119,28 @@ export function PackagingScreen() {
     try {
       await savePackaging(clean);
       toast.success("Empaques guardados.");
+      setSavedChanges(true);
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : "No se pudieron guardar los empaques.");
     } finally {
       setBusy(false);
     }
+  }
+
+  function applySupplySetup(material: PackagingMaterial, usages: UsageSelection[]) {
+    patchDraft((packaging) => {
+      const existingIndex = packaging.materials.findIndex((item) => item.id === material.id);
+      if (existingIndex >= 0) packaging.materials[existingIndex] = material;
+      else packaging.materials.push(material);
+
+      for (const usage of usages) {
+        const profile: TierPackaging = packaging.byTier[usage.tierId] ?? { perPiece: [], perOrder: [] };
+        const current = profile[usage.group].find((line) => line.materialId === material.id);
+        if (current) current.units = usage.units;
+        else profile[usage.group].push({ materialId: material.id, units: usage.units });
+        packaging.byTier[usage.tierId] = profile;
+      }
+    });
   }
 
   function removeMaterial(id: string) {
@@ -137,31 +164,52 @@ export function PackagingScreen() {
       />
       <div className="space-y-4">
         <Card className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-semibold text-ink">Materiales</h2>
-            <Button size="sm" variant="secondary" onClick={() => setMaterialDialog("new")}>+ Agregar</Button>
+            <div className="flex flex-wrap gap-2">
+              {hasAvailableSupplies && (
+                <Button size="sm" onClick={() => setSupplySetup({})}>Usar suministro</Button>
+              )}
+              <Button size="sm" variant="secondary" onClick={() => setMaterialDialog("new")}>
+                {hasAvailableSupplies ? "+ Material sin suministro" : "+ Agregar"}
+              </Button>
+            </div>
           </div>
           {draft.materials.length === 0 ? (
             <p className="text-sm text-on-surface-soft">
-              Bolsa transparente, cartoncito, moño… registra cada material con su costo estimado y, si ya lo
-              cargaste como suministro en Gastos, vincúlalo para que el consumo sea real.
+              {supplies.some((expense) => supplyAvailableQuantity(expense) > 0)
+                ? "Elige un suministro ya registrado para no volver a capturar su nombre ni su costo."
+                : "Bolsa transparente, cartoncito, moño… puedes crear un material de planeación y vincular un suministro cuando lo registres en Gastos."}
             </p>
           ) : (
             <ul className="space-y-2">
               {draft.materials.map((material) => {
                 const supply = supplies.find((s) => s.id === material.supplyExpenseId);
+                const estimateCents = supply ? supplyEstimateCents(supply) : null;
+                const estimatedFromSupply = estimateCents !== null
+                  && material.estimatedCost !== undefined
+                  && Math.round(material.estimatedCost * 100) === estimateCents;
                 return (
                   <li key={material.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-edge bg-surface px-3 py-2">
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-ink">{material.name}</p>
                       <p className="text-xs text-on-surface-soft">
-                        {material.estimatedCost !== undefined ? `≈ ${formatMoneyExact(material.estimatedCost)} c/u · ` : null}
+                        {material.estimatedCost !== undefined
+                          ? `Estimado para precios: ${formatMoneyExact(material.estimatedCost)}/u · ${supply && estimatedFromSupply ? "estimado desde suministro" : supply ? "ajustado manualmente" : "solo planeación"} · `
+                          : "Costo estimado pendiente · "}
                         {supply
-                          ? `${supply.description ?? "Suministro"} · ${supplyAvailableQuantity(supply)} disponibles`
-                          : "sin suministro vinculado (solo estimado)"}
+                          ? `${supply.description ?? "Suministro"} · ${supplyAvailableQuantity(supply)} disponibles · compra ${formatMoneyExact(supply.amount)}${estimateCents !== null ? ` · aprox. ${formatMoneyExact(estimateCents / 100)}/u` : ""}`
+                          : material.supplyExpenseId
+                            ? "suministro no disponible para esta tienda"
+                            : "sin suministro para descontar"}
                       </p>
                     </div>
                     <div className="flex gap-1">
+              {(hasAvailableSupplies || !!material.supplyExpenseId) && (
+                        <Button size="sm" variant="ghost" onClick={() => setSupplySetup({ material })}>
+                          {material.supplyExpenseId ? "Cambiar lote" : "Vincular suministro"}
+                        </Button>
+                      )}
                       <Button size="sm" variant="ghost" onClick={() => setMaterialDialog(material)}>Editar</Button>
                       <Button size="sm" variant="ghost" onClick={() => removeMaterial(material.id)}>Eliminar</Button>
                     </div>
@@ -248,6 +296,17 @@ export function PackagingScreen() {
           <Button full disabled={!dirty || busy} onClick={() => void save()}>
             {busy ? "Guardando…" : dirty ? "Guardar empaques" : "Sin cambios"}
           </Button>
+          {returnCategoryId && savedChanges && (
+            <Button
+              full
+              variant="secondary"
+              onClick={() =>
+                navigate(`/productos/estrategia?categoria=${encodeURIComponent(returnCategoryId)}&revisar=empaques`)
+              }
+            >
+              Volver a Estrategia de precios
+            </Button>
+          )}
           <p className="text-xs text-on-surface-soft">
             Los costos estimados son solo planeación: el cargo real sale de consumir los suministros
             vinculados al preparar cada pedido, y jamás entra al costo de inventario.
@@ -258,7 +317,6 @@ export function PackagingScreen() {
       {materialDialog !== null && (
         <MaterialDialog
           material={materialDialog === "new" ? null : materialDialog}
-          supplies={supplies}
           onClose={() => setMaterialDialog(null)}
           onSave={(material) => {
             patchDraft((packaging) => {
@@ -270,25 +328,307 @@ export function PackagingScreen() {
           }}
         />
       )}
+      {supplySetup && (
+        <SupplySetupDialog
+          initialMaterial={supplySetup.material}
+          materials={draft.materials}
+          packaging={draft}
+          supplies={supplies}
+          tiers={tiers}
+          onClose={() => setSupplySetup(null)}
+          onApply={(material, usages) => {
+            applySupplySetup(material, usages);
+            setSupplySetup(null);
+          }}
+        />
+      )}
     </Screen>
+  );
+}
+
+function SupplySetupDialog({
+  initialMaterial,
+  materials,
+  packaging,
+  supplies,
+  tiers,
+  onClose,
+  onApply,
+}: {
+  initialMaterial?: PackagingMaterial;
+  materials: PackagingMaterial[];
+  packaging: StorePackaging;
+  supplies: ReturnType<typeof useStore>["state"]["expenses"];
+  tiers: Array<{ id: string; label: string }>;
+  onClose: () => void;
+  onApply: (material: PackagingMaterial, usages: UsageSelection[]) => void;
+}) {
+  const [supplyId, setSupplyId] = useState(initialMaterial?.supplyExpenseId ?? "");
+  const [search, setSearch] = useState("");
+  const [sameNameChoice, setSameNameChoice] = useState<"link" | "new" | null>(null);
+  const [newName, setNewName] = useState("");
+  const [selectedUsage, setSelectedUsage] = useState<Record<string, boolean>>({});
+  const [unitText, setUnitText] = useState<Record<string, string>>({});
+  const toast = useToast();
+
+  const selectedSupply = supplies.find((supply) => supply.id === supplyId);
+  const listedSupplies = supplies.filter((supply) =>
+    supplyAvailableQuantity(supply) > 0 || supply.id === initialMaterial?.supplyExpenseId
+  );
+  const matchesSearch = listedSupplies.filter((supply) =>
+    `${supply.description ?? ""} ${supply.date}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())
+  );
+  const selectOptions = matchesSearch.map((supply) => {
+    const estimateCents = supplyEstimateCents(supply);
+    return {
+      value: supply.id,
+      label: `${supply.description ?? "Suministro"} · ${supplyAvailableQuantity(supply)} disponibles · compra ${formatMoneyExact(supply.amount)}${estimateCents === null ? "" : ` · aprox. ${formatMoneyExact(estimateCents / 100)}/u`}`,
+    };
+  });
+  if (selectedSupply && !selectOptions.some((option) => option.value === selectedSupply.id)) {
+    const estimateCents = supplyEstimateCents(selectedSupply);
+    selectOptions.unshift({
+      value: selectedSupply.id,
+      label: `${selectedSupply.description ?? "Suministro"} · ${supplyAvailableQuantity(selectedSupply)} disponibles · compra ${formatMoneyExact(selectedSupply.amount)}${estimateCents === null ? "" : ` · aprox. ${formatMoneyExact(estimateCents / 100)}/u`}`,
+    });
+  }
+
+  const linkedMaterial = selectedSupply
+    ? materials.find((material) => material.supplyExpenseId === selectedSupply.id)
+    : undefined;
+  const matchingUnlinked = selectedSupply?.description?.trim()
+    ? materials.find((material) =>
+        !material.supplyExpenseId
+        && material.name.trim().toLocaleLowerCase() === selectedSupply.description!.trim().toLocaleLowerCase()
+      )
+    : undefined;
+  const duplicateMaterial = initialMaterial && linkedMaterial && linkedMaterial.id !== initialMaterial.id
+    ? linkedMaterial
+    : undefined;
+  const targetMaterial = initialMaterial ?? linkedMaterial ?? (sameNameChoice === "link" ? matchingUnlinked : undefined);
+  const estimateCents = selectedSupply ? supplyEstimateCents(selectedSupply) : null;
+
+  let proposedEstimatedCost = estimateCents === null ? undefined : estimateCents / 100;
+  if (targetMaterial?.estimatedCost !== undefined && selectedSupply) {
+    const previousSupply = supplies.find((supply) => supply.id === targetMaterial.supplyExpenseId);
+    const previousEstimate = previousSupply ? supplyEstimateCents(previousSupply) : null;
+    const wasDerived = previousEstimate !== null
+      && Math.round(targetMaterial.estimatedCost * 100) === previousEstimate;
+    if (!wasDerived) proposedEstimatedCost = targetMaterial.estimatedCost;
+  }
+  const estimatedFromSelectedSupply = estimateCents !== null
+    && proposedEstimatedCost !== undefined
+    && Math.round(proposedEstimatedCost * 100) === estimateCents;
+
+  const hasSelectedUsage = Object.values(selectedUsage).some(Boolean);
+  const changesSupplyLink = !!targetMaterial && !!selectedSupply && targetMaterial.supplyExpenseId !== selectedSupply.id;
+  const hasUsableSupply = !!selectedSupply && supplyAvailableQuantity(selectedSupply) > 0;
+  const needsSameNameChoice = !!matchingUnlinked && !targetMaterial && sameNameChoice === null;
+  const nameForNewMaterial = sameNameChoice === "new"
+    ? newName.trim()
+    : newName.trim() || selectedSupply?.description?.trim() || "";
+  const canSubmit = hasUsableSupply
+    && !duplicateMaterial
+    && !needsSameNameChoice
+    && (!!targetMaterial || nameForNewMaterial.length > 0)
+    && (hasSelectedUsage || changesSupplyLink);
+
+  useEffect(() => {
+    if (selectedSupply && !initialMaterial && !linkedMaterial && sameNameChoice !== "link") {
+      setNewName(selectedSupply.description ?? "");
+    }
+  }, [selectedSupply?.id]);
+
+  function usageKey(tierId: string, group: UsageSelection["group"]) {
+    return `${tierId}:${group}`;
+  }
+
+  function existingUsage(tierId: string, group: UsageSelection["group"]) {
+    if (!targetMaterial) return undefined;
+    return packaging.byTier[tierId]?.[group].find((line) => line.materialId === targetMaterial.id);
+  }
+
+  function save() {
+    if (!selectedSupply || !hasUsableSupply) {
+      toast.error("Elige un suministro con existencias disponibles.");
+      return;
+    }
+    if (duplicateMaterial) {
+      toast.error(`Este suministro ya está vinculado a «${duplicateMaterial.name}». Usa ese material para evitar un cargo duplicado.`);
+      return;
+    }
+    if (needsSameNameChoice) {
+      toast.error("Confirma si vinculas el material existente o creas otro con nombre distinto.");
+      return;
+    }
+    const usages: UsageSelection[] = [];
+    for (const tier of tiers) {
+      for (const group of ["perPiece", "perOrder"] as const) {
+        const key = usageKey(tier.id, group);
+        if (existingUsage(tier.id, group) || !selectedUsage[key]) continue;
+        const rawUnits = unitText[key] ?? "1";
+        const units = Number(rawUnits);
+        if (!Number.isSafeInteger(units) || units < 1) {
+          toast.error(`Captura cuántas unidades se usan en ${tier.label}.`);
+          return;
+        }
+        usages.push({ tierId: tier.id, group, units });
+      }
+    }
+    if (!targetMaterial && !nameForNewMaterial) {
+      toast.error("Escribe el nombre del material.");
+      return;
+    }
+    const material: PackagingMaterial = targetMaterial
+      ? {
+          ...targetMaterial,
+          ...(proposedEstimatedCost !== undefined ? { estimatedCost: proposedEstimatedCost } : {}),
+          supplyExpenseId: selectedSupply.id,
+        }
+      : {
+          id: uid("mat"),
+          name: nameForNewMaterial,
+          ...(proposedEstimatedCost !== undefined ? { estimatedCost: proposedEstimatedCost } : {}),
+          supplyExpenseId: selectedSupply.id,
+        };
+    onApply(material, usages);
+  }
+
+  return (
+    <Dialog
+      open
+      title={initialMaterial ? "Vincular suministro" : "Usar suministro"}
+      onClose={onClose}
+      footer={(
+        <>
+          <Button variant="ghost" onClick={onClose}>Cancelar</Button>
+          <Button disabled={!canSubmit} onClick={save}>
+            {changesSupplyLink ? "Vincular lote" : "Agregar a empaques"}
+          </Button>
+        </>
+      )}
+    >
+      <div className="space-y-4">
+        {listedSupplies.length === 0 ? (
+          <div className="space-y-2">
+            <p className="text-sm text-on-surface-soft">No hay suministros con existencias en esta tienda.</p>
+            <p className="text-xs text-on-surface-soft">Registra la compra en Gastos; después podrás vincularla sin recapturar su nombre ni su costo.</p>
+            <Button variant="secondary" onClick={() => navigate("/productos/gastos")}>Ir a Gastos</Button>
+          </div>
+        ) : (
+          <>
+            <TextField label="Buscar suministro" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Nombre o fecha" />
+            <SelectField
+              label="Suministro"
+              value={supplyId}
+              onChange={(next) => {
+                setSupplyId(next);
+                setSameNameChoice(null);
+              }}
+              options={[{ value: "", label: "Elige un suministro…" }, ...selectOptions]}
+            />
+            {selectedSupply && (
+              <div className="space-y-1 rounded-lg bg-surface-muted px-3 py-2 text-sm">
+                <p className="font-semibold text-on-surface">
+                  {supplyAvailableQuantity(selectedSupply)} disponibles · compra {formatMoneyExact(selectedSupply.amount)}
+                  {estimateCents === null ? "" : ` · aprox. ${formatMoneyExact(estimateCents / 100)}/u`}
+                </p>
+                {proposedEstimatedCost !== undefined && (
+                  <p className="text-xs text-on-surface-soft">
+                    Estimado para precios: {formatMoneyExact(proposedEstimatedCost)}/u · {estimatedFromSelectedSupply ? "estimado desde suministro" : "ajustado manualmente"}
+                  </p>
+                )}
+                {supplyAvailableQuantity(selectedSupply) === 0 && (
+                  <p className="text-xs text-warning">Este lote está agotado. Elige otra compra para conservar el mismo material.</p>
+                )}
+              </div>
+            )}
+            {duplicateMaterial && (
+              <p className="text-sm text-danger">
+                Este lote ya está vinculado a «{duplicateMaterial.name}». Usa ese material para evitar descontar el mismo suministro dos veces.
+              </p>
+            )}
+            {linkedMaterial && !initialMaterial && (
+              <p className="text-sm text-on-surface-soft">
+                Este lote ya usa el material «{linkedMaterial.name}». Lo reutilizaremos y conservaremos sus perfiles.
+              </p>
+            )}
+            {matchingUnlinked && !linkedMaterial && !initialMaterial && sameNameChoice === null && (
+              <div className="space-y-2 rounded-lg border border-warning bg-surface px-3 py-2">
+                <p className="text-sm text-on-surface">Ya existe un material llamado «{matchingUnlinked.name}». Elige si quieres vincularlo o crear otro.</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" onClick={() => setSameNameChoice("link")}>Vincular a material existente</Button>
+                  <Button size="sm" variant="secondary" onClick={() => { setSameNameChoice("new"); setNewName(""); }}>Crear otro material</Button>
+                </div>
+              </div>
+            )}
+            {sameNameChoice === "new" && (
+              <TextField label="Nombre del nuevo material" value={newName} onChange={(event) => setNewName(event.target.value)} />
+            )}
+            {selectedSupply && !targetMaterial && sameNameChoice !== "new" && !selectedSupply.description?.trim() && (
+              <TextField label="Nombre del material" value={newName} onChange={(event) => setNewName(event.target.value)} />
+            )}
+            {selectedSupply && !duplicateMaterial && !needsSameNameChoice && (
+              <div className="space-y-2">
+                <p className="text-sm font-semibold text-on-surface">
+                  {targetMaterial ? `Material: ${targetMaterial.name}` : `Material: ${nameForNewMaterial || "Escribe su nombre"}`}
+                </p>
+                <p className="text-xs text-on-surface-soft">Selecciona los usos que apliquen. Los niveles no elegidos quedan sin configurar.</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {tiers.map((tier) => (
+                    <Card key={tier.id} className="space-y-2 p-3">
+                      <h3 className="font-semibold text-ink">{tier.label}</h3>
+                      {(["perPiece", "perOrder"] as const).map((group) => {
+                        const key = usageKey(tier.id, group);
+                        const current = existingUsage(tier.id, group);
+                        const checked = !!current || !!selectedUsage[key];
+                        const label = `${group === "perPiece" ? "Por pieza" : "Por pedido"} · ${tier.label}`;
+                        return (
+                          <div key={group} className="space-y-1">
+                            <CheckboxField
+                              label={label}
+                              checked={checked}
+                              disabled={!!current}
+                              onChange={(value) => setSelectedUsage((prev) => ({ ...prev, [key]: value }))}
+                              hint={current ? `Ya configurado: ${current.units} unidad(es)` : undefined}
+                            />
+                            {checked && !current && (
+                              <div className="w-28 pl-6">
+                                <TextField
+                                  label={`Unidades · ${tier.label} · ${group === "perPiece" ? "pieza" : "pedido"}`}
+                                  inputMode="numeric"
+                                  value={unitText[key] ?? "1"}
+                                  onChange={(event) => setUnitText((prev) => ({ ...prev, [key]: event.target.value.replace(/[^\d]/g, "") }))}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </Card>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Dialog>
   );
 }
 
 function MaterialDialog({
   material,
-  supplies,
   onClose,
   onSave,
 }: {
   material: PackagingMaterial | null;
-  supplies: { id: string; description?: string }[];
   onClose: () => void;
   onSave: (material: PackagingMaterial) => void;
 }) {
   const toast = useToast();
   const [name, setName] = useState(material?.name ?? "");
   const [costText, setCostText] = useState(material?.estimatedCost !== undefined ? String(material.estimatedCost) : "");
-  const [supplyExpenseId, setSupplyExpenseId] = useState(material?.supplyExpenseId ?? "");
   const cost = parseAmount(costText);
 
   function save() {
@@ -304,7 +644,7 @@ function MaterialDialog({
       id: material?.id ?? uid("mat"),
       name: name.trim(),
       ...(cost !== undefined ? { estimatedCost: cost } : {}),
-      ...(supplyExpenseId ? { supplyExpenseId } : {}),
+      ...(material?.supplyExpenseId ? { supplyExpenseId: material.supplyExpenseId } : {}),
     });
   }
 
@@ -328,17 +668,13 @@ function MaterialDialog({
           placeholder="p. ej. 0.50"
           value={costText}
           onChange={(e) => setCostText(sanitizeMoneyInput(e.target.value))}
-          hint="Solo para estimar: el cargo real sale del suministro vinculado."
+          hint="Solo para planear precios; el cargo real siempre sale del suministro."
         />
-        <SelectField
-          label="Suministro vinculado (opcional)"
-          value={supplyExpenseId}
-          onChange={setSupplyExpenseId}
-          options={[
-            { value: "", label: "Sin vincular (solo estimado)" },
-            ...supplies.map((s) => ({ value: s.id, label: s.description ?? s.id })),
-          ]}
-        />
+        <p className="text-xs text-on-surface-soft">
+          {material?.supplyExpenseId
+            ? "Para cambiar el lote, usa «Cambiar lote» junto al material."
+            : "Este material no descuenta suministros hasta que lo vincules desde la lista."}
+        </p>
       </div>
     </Dialog>
   );

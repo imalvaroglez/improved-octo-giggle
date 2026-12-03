@@ -183,4 +183,15 @@ describe("#214-corrección: conservación exacta del desembolso (residuo acumula
     const after50 = consumed(e, Array.from({ length: 50 }, () => 1));
     expect(supplyChargeCents({ id: "y", at: "", by: "fer", quantity: 1 }, after50)).toBe(15);
   });
+
+  it("$341 por 600 piezas conserva el total; la primera cuesta $0.57 y la última $0.56", () => {
+    const lot = expense({ amount: 341, category: "supplies", supply: { quantityInitial: 600, consumptions: [] } });
+    expect(supplyChargeCents({ id: "first", at: "", by: "fer", quantity: 1 }, lot)).toBe(57);
+
+    const priorUnits = consumed(lot, Array.from({ length: 599 }, () => 1));
+    expect(supplyChargeCents({ id: "last", at: "", by: "fer", quantity: 1 }, priorUnits)).toBe(56);
+
+    const allAtOnce = consumed(lot, [600]);
+    expect(totalCharged(allAtOnce)).toBe(34100);
+  });
 });
