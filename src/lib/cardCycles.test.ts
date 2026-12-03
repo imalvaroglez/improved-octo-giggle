@@ -97,6 +97,27 @@ describe("distributionAvailability (#632)", () => {
 });
 
 describe("cardObligations r2 — obligación confirmada, discrepancias y orden (#632, hallazgos Testing)", () => {
+  it("una confirmación agregada sin tickets crea un ciclo y reserva los $700 confirmados", () => {
+    const resultado = cardObligations({
+      charges: [],
+      cardPayments: [],
+      statementConfirmations: [{ period: "2026-10", businessCents: 70000 }],
+    });
+
+    expect(resultado.cycles).toEqual([
+      expect.objectContaining({
+        period: "2026-10",
+        businessChargedCents: 0,
+        statementBusinessCents: 70000,
+        unclassifiedCents: 70000,
+        pendingCents: 70000,
+      }),
+    ]);
+    expect(resultado.pendingObligationCents).toBe(70000);
+    const availability = distributionAvailability({ registeredCashCents: 100000, pendingCardObligationCents: resultado.pendingObligationCents });
+    expect(availability.suggestedMaxDistributionCents).toBe(30000);
+  });
+
   it("cargos $500 con estado de negocio confirmado $800: la reserva refleja $800 y pagar $500 deja $300 pendientes", () => {
     const antes = cardObligations({
       charges: [{ date: "2026-11-05", cents: 50000, kind: "purchase", paymentMethod: "credit_card" }],

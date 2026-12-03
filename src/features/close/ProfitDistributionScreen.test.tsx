@@ -218,6 +218,21 @@ describe("#632 r2 — liquidez y obligaciones visibles en el reparto", () => {
     expect(screen.getByText(/Para repartir se sugiere hasta/)).toBeTruthy();
   });
 
+  it("reserva una confirmación agregada histórica sin tickets antes de mostrar el máximo de reparto", async () => {
+    mocks.financial = { status: "ready", activatedAt: "2026-11-01T00:00:00.000Z", cardPayments: [] };
+    mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }] as never;
+    mocks.loadCloseReconciliations.mockResolvedValue([
+      { id: "s1__2026-10", storeId: "s1", period: "2026-10", revision: 1, cardStatement: { businessCents: 70000 }, updatedBy: "u_owner", updatedAt: "" },
+    ] as never);
+
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+
+    expect(await screen.findByText(/Obligación de tarjeta pendiente/)).toBeTruthy();
+    expect(screen.getByText("$700.00")).toBeTruthy();
+    expect(screen.getByText(/Para repartir se sugiere hasta/)).toBeTruthy();
+    expect(screen.getByText("$300.00")).toBeTruthy();
+  });
+
   it("la revisión nombra el exceso sobre el efectivo libre sugerido antes de autorizar", async () => {
     mocks.financial = { status: "ready", activatedAt: "2026-11-01T00:00:00.000Z", cardPayments: [] };
     mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }] as never;

@@ -99,6 +99,13 @@ export function cardObligations(input: {
   }
 
   const confirmations = new Map((input.statementConfirmations ?? []).map((confirmation) => [confirmation.period, confirmation]));
+  // An aggregate confirmation may be the only evidence for a legacy cycle
+  // (the contract explicitly avoids requiring retrospective ticket entry).
+  // Ensure that cycle exists so its confirmed business amount is still
+  // reserved even when no individual charges have been identified yet.
+  for (const period of confirmations.keys()) {
+    if (!byPeriod.has(period)) byPeriod.set(period, { purchases: 0, expenses: 0, personal: 0 });
+  }
 
   // FIFO payments: the oldest cycle's debt is paid first (a December payment
   // covers October's charge before November's).

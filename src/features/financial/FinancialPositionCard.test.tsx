@@ -12,10 +12,11 @@ const mocks = vi.hoisted(() => ({
   payments: [] as Array<{ id: string; orderId: string; storeId: string; date?: string; method: "cash"; kind: "payment"; amount: number; amountCents?: number; createdAt: string; createdBy: string }>,
   purchases: [] as Purchase[],
   expenses: [] as LooseExpense[],
+  reconciliations: [] as never[],
 }));
 
 vi.mock("../../app/firebase/firestoreData", () => ({
-  loadCloseReconciliations: vi.fn(async () => []),
+  loadCloseReconciliations: vi.fn(async () => mocks.reconciliations),
   loadStoreProfitDistributions: vi.fn(async () => []),
 }));
 
@@ -43,6 +44,7 @@ beforeEach(() => {
   mocks.payments = [];
   mocks.purchases = [];
   mocks.expenses = [];
+  mocks.reconciliations = [];
   mocks.register.mockClear();
 });
 
@@ -58,6 +60,16 @@ describe("FinancialPositionCard (#632 — ciclos de tarjeta y disponibilidad)", 
     // Caja $2,000 − pago tarjeta $300 = $1,700; obligación $700 → sugerido $1,000.
     expect(screen.getByText(/para repartir se sugiere hasta/)).toBeTruthy();
     expect(screen.getByText(/Obligación de tarjeta pendiente/)).toBeTruthy();
+  });
+
+  it("Inicio reserva una confirmación agregada sin tickets antes de sugerir un reparto", async () => {
+    mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }];
+    mocks.reconciliations = [{ id: "s1__2026-10", storeId: "s1", period: "2026-10", cardStatement: { businessCents: 70000 } }] as never[];
+    render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
+
+    expect(await screen.findByText(/estado confirmado \$700\.00/)).toBeTruthy();
+    expect(screen.getByText("pendiente $700.00")).toBeTruthy();
+    expect(screen.getByText(/para repartir se sugiere hasta/)).toHaveTextContent("$300.00");
   });
 });
 
