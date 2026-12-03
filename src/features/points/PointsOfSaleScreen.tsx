@@ -5,7 +5,7 @@
 // prices (from the order, exact cents), and the TRUSTED callable does the
 // whole movement in one transaction. Cortes/cobros/anulación and manual
 // Surtir/Retirar arrive in later cuts.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
@@ -25,7 +25,7 @@ import {
   TextField,
   useToast,
 } from "../../design-system";
-import { navigate } from "../../lib/router";
+import { navigate, setRouteGuard } from "../../lib/router";
 import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
@@ -38,6 +38,27 @@ import { REGULAR_TIER_ID, tiersForStore } from "../../lib/pricing";
 /** Does any sellable row still have pieces? (drives «Registrar corte»). */
 function summaryHasStock(rows: Array<{ left: number }>): boolean {
   return rows.some((row) => row.left > 0);
+}
+
+/** #609: a point row's identity — the product name wraps (never truncates)
+ * and the variant reads IN FULL next to the row's own figure, so two
+ * variants of the same long-named product are told apart at a glance
+ * instead of by their piece count. */
+function PointRowIdentity({ name, variant, detail }: {
+  name: string;
+  variant?: string;
+  detail: ReactNode;
+}) {
+  return (
+    <div className="min-w-0 flex-1">
+      <p className="break-words text-sm font-medium text-on-surface">{name}</p>
+      <p className="break-words text-xs text-on-surface-soft">
+        {variant ? <span className="font-medium text-on-surface">{variant}</span> : null}
+        {variant ? " · " : ""}
+        {detail}
+      </p>
+    </div>
+  );
 }
 
 /** One sellable row per product + color + marked price with pieces left —
@@ -227,6 +248,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // #524 corte capture: per-row sold quantities, write-off rows, live plan.
   const [cutOpen, setCutOpen] = useState(false);
   const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
+  // #608: leaving the ficha with a capture in progress asks before discarding.
+  // Every exit converges here: the «Volver a puntos» button, main navigation,
+  // «Tienda» and the browser's own back.
+  const [pendingExit, setPendingExit] = useState<{ kind: "button" } | { kind: "path"; path: string } | { kind: "back" } | null>(null);
+  // Declared above the under-order early return: the point-change reset
+  // effect needs it and that screen never reaches the intent group below.
+  const [cutIntentId, setCutIntentId] = useState("");
   // #581: «Editar punto» — the rename travels with the current rules (same
   // point, same stock/movements; a name change produces no new amounts).
   const [editingPoint, setEditingPoint] = useState<{ id: string; expectedName: string } | null>(null);
@@ -400,7 +428,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // Point rows for «Retirar»: per product + color (any price), pieces left.
   const withdrawRows = useMemo(() => {
     if (!withdrawing) return [];
-    const byDimension = new Map<string, { key: string; productId: string; variantId?: string; label: string; left: number }>();
+    const byDimension = new Map<string, { key: string; productId: string; variantId?: string; productName: string; variantColor?: string; left: number }>();
     for (const row of cutRows) {
       const key = `${row.entry.productId}|${row.entry.variantId ?? ""}`;
       const existing = byDimension.get(key);
@@ -410,7 +438,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           key,
           productId: row.entry.productId,
           ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
-          label: row.label,
+          productName: row.entry.productName,
+          ...(row.entry.variantColor ? { variantColor: row.entry.variantColor } : {}),
           left: row.left,
         });
     }
@@ -484,7 +513,36 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // first, each identified by date, status and net. Undo actions (corregir /
   // anular) live ON the registro, offered only when the shared eligibility
   // (mirror of the server guard) says the transaction will accept it.
-  const pointCortes = useMemo(() => pointOperations.filter((op) => op.kind === "corte"), [pointOperations]);
+  // #620 r2 (revisión P1): the order follows the EFFECTIVE date the operator
+  // READS (newest first — the frequent task is charging/correcting recent
+  // cuts), never the confirmation instant: registering a cut effective 20-sep
+  // after one effective 26-sep must not invert what she reads.
+  const pointCortes = useMemo(() => {
+    return pointOperations
+      .filter((op) => op.kind === "corte")
+      .slice()
+      .sort(
+        (a, b) =>
+          (b.effectiveDate ?? b.confirmedAt ?? "").localeCompare(a.effectiveDate ?? a.confirmedAt ?? "")
+          || (b.confirmedAt ?? "").localeCompare(a.confirmedAt ?? "")
+          || b.id.localeCompare(a.id)
+      );
+  }, [pointOperations]);
+  const corteReferenceById = useMemo(() => {
+    const counts = new Map<string, number>();
+    const labels = new Map<string, string>();
+    for (const corte of pointCortes) {
+      const timestamp = Date.parse(corte.confirmedAt);
+      const time = Number.isFinite(timestamp)
+        ? new Intl.DateTimeFormat("es-MX", { timeZone: "America/Mexico_City", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(timestamp)
+        : "hora no disponible";
+      const base = `Corte · ${time}`;
+      const index = (counts.get(base) ?? 0) + 1;
+      counts.set(base, index);
+      labels.set(corte.id, index === 1 ? base : `${base} · ${index}`);
+    }
+    return labels;
+  }, [pointCortes]);
   // #583: the undo motive (anulación o corrección) rides on the evidence op —
   // the registro keeps it consultable next to the corte it rewrote.
   const undoMotiveByCorte = useMemo(() => {
@@ -496,6 +554,38 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     }
     return map;
   }, [pointOperations]);
+  // #620 M3: cut rows read their pieces — product and variant resolve from the
+  // store's catalog; the point entries carry the fallback label.
+  const catalogById = useMemo(() => new Map(state.products.filter((p) => p.storeId === storeId).map((p) => [p.id, p])), [state.products, storeId]);
+  const productNameOf = useCallback((productId: string) => catalogById.get(productId)?.name
+    ?? pointEntries.find((entry) => entry.productId === productId)?.productName
+    ?? "Pieza", [catalogById, pointEntries]);
+  const variantLabelOf = useCallback((productId: string, variantId: string) => {
+    const product = catalogById.get(productId);
+    const color = product?.variants?.find((v) => v.id === variantId)?.color;
+    if (color) return color;
+    return pointEntries.find((entry) => entry.productId === productId && entry.variantId === variantId)?.variantColor ?? "";
+  }, [catalogById, pointEntries]);
+  // #620 r2 (UX): a representative collection needs search, a state filter and
+  // progressive load — finding a recent cut must not scroll 60 rows.
+  const [corteQuery, setCorteQuery] = useState("");
+  const [corteStatus, setCorteStatus] = useState<"todos" | "pendiente_de_cobro" | "cobrado" | "anulado">("todos");
+  const [corteVisible, setCorteVisible] = useState(20);
+  const cortesNavegables = useMemo(() => {
+    const needle = corteQuery.trim().toLowerCase();
+    return pointCortes.filter((corte) => {
+      if (corteStatus !== "todos" && (corte.status ?? "") !== corteStatus) return false;
+      if (!needle) return true;
+      const piezas = [...(corte.lines ?? [])]
+        .filter((line) => line.soldQty > 0)
+        .map((line) => {
+          const variant = line.variantId ? variantLabelOf(line.productId, line.variantId) : "";
+          return `${variant} ${productNameOf(line.productId)}`;
+        })
+        .join(" ");
+      return `${corteReferenceById.get(corte.id) ?? ""} ${formatDate(corte.effectiveDate ?? "")} ${piezas} ${corteStatusLabel(corte)}`.toLowerCase().includes(needle);
+    });
+  }, [pointCortes, corteQuery, corteStatus, productNameOf, variantLabelOf, corteReferenceById]);
   const correctTarget = pointOperations.find((op) => op.id === correcting) ?? null;
   const correctEligibility = correctTarget && corteUndoImpediments(correctTarget, pointOperations, sealedPeriods);
   const reductionOnly = correctEligibility?.reductionOnly ?? false;
@@ -613,6 +703,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setCommissionPct("");
     setCutQuery("");
     setOnlyChanged(false);
+    // #608: the corte intent is scoped to its point server-side
+    // (`corte_${intentId}` + checkIntent), so it never travels to the next
+    // point — and neither does a custom effective date. The discard guard
+    // closes too: a native-back route change under it would leave the
+    // dialog asking about a capture that no longer exists.
+    setCutDate(todayIso());
+    setCutIntentId("");
+    setPendingExit(null);
     setStocking(false);
     setWithdrawing(false);
     setWithdrawQty({});
@@ -630,11 +728,31 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setExhibOpening(false);
     setPayMethod("cash");
   }, [openPointId]);
+  // #608: while this ficha holds an unconfirmed capture the ROUTE is
+  // guarded — main navigation, «Tienda» and the browser's own back converge
+  // on the same discard decision instead of silently dumping the capture.
+  const cutHasInputRef = useRef(cutHasInput);
+  useEffect(() => {
+    cutHasInputRef.current = cutHasInput;
+  }, [cutHasInput]);
+  useEffect(() => {
+    if (openPointId === null) {
+      setRouteGuard(null);
+      return;
+    }
+    setRouteGuard({
+      guardedPath: window.location.pathname,
+      refuseLeave: () => cutHasInputRef.current,
+      onBlocked: (exit) => setPendingExit(exit.nativeBack ? { kind: "back" } : { kind: "path", path: exit.intendedPath }),
+    });
+    return () => setRouteGuard(null);
+  }, [openPointId]);
   // #594: a refusal stays until the operator edits the capture again.
   useEffect(() => { setAnnulError(null); }, [annulMotive]);
   useEffect(() => { setCorrectError(null); }, [correctQtyByRow, correctBajas, correctMotive]);
 
   const annulTarget = pointOperations.find((op) => op.id === annulling) ?? null;
+  const annulEligibility = annulTarget ? corteUndoImpediments(annulTarget, pointOperations, sealedPeriods) : null;
   const annulMonthSealed = annulTarget?.effectiveDate ? sealedPeriods.has(annulTarget.effectiveDate.slice(0, 7)) : false;
   const annulPieces = annulTarget ? annulSummary(annulTarget) : null;
   const payingCorteOp = pointOperations.find((op) => op.id === payingCorte) ?? null;
@@ -674,6 +792,36 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       listReturn.current = { scope: listScope, pointId: "", scrollY: 0, focusId: LIST_SEARCH_ID };
       navigate("/ventas/puntos");
     }
+  }
+
+  /** #608: leaving the ficha wipes an unconfirmed corte capture (the route
+   * change resets it), so the operator decides first — silently dropping
+   * captured ventas or bajas is how a recapture after a lost response ends
+   * up registering the corte twice. */
+  function requestBackToPoints() {
+    if (cutHasInput) {
+      setPendingExit({ kind: "button" });
+      return;
+    }
+    backToPoints();
+  }
+
+  function discardCutCapture() {
+    setCutOpen(false);
+    setSoldByRow({});
+    setBajas([]);
+    setCommissionPct("");
+    setCutDate(todayIso());
+    setCutIntentId("");
+  }
+
+  function confirmDiscardAndLeave() {
+    const exit = pendingExit;
+    setPendingExit(null);
+    discardCutCapture();
+    if (exit?.kind === "path") navigate(exit.path, {}, false, true);
+    else if (exit?.kind === "back") window.history.back();
+    else backToPoints();
   }
 
   function closeCreation() {
@@ -722,6 +870,36 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   const [orderQuery, setOrderQuery] = useState("");
+  // #612: «Guardar» del diálogo de renombrado, compartido por el botón y por
+  // Enter dentro del campo — mismas guardas, mismo recorrido.
+  function renameFromDialog() {
+    if (!openPoint || editingPoint?.id !== openPoint.id || busy) return;
+    const clean = editName.trim();
+    if (!hasVisibleText(editName) || clean === editingPoint.expectedName) return;
+    setBusy(true);
+    (async () => {
+      try {
+        const saved = await renamePoint({
+          storeId: openPoint.storeId,
+          pointId: openPoint.id,
+          expectedName: editingPoint.expectedName,
+          name: clean,
+        });
+        if (!saved) {
+          setEditError("Otra sesión cambió el nombre. Cierra y vuelve a abrir Editar punto para revisarlo.");
+          return;
+        }
+        toast.success("Punto renombrado.");
+        setEditingPoint(null);
+        // #611: same retirement of the reason on the success path.
+        setEditError(null);
+      } catch (error) {
+        setEditError(pointIdentityRefusal(error, "No se pudo renombrar el punto. Intenta de nuevo."));
+      } finally {
+        setBusy(false);
+      }
+    })();
+  }
   // The order search is a capture too: it belongs to the point being served.
   useEffect(() => {
     setOrderQuery("");
@@ -755,7 +933,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // session mints a fresh one. Editing rows between attempts keeps the
   // intent: if the lost attempt committed, the retry refuses (never
   // double-applies).
-  const [cutIntentId, setCutIntentId] = useState("");
   const [payIntentId, setPayIntentId] = useState("");
   const [annulIntentId, setAnnulIntentId] = useState("");
   const [withdrawIntentId, setWithdrawIntentId] = useState("");
@@ -857,7 +1034,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCutDate(todayIso());
       setCutIntentId("");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudo registrar el corte.");
+      // #608 UX: an infra failure shows what to DO (retry keeps the same
+      // intent and never charges twice), not the SDK's cryptic "internal [0]".
+      toast.error(corteRefusal(error, "No se pudo registrar el corte. Revisa tu conexión y reintenta: no se cobra dos veces."));
     } finally {
       setBusy(false);
     }
@@ -921,7 +1100,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   async function confirmAnnul() {
-    if (!openPoint || !annulTarget || !annulMotive.trim() || !corteUndoImpediments(annulTarget, pointOperations, sealedPeriods).canUndo) return;
+    if (!openPoint || !annulTarget || !annulMotive.trim()) return;
+    const eligibility = corteUndoImpediments(annulTarget, pointOperations, sealedPeriods);
+    if (!eligibility.canUndo) {
+      setAnnulError(`${eligibility.reasons.join(" ")} Cierra este diálogo y revisa el corte en Cortes.`);
+      return;
+    }
     setBusy(true);
     try {
       const result = await annulPointCut({
@@ -1155,7 +1339,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         {openPoint ? (
           <Card className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button variant="ghost" size="sm" onClick={backToPoints}>
+              <Button variant="ghost" size="sm" onClick={requestBackToPoints}>
                 Volver a puntos
               </Button>
               <Badge>{(() => { const oldest = summaries.get(openPoint.id)?.oldestEntryDate; return oldest ? `Pieza más antigua desde el ${formatDate(oldest)}` : "Ficha"; })()}</Badge>
@@ -1224,12 +1408,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               <Button
                 variant="secondary"
                 onClick={() => {
+                  // #608: a fresh capture mints its intent and today's date;
+                  // reopening a live one (data still there, maybe after a lost
+                  // response) keeps BOTH so a retry reuses the same intention
+                  // instead of risking a duplicate corte.
                   if (!cutOpen) {
-                    setCutIntentId(uid());
+                    if (!cutIntentId) {
+                      setCutIntentId(uid());
+                      setCutDate(todayIso());
+                    }
                     setFichaQuery("");
                   }
                   setCutOpen(!cutOpen);
-                  setCutDate(todayIso());
                 }}
               >
                 {cutOpen ? "Cerrar captura" : "Registrar corte"}
@@ -1278,12 +1468,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     })
                     .map((row) => (
                       <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
-                          <p className="text-xs text-on-surface-soft">
-                            {row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} />
-                          </p>
-                        </div>
+                        <PointRowIdentity
+                          name={row.entry.productName}
+                          variant={row.entry.variantColor ?? undefined}
+                          detail={<>{row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} /></>}
+                        />
                         <div className="w-24">
                           <TextField
                             label="Vendidas"
@@ -1499,21 +1688,64 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             ) : pointTab === "cortes" ? (
               pointCortes.length > 0 ? (
               <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
-                <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
-                {pointCortes.map((corte) => {
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
+                  <p className="text-xs text-on-surface-soft">
+                    {cortesNavegables.length === pointCortes.length
+                      ? `${pointCortes.length} ${pointCortes.length === 1 ? "corte" : "cortes"}`
+                      : `${cortesNavegables.length} de ${pointCortes.length} cortes`}
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
+                  <TextField
+                    label="Buscar por fecha, pieza o estado"
+                    value={corteQuery}
+                    onChange={(event) => { setCorteQuery(event.target.value); setCorteVisible(20); }}
+                  />
+                  <div className="sm:w-56">
+                    <SelectField
+                      label="Estado del corte"
+                      value={corteStatus}
+                      onChange={(value) => { setCorteStatus(value === "cobrado" || value === "anulado" || value === "pendiente_de_cobro" ? value : "todos"); setCorteVisible(20); }}
+                      options={[
+                        { value: "todos", label: "Todos los estados" },
+                        { value: "pendiente_de_cobro", label: "Pendientes de cobro" },
+                        { value: "cobrado", label: "Cobrados" },
+                        { value: "anulado", label: "Anulados o corregidos" },
+                      ]}
+                    />
+                  </div>
+                </div>
+                {cortesNavegables.slice(0, corteVisible).map((corte) => {
                   // Cobro is SEPARATE (#583 code review): every pendiente_de_cobro
                   // corte keeps its payment path (the server only needs the payment's
                   // own month open — later movements never block charging).
                   const undo = corteUndoImpediments(corte, pointOperations, sealedPeriods);
+                  // #620 M3: the cut's pieces read in the row — product, variant
+                  // and count, the same evidence the correction dialog shows.
+                  const piezas = [...(corte.lines ?? [])]
+                    .filter((line) => line.soldQty > 0)
+                    .map((line) => {
+                      const variant = (corte.lines ?? []).length > 0 && line.variantId
+                        ? variantLabelOf(line.productId, line.variantId)
+                        : "";
+                      return `${line.soldQty} ${variant ? `${variant} · ` : ""}${productNameOf(line.productId)}`;
+                    })
+                    .join(", ");
                   return (
-                    <div key={corte.id} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                      <span className="text-on-surface-soft">
-                        {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
-                        <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
-                      </span>
+                    <div key={corte.id} className="grid grid-cols-1 gap-2 border-b border-rule/60 pb-2 text-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
+                      <div className="min-w-0 text-on-surface-soft">
+                        <p>
+                          <span className="font-medium text-on-surface">{corteReferenceById.get(corte.id)}</span> · {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
+                          <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
+                        </p>
+                        {piezas ? <p className="text-xs">{piezas}</p> : null}
+                      </div>
+                      <div className="grid grid-cols-2 items-center gap-2 sm:w-64">
                       {corte.status === "pendiente_de_cobro" ? (
                         <Button
                           size="sm"
+                          className="col-span-2 w-full"
                           onClick={() => {
                             setPayingCorte(corte.id);
                             setPayIntentId(uid());
@@ -1524,25 +1756,37 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         </Button>
                       ) : null}
                       {undo.canUndo ? (
-                        <span className="flex flex-wrap gap-2">
-                          <Button variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
-                            Corregir corte
+                        <span className="col-span-2 grid grid-cols-2 gap-2">
+                          <Button className="w-full" variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
+                            {undo.reductionOnly ? "Corregir corte (sólo reducir)" : "Corregir corte"}
                           </Button>
-                          <Button variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}>
+                          <Button className="w-full" variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}>
                             Anular corte
                           </Button>
                         </span>
                       ) : (
-                        <span className="text-xs text-on-surface-soft">
+                        <span className="col-span-2 text-xs text-on-surface-soft sm:text-right">
                           {undo.reasons[0]}
+                          {corte.status === "cobrado"
+                            ? " Para corregirlo, pide el ajuste desde el cierre de su mes."
+                            : ""}
                           {corte.status === "anulado" && undoMotiveByCorte.get(corte.id)
                             ? ` Motivo: ${undoMotiveByCorte.get(corte.id)}`
                             : ""}
                         </span>
                       )}
+                      </div>
                     </div>
                   );
                 })}
+                {cortesNavegables.length > corteVisible && (
+                  <Button size="sm" variant="ghost" className="w-full" onClick={() => setCorteVisible((v) => v + 40)}>
+                    Cargar más ({cortesNavegables.length - corteVisible} restantes)
+                  </Button>
+                )}
+                {cortesNavegables.length === 0 && (
+                  <p className="text-sm text-on-surface-soft">Sin cortes con esos criterios.</p>
+                )}
               </div>
             ) : <EmptyState title="Todavía no hay cortes" subtitle="Los cortes registrados aparecerán aquí." />
             ) : (
@@ -1651,6 +1895,24 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       </div>
 
       <Dialog
+        open={pendingExit !== null}
+        onClose={() => setPendingExit(null)}
+        title="¿Descartar la captura del corte?"
+        tone="danger"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setPendingExit(null)}>Seguir capturando</Button>
+            <Button variant="danger" onClick={confirmDiscardAndLeave}>Descartar y salir</Button>
+          </>
+        }
+      >
+        <p className="text-sm text-on-surface-soft">
+          Anotaste ventas o bajas de este punto que aún no se registran. Si sales ahora, esa captura se pierde:
+          el corte no se guarda solo. Si tu envío falló, quédate y reintenta — un reintento no cobra dos veces.
+        </p>
+      </Dialog>
+
+      <Dialog
         open={creating}
         onClose={closeCreation}
         title="Nuevo punto de venta"
@@ -1668,6 +1930,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           error={createError ?? undefined}
           value={name}
           onChange={(e) => { setName(e.target.value); setCreateError(null); }}
+          // #612: Enter equivale a la acción principal, con sus mismas guardas
+          // (createPoint no envía un nombre vacío o en curso de guardado).
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void createPoint(); } }}
         />
         <p className="text-xs text-on-surface-soft">
           Para el piloto, el punto vende al nivel Regular y sugiere una comisión del 20%; se confirman en cada corte.
@@ -1770,34 +2035,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <Button variant="ghost" disabled={busy} onClick={() => setEditingPoint(null)}>Cancelar</Button>
             <Button
               disabled={busy || !hasVisibleText(editName) || editName.trim() === editingPoint?.expectedName}
-              onClick={() => {
-                if (!openPoint || editingPoint?.id !== openPoint.id) return;
-                const clean = editName.trim();
-                if (!hasVisibleText(editName) || clean === editingPoint.expectedName) return;
-                setBusy(true);
-                (async () => {
-                  try {
-                    const saved = await renamePoint({
-                      storeId: openPoint.storeId,
-                      pointId: openPoint.id,
-                      expectedName: editingPoint.expectedName,
-                      name: clean,
-                    });
-                    if (!saved) {
-                      setEditError("Otra sesión cambió el nombre. Cierra y vuelve a abrir Editar punto para revisarlo.");
-                      return;
-                    }
-                    toast.success("Punto renombrado.");
-                    setEditingPoint(null);
-                    // #611: same retirement of the reason on the success path.
-                    setEditError(null);
-                  } catch (error) {
-                    setEditError(pointIdentityRefusal(error, "No se pudo renombrar el punto. Intenta de nuevo."));
-                  } finally {
-                    setBusy(false);
-                  }
-                })();
-              }}
+              onClick={renameFromDialog}
             >
               {busy ? "Guardando…" : "Guardar"}
             </Button>
@@ -1811,6 +2049,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           error={editError ?? undefined}
           value={editName}
           onChange={(e) => { setEditName(e.target.value); setEditError(null); }}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); renameFromDialog(); } }}
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
         />
       </Dialog>
@@ -1825,7 +2064,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           ) : (
             <>
               <Button variant="ghost" onClick={() => setAnnulling(null)}>Cancelar</Button>
-              <Button variant="secondary" disabled={busy || !annulMotive.trim()} onClick={() => void confirmAnnul()}>
+              <Button variant="secondary" disabled={busy || !annulEligibility?.canUndo || !annulMotive.trim()} onClick={() => void confirmAnnul()}>
                 Anular corte
               </Button>
             </>
@@ -1842,6 +2081,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             </div>
           ) : (
             <div className="space-y-2">
+              {!annulEligibility?.canUndo && (
+                <p role="status" className="text-sm text-danger">
+                  {(annulEligibility?.reasons ?? ["Este corte ya no se puede anular."]).join(" ")} Cierra este diálogo y revisa el corte en Cortes.
+                </p>
+              )}
               {annulError && <p role="alert" className="text-sm text-danger">{annulError}</p>}
               {/* #594: pieces and amounts of what goes back, before asking why. */}
               <p className="text-sm text-on-surface-soft">
@@ -1852,6 +2096,23 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   ? annulPieces.returns
                   : "Las piezas vendidas y dadas de baja vuelven exactamente como estaban y podrás capturar el corte de nuevo."}
               </p>
+              {annulTarget.lines?.some((line) => line.soldQty > 0) || annulTarget.writeOffs?.some((line) => line.qty > 0) ? (
+                <div>
+                  <p className="text-xs font-semibold text-on-surface">Piezas que regresan al punto</p>
+                  <ul className="mt-1 space-y-1 text-sm text-on-surface-soft">
+                    {(annulTarget.lines ?? []).filter((line) => line.soldQty > 0).map((line, index) => (
+                      <li key={`sold-${index}`}>
+                        {line.soldQty} {line.soldQty === 1 ? "vendida" : "vendidas"} · {line.variantId ? `${variantLabelOf(line.productId, line.variantId)} · ` : ""}{productNameOf(line.productId)}
+                      </li>
+                    ))}
+                    {(annulTarget.writeOffs ?? []).filter((line) => line.qty > 0).map((line, index) => (
+                      <li key={`writeoff-${index}`}>
+                        {line.qty} de baja · {line.variantId ? `${variantLabelOf(line.productId, line.variantId)} · ` : ""}{productNameOf(line.productId)}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               <TextField
                 label="Motivo"
                 placeholder="p. ej. se capturó dos veces"
@@ -1865,6 +2126,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
 
       <Dialog
         open={!!correctTarget}
+        wide
         onClose={() => setCorrecting(null)}
         title="Corregir corte"
         tone="danger"
@@ -1891,6 +2153,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               en un solo paso: la fecha efectiva y la comisión se conservan, el original queda anulado y vinculado.
             </p>
             {reductionOnly && <p className="text-sm">Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.</p>}
+            {/* #620 M1: the corte changed while the operator reviews this
+                capture (a parallel cobro, an anulación) — the reason reads
+                HERE, not only in the row she can no longer see. */}
+            {!correctEligibility?.canUndo && (
+              <p role="status" className="text-sm text-danger">
+                {(correctEligibility?.reasons ?? ["Este corte ya no se puede corregir."]).join(" ")}{" "}
+                Cierra este diálogo y revisa el corte en Cortes.
+              </p>
+            )}
             {correctError && <p role="alert" className="text-sm text-danger">{correctError}</p>}
             {invalidCorrection && <p role="alert" className="text-sm text-danger">Revisa las cantidades. Usa piezas enteras y respeta las cantidades del corte original cuando haya movimientos posteriores.</p>}
             <TextField
@@ -1899,7 +2170,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               value={correctQuery}
               onChange={(e) => setCorrectQuery(e.target.value)}
             />
-            <div className="max-h-80 space-y-1 overflow-y-auto">
+            <div className="max-h-60 space-y-1 overflow-y-auto sm:max-h-80">
               {correctRows
                 .filter((row) => {
                   if (reductionOnly && !originalSaleQty.has(row.key)) return false;
@@ -1908,16 +2179,17 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   return row.label.toLowerCase().includes(needle) || row.entry.productName.toLowerCase().includes(needle);
                 })
                 .map((row) => (
-                  <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
-                      <p className="text-xs text-on-surface-soft">
-                        {reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} />
-                      </p>
-                    </div>
+                  <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-2 border-b border-rule pb-1 last:border-0 sm:grid-cols-[minmax(0,1fr)_7rem]">
+                    <PointRowIdentity
+                      name={row.entry.productName}
+                      variant={row.entry.variantColor ?? undefined}
+                      detail={<>{reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} /></>}
+                    />
                     <div className="w-28">
                       <TextField
                         label="Vendidas"
+                        labelClassName="sr-only"
+                        aria-label={`Vendidas · ${row.entry.productName}${row.entry.variantColor ? ` ${row.entry.variantColor}` : ""}`}
                         inputMode="numeric"
                         placeholder="0"
                         value={correctQtyByRow[row.key] ?? ""}
@@ -1963,7 +2235,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 </Button>}
               </div>
             </div>
-            {correctPlan ? (
+            {/* #620 M2: an INVALID capture paints no summary — "Corregido: 0
+                piezas · neto $0.00" over a refused plan is a lie. */}
+            {correctPlan && !invalidCorrection && correctPlan.errors.length === 0 ? (
               <div className="space-y-1 rounded-xl bg-paper p-3 ring-1 ring-edge text-sm">
                 <p className="text-on-surface-soft">
                   Original: {originalPieces} {originalPieces === 1 ? "pieza" : "piezas"}
@@ -1976,11 +2250,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 <p className="text-xs text-on-surface-soft">
                   Quedan {correctPlan.totals.remainingUnits} {correctPlan.totals.remainingUnits === 1 ? "pieza" : "piezas"} en el punto.
                 </p>
-                {correctPlan.errors.length > 0 ? (
-                  <p className="text-xs text-danger">{correctPlan.errors.join(" ")}</p>
-                ) : null}
               </div>
             ) : null}
+            {/* The plan's own refusal always reads — the summary above only
+                paints over a plan that can be confirmed (#620 M2). */}
+            {correctPlan && correctPlan.errors.length > 0 ? (
+              <p className="text-xs text-danger">{correctPlan.errors.join(" ")}</p>
+            ) : null}
+            {/* #620 M2: zero pieces is the annulment's job — say so instead of
+                leaving a disabled button with no way forward. */}
+            {!invalidCorrection && correctPlan?.errors.length === 0 && correctedPieces === 0 && correctedBajas === 0 && (
+              <p className="text-xs text-on-surface-soft">Para quitar todas las piezas de este corte usa «Anular corte».</p>
+            )}
             <TextField
               label="Motivo de la corrección"
               placeholder="p. ej. eran 2 piezas, no 3"
@@ -2018,10 +2299,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         <div className="max-h-80 space-y-1 overflow-y-auto">
           {withdrawRows.map((row) => (
             <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
-                <p className="text-xs text-on-surface-soft">{row.left} en el punto</p>
-              </div>
+              <PointRowIdentity name={row.productName} variant={row.variantColor} detail={<>{row.left} en el punto</>} />
               <div className="w-24">
                 <TextField
                   label="Piezas"

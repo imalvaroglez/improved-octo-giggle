@@ -2,20 +2,19 @@
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { Button, ToastProvider } from "../../design-system";
-import type { PdfApplyPayload } from "./PurchasePdfImport";
+import { ToastProvider } from "../../design-system";
 import type { Purchase } from "../../types";
 import { PurchaseForm } from "./PurchaseForm";
 import { StalePurchaseError } from "../../app/firebase/firestoreData";
 
-const { upsertPurchase, upsertProduct, receivePurchase, adjustReceivedPurchase, classifyPurchasePayment, pdfPayloads, activeStore, state, createDraftProductsForPurchase } = vi.hoisted(() => ({
+const { upsertPurchase, upsertProduct, receivePurchase, adjustReceivedPurchase, classifyPurchasePayment, openPurchasePdf, activeStore, state, createDraftProductsForPurchase } = vi.hoisted(() => ({
   upsertPurchase: vi.fn().mockResolvedValue(undefined),
   createDraftProductsForPurchase: vi.fn().mockResolvedValue(undefined),
   upsertProduct: vi.fn().mockResolvedValue(undefined),
   receivePurchase: vi.fn().mockResolvedValue("received"),
   adjustReceivedPurchase: vi.fn(),
   classifyPurchasePayment: vi.fn().mockResolvedValue(undefined),
-  pdfPayloads: [] as PdfApplyPayload[],
+  openPurchasePdf: vi.fn(),
   activeStore: { id: "olivia", name: "Olivia", type: "inventory_tiered" as const },
   state: {
     purchases: [] as Purchase[],
@@ -35,9 +34,7 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../app/StoreProvider")>(),
   useStore: () => ({ state, activeStore, upsertPurchase, upsertProduct, receivePurchase, adjustReceivedPurchase, classifyPurchasePayment, createDraftProductsForPurchase, cloud: true }),
 }));
-vi.mock("./PurchasePdfImport", () => ({
-  PurchasePdfImport: ({ onApply }: { onApply: (payload: PdfApplyPayload) => void }) => <Button onClick={() => onApply(pdfPayloads.shift()!)}>Importar PDF de prueba</Button>,
-}));
+vi.mock("../../app/firebase/purchaseDocument", () => ({ openPurchasePdf }));
 
 function purchase(): Purchase {
   return {
@@ -51,7 +48,27 @@ function open(value = purchase()) {
   render(<ToastProvider><PurchaseForm purchase={value} onDone={() => {}} /></ToastProvider>);
 }
 
-beforeEach(() => { createDraftProductsForPurchase.mockClear().mockResolvedValue(undefined); upsertPurchase.mockClear(); upsertProduct.mockReset().mockResolvedValue(undefined); receivePurchase.mockReset().mockResolvedValue("received"); adjustReceivedPurchase.mockReset().mockResolvedValue(undefined); pdfPayloads.length = 0; });
+beforeEach(() => { createDraftProductsForPurchase.mockClear().mockResolvedValue(undefined); upsertPurchase.mockClear(); upsertProduct.mockReset().mockResolvedValue(undefined); receivePurchase.mockReset().mockResolvedValue("received"); adjustReceivedPurchase.mockReset().mockResolvedValue(undefined); openPurchasePdf.mockReset().mockResolvedValue("blob:original"); });
+
+it("starts a manual purchase without offering PDF import", () => {
+  open({ ...purchase(), lines: [], subtotal: 0, totalConfirmed: 0 });
+  expect(screen.getByRole("button", { name: "+ Agregar línea" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Importar pedido (PDF)" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/importa su PDF/)).not.toBeInTheDocument();
+});
+
+it("opens the document for a purchase stored before ticket-level references", async () => {
+  const path = "purchases/olivia/original.pdf";
+  const view = vi.spyOn(window, "open").mockReturnValue(null);
+  try {
+    open({ ...purchase(), origin: "pdf", documentPath: path });
+    fireEvent.click(screen.getByRole("button", { name: "Ver documento original" }));
+    expect(openPurchasePdf).toHaveBeenCalledWith(path);
+    await waitFor(() => expect(view).toHaveBeenCalledWith("blob:original", "_blank"));
+  } finally {
+    view.mockRestore();
+  }
+});
 
 describe("sale expenses and post-reception adjustments (FER-02)", () => {
   function receivedPurchase(): Purchase {
@@ -242,22 +259,38 @@ describe("purchase amount entry", () => {
     expect(screen.getByLabelText("Costo unitario")).toHaveValue("16.45");
   });
 
-  it("keeps both PDFs and their line-to-ticket relationship when importing a second ticket", async () => {
-    pdfPayloads.push({ supplierOrder: "PDF-A", supplierCandidate: "Proveedor A", total: 20, fingerprint: "a".repeat(64), documentPath: "private/pdf-a.pdf", lines: [{ productId: "", name: "Primero", quantity: 2, unitCost: 10 }] });
-    pdfPayloads.push({ supplierOrder: "PDF-B", supplierCandidate: "Proveedor B", total: 15, fingerprint: "b".repeat(64), documentPath: "private/pdf-b.pdf", lines: [{ productId: "", name: "Segundo", quantity: 3, unitCost: 5 }] });
-    open({ ...purchase(), lines: [], subtotal: 0, totalConfirmed: 0 });
-    fireEvent.click(screen.getByRole("button", { name: "Importar PDF de prueba" }));
-    fireEvent.click(screen.getByRole("button", { name: "+ Agregar ticket" }));
-    fireEvent.click(screen.getByRole("button", { name: "Importar PDF de prueba" }));
-    fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
-    await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
-    const saved = upsertPurchase.mock.calls[0][0] as Purchase;
-    expect(saved.lines.map((line) => line.name)).toEqual(["Primero", "Segundo"]);
-    expect(saved.tickets!.map((ticket) => ticket.folio)).toEqual(["PDF-A", "PDF-B"]);
-    expect(saved.tickets!.map((ticket) => ticket.documentPath)).toEqual(["private/pdf-a.pdf", "private/pdf-b.pdf"]);
-    expect(saved.lines.map((line) => line.ticketId)).toEqual(saved.tickets!.map((ticket) => ticket.id));
-    expect(saved.totalConfirmed).toBe(35);
+  it("opens historical ticket PDFs and preserves their line associations when saving", async () => {
+    const paths = ["purchases/olivia/pdf-a.pdf", "purchases/olivia/pdf-b.pdf"];
+    const value: Purchase = {
+      ...purchase(), origin: "pdf", subtotal: 35, totalConfirmed: 35,
+      tickets: [
+        { id: "a", folio: "PDF-A", totalConfirmed: 20, documentPath: paths[0], documentFingerprint: "a".repeat(64) },
+        { id: "b", folio: "PDF-B", totalConfirmed: 15, documentPath: paths[1], documentFingerprint: "b".repeat(64) },
+      ],
+      lines: [
+        { lineId: "first", ticketId: "a", productId: "", name: "Primero", quantity: 2, unitCost: 10 },
+        { lineId: "second", ticketId: "b", productId: "", name: "Segundo", quantity: 3, unitCost: 5 },
+      ],
+    };
+    const view = vi.spyOn(window, "open").mockReturnValue(null);
+    try {
+      open(value);
+      fireEvent.click(screen.getByRole("button", { name: "Ver documento original" }));
+      fireEvent.click(screen.getByRole("tab", { name: /#PDF-B/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Ver documento original" }));
+      expect(openPurchasePdf.mock.calls).toEqual(paths.map((path) => [path]));
+      await waitFor(() => expect(view).toHaveBeenCalledTimes(2));
+      fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
+      await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
+      const saved = upsertPurchase.mock.calls[0][0] as Purchase;
+      expect(saved.lines.map((line) => [line.name, line.ticketId])).toEqual([["Primero", "a"], ["Segundo", "b"]]);
+      expect(saved.tickets).toMatchObject(value.tickets!);
+      expect(saved.totalConfirmed).toBe(35);
+    } finally {
+      view.mockRestore();
+    }
   });
+
   it("interprets each supplier ticket independently without overwriting the others", async () => {
     const value: Purchase = {
       ...purchase(), totalConfirmed: 70,
@@ -352,12 +385,11 @@ describe("ticket capture and journey review (#206)", () => {
   });
 });
 
-it("importing a new ticket preserves invalid text in the previous ticket", async () => {
+it("capturing a new ticket preserves invalid text in the previous ticket", async () => {
   open();
   fireEvent.change(screen.getByLabelText("Total pagado", { exact: true }), { target: { value: "" } });
   fireEvent.click(screen.getByRole("button", { name: "+ Agregar ticket" }));
-  pdfPayloads.push({ supplierOrder: "PDF-NEW", total: 15, lines: [{ productId: "ring", name: "PDF piece", quantity: 3, unitCost: 5 }] });
-  fireEvent.click(screen.getByRole("button", { name: "Importar PDF de prueba" }));
+  fireEvent.change(screen.getByLabelText("Total pagado", { exact: true }), { target: { value: "15" } });
   expect(screen.getByLabelText("Total pagado", { exact: true })).toHaveValue("15");
   fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
   expect(upsertPurchase).not.toHaveBeenCalled();
@@ -511,7 +543,13 @@ describe("#373 revisión de compras en el formulario", () => {
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     await waitFor(() => expect(upsertPurchase).toHaveBeenCalledTimes(2));
     expect(upsertPurchase.mock.calls[1][1]).toBe(1); // la revisión viva del primer guardado
-    expect(await screen.findByText("Borrador guardado.")).toBeVisible();
+    // #550: el aviso vive 3.5 s (Toast.push) y se DESMONTA por temporizador.
+    // findByText resolvía con el <span> justo cuando ese temporizador lo
+    // desmontaba y el toBeVisible posterior leía una referencia separada del
+    // documento («not in the document»). Presencia+visibilidad en UN solo
+    // paso: si la lectura cae en el desmonte, waitFor reintenta la aserción
+    // completa en vez de leer la referencia muerta.
+    await waitFor(() => expect(screen.getByText("Borrador guardado.")).toBeVisible());
   });
 });
 
@@ -593,7 +631,119 @@ describe("#279 QA (MAYOR-2/3) — forma de pago honesta y clasificable", () => {
     fireEvent.change(select, { target: { value: "credit_card" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar forma de pago" }));
     await waitFor(() => expect(classifyPurchasePayment).toHaveBeenCalledTimes(1));
-    expect(classifyPurchasePayment.mock.calls[0][1]).toBe("credit_card");
+    expect(classifyPurchasePayment.mock.calls[0][1]).toMatchObject({ paymentMethod: "credit_card", ticketPaymentMethods: { "ticket:purchase": "credit_card" } });
     expect(await screen.findByText("Forma de pago guardada.")).toBeTruthy();
+  });
+});
+
+describe("#558 — forma de pago por ticket de surtido", () => {
+  function multiTicketPurchase(): Purchase {
+    return {
+      ...purchase(),
+      tickets: [
+        { id: "tk1", totalConfirmed: 180 },
+        { id: "tk2", totalConfirmed: 450 },
+      ],
+      lines: [
+        { lineId: "l1", ticketId: "tk1", productId: "ring", name: "Pieza uno", quantity: 2, unitCost: 90 },
+        { lineId: "l2", ticketId: "tk2", productId: "ring", name: "Pieza dos", quantity: 3, unitCost: 150 },
+      ],
+      subtotal: 630, totalConfirmed: 630,
+    };
+  }
+
+  it("cada ticket captura su forma de pago y la conserva al cambiar de ticket; el guardado clasifica por ticket", async () => {
+    upsertPurchase.mockResolvedValueOnce(undefined);
+    open(multiTicketPurchase());
+    const select = screen.getByLabelText("Forma de pago") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "cash" } });
+    // Cambia al segundo ticket: la primera selección permanece.
+    fireEvent.click(screen.getByRole("tab", { name: /Ticket 2/ }));
+    const second = screen.getByLabelText("Forma de pago") as HTMLSelectElement;
+    fireEvent.change(second, { target: { value: "credit_card" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
+    await waitFor(() => expect(upsertPurchase).toHaveBeenCalledTimes(1));
+    const saved = upsertPurchase.mock.calls[0][0] as Purchase;
+    expect(saved.tickets?.map((ticket) => ticket.paymentMethod)).toEqual(["cash", "credit_card"]);
+    // Métodos mixtos: el nivel compra no afirma una sola forma.
+    expect(saved.paymentMethod).toBeUndefined();
+  });
+
+  it("todos los tickets con la misma forma espejan el nivel de compra (compatibilidad con sugerencia)", async () => {
+    upsertPurchase.mockResolvedValueOnce(undefined);
+    open(multiTicketPurchase());
+    fireEvent.change(screen.getByLabelText("Forma de pago"), { target: { value: "cash" } });
+    fireEvent.click(screen.getByRole("tab", { name: /Ticket 2/ }));
+    fireEvent.change(screen.getByLabelText("Forma de pago"), { target: { value: "cash" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
+    await waitFor(() => expect(upsertPurchase).toHaveBeenCalledTimes(1));
+    const saved = upsertPurchase.mock.calls[0][0] as Purchase;
+    expect(saved.tickets?.every((ticket) => ticket.paymentMethod === "cash")).toBe(true);
+    expect(saved.paymentMethod).toBe("cash");
+  });
+
+  it("la revisión muestra la forma de cada ticket y nombra la pendiente", () => {
+    open(multiTicketPurchase());
+    fireEvent.change(screen.getByLabelText("Forma de pago"), { target: { value: "cash" } });
+    fireEvent.click(screen.getByRole("button", { name: "Revisar toda la compra" }));
+    expect(screen.getAllByText("Efectivo").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Pendiente de clasificar").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("una compra RECIBIDA corrige la clasificación por ticket sin tocar el inventario", async () => {
+    classifyPurchasePayment.mockClear().mockResolvedValueOnce({ ...purchase(), revision: 2 });
+    const received = {
+      ...multiTicketPurchase(),
+      status: "received" as const,
+      receivedAt: "2026-11-01T12:00:00Z",
+      costingMethod: "latest_purchase" as const,
+      costAllocations: [
+        { lineId: "l1", merchandiseCents: 18000, supplierAdjustmentCents: 0, sourcingExpenseCents: 0, totalCents: 18000 },
+        { lineId: "l2", merchandiseCents: 45000, supplierAdjustmentCents: 0, sourcingExpenseCents: 0, totalCents: 45000 },
+      ],
+    };
+    open(received);
+    fireEvent.change(screen.getByLabelText(/Forma de pago/), { target: { value: "credit_card" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar forma de pago" }));
+    await waitFor(() => expect(classifyPurchasePayment).toHaveBeenCalledTimes(1));
+    const [argPurchase, classification] = classifyPurchasePayment.mock.calls[0];
+    expect(argPurchase.status).toBe("received");
+    // Overlay: sólo el ticket reclassificado; tk2 sin entrada sigue pendiente.
+    expect(classification.ticketPaymentMethods).toEqual({ tk1: "credit_card" });
+    expect(classification.paymentMethod).toBeUndefined(); // mixto: tk2 sigue pendiente
+    expect(await screen.findByText("Forma de pago guardada.")).toBeTruthy();
+    expect(receivePurchase).not.toHaveBeenCalled();
+  });
+
+  it("la compra histórica a nivel compra se identifica como tal en la ficha recibida", () => {
+    const legacy = {
+      ...purchase(),
+      status: "received" as const,
+      receivedAt: "2026-11-01T12:00:00Z",
+      paymentMethod: "cash" as const,
+      tickets: [{ id: "tk1", totalConfirmed: 65.8 }, { id: "tk2", totalConfirmed: 65.8 }],
+    };
+    open(legacy);
+    expect(screen.getByText(/clasificada históricamente como Efectivo \(toda la compra\)/)).toBeTruthy();
+  });
+
+  it("un conflicto de revisión al corregir muestra el aviso y preserva la captura", async () => {
+    classifyPurchasePayment.mockClear().mockRejectedValueOnce(new StalePurchaseError());
+    const received = {
+      ...multiTicketPurchase(),
+      status: "received" as const,
+      receivedAt: "2026-11-01T12:00:00Z",
+      costingMethod: "latest_purchase" as const,
+      costAllocations: [
+        { lineId: "l1", merchandiseCents: 18000, supplierAdjustmentCents: 0, sourcingExpenseCents: 0, totalCents: 18000 },
+        { lineId: "l2", merchandiseCents: 45000, supplierAdjustmentCents: 0, sourcingExpenseCents: 0, totalCents: 45000 },
+      ],
+    };
+    open(received);
+    fireEvent.change(screen.getByLabelText(/Forma de pago/), { target: { value: "cash" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar forma de pago" }));
+    expect(await screen.findByText(/cambió en otra pestaña o dispositivo/i)).toBeTruthy();
+    // La captura sobrevive: el selector conserva la elección hecha.
+    expect((screen.getByLabelText(/Forma de pago/) as HTMLSelectElement).value).toBe("cash");
   });
 });

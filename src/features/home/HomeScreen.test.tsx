@@ -355,8 +355,10 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
     // The canonical order updates (an abono landed elsewhere / sync arrived).
     mocks.state = { ...state, orders: [{ ...order, paymentsReceivedCents: 70000 }] };
     view.rerender(<Wrapper><HomeScreen /></Wrapper>);
-    expect(screen.getByText("$700.00")).toBeTruthy(); // Recibido canónico
-    expect(screen.getByText("$300.00")).toBeTruthy(); // Saldo recalculado
+    // #665: la tarjeta de Inicio también muestra Recibido/Saldo — misma
+    // cifra canónica en tarjeta y hoja.
+    expect(screen.getAllByText("$700.00").length).toBeGreaterThanOrEqual(1); // Recibido canónico
+    expect(screen.getAllByText("$300.00").length).toBeGreaterThanOrEqual(1); // Saldo recalculado
 
     // If the order leaves the current store context, the sheet closes.
     mocks.state = { ...state, orders: [] };
@@ -505,7 +507,7 @@ describe("#539 Inicio → pedido exacto y «Preparar» con confirmación", () =>
     const openCard = await screen.findByRole("button", { name: /Aro luna/ });
     fireEvent.click(openCard);
     expect(navigateMock).toHaveBeenCalledTimes(1);
-    expect(navigateMock).toHaveBeenCalledWith("/pedidos/ord-539");
+    expect(navigateMock).toHaveBeenCalledWith("/pedidos/ord-539/ver"); // #668: consulta sin edición
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
   });
 
@@ -528,7 +530,7 @@ describe("#539 Inicio → pedido exacto y «Preparar» con confirmación", () =>
     // QA minor 2: the money half looked tappable and did nothing.
     fireEvent.click(screen.getByText("Saldo"));
     expect(navigateMock).toHaveBeenCalledTimes(1);
-    expect(navigateMock).toHaveBeenCalledWith("/pedidos/ord-539");
+    expect(navigateMock).toHaveBeenCalledWith("/pedidos/ord-539/ver"); // #668: consulta sin edición
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -642,5 +644,30 @@ describe("#539 Inicio → pedido exacto y «Preparar» con confirmación", () =>
     await screen.findByRole("button", { name: "Preparar" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
+  });
+});
+
+describe("#665 — Inicio prioriza la atención y conserva el resumen financiero", () => {
+  it("«Pedidos activos» con su cifra identificada aparece ANTES que la información financiera de fondo", () => {
+    const state = fixtureState();
+    mocks.state = state;
+    render(<ToastProvider><HomeScreen /></ToastProvider>);
+    const pedidos = screen.getByText("Pedidos activos");
+    const financiera = screen.getByText("Falta cobrar");
+    expect(pedidos.compareDocumentPosition(financiera) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // La cifra del contador queda asociada al encabezado (legible, no adorno tenue).
+    const header = pedidos.closest("div")!;
+    expect(header.textContent ?? "").toMatch(/\d/);
+  });
+
+  it("la tarjeta del pedido muestra Total, Pagado y Saldo con los mismos nombres y valores que Pedidos", () => {
+    const state = fixtureState();
+    mocks.state = state;
+    render(<ToastProvider><HomeScreen /></ToastProvider>);
+    // Pedido confirmado de Olivia (activo): las tres cifras por tarjeta.
+    const labels = screen.getAllByText("Total").length;
+    expect(labels).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Pagado|Recibido/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Saldo|A favor/).length).toBeGreaterThanOrEqual(1);
   });
 });
