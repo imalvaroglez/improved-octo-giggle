@@ -531,7 +531,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       details.collections.push({
         date: op.date,
         kind: "collection",
-        reference: op.id,
+        reference: `Cobro en ${pointNameOf(op.pointId) ?? "punto"} · ${op.date}`,
         sourceId: op.id,
         collectionMethod: op.method,
         concept: `${COLLECTION_GROUP_LABELS.cobros_de_puntos} · ${METHOD_LABEL[op.method ?? ""] ?? ""}`.trim(),

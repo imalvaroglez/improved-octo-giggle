@@ -472,6 +472,17 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
     expect(mocks.authorizeMonthlyClose.mock.calls[0][1]).toBe(reviewed);
   });
 
+  it("el detalle de ventas usa una referencia legible y oculta IDs internos de cortes", async () => {
+    asOwnerOfLastMonth([lastMonthCut("corte_id_interno_123")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());
+    fireEvent.click(screen.getByText("Ventas de productos entregados").closest("button")!);
+    const detail = await screen.findByRole("dialog");
+    expect(within(detail).getByText(/Corte del/)).toBeInTheDocument();
+    expect(within(detail).queryByText(/corte_id_interno_123/)).toBeNull();
+    expect(within(detail).getByLabelText(/Buscar por folio/)).toBeInTheDocument();
+  });
+
   it("si cambió un corte o cobro del periodo, cierra la confirmación y lo anuncia para revisar los importes", async () => {
     asOwnerOfLastMonth([lastMonthCut("corte_nov_a")]);
     mocks.authorizeMonthlyClose.mockRejectedValueOnce(Object.assign(
@@ -560,6 +571,24 @@ describe("#458 r2 — sellados y divergencia", () => {
     expect(screen.getAllByText("$500.00").length).toBeGreaterThanOrEqual(1); // sellado (héroe y fila)
     expect(screen.getByText(/difiere del periodo sellado/)).toBeTruthy();
 
+  });
+
+  it("#620 (QA): la regla de la versión sellada se lee UNA sola vez y los botones de mes miden ≥40 px", async () => {
+    mocks.draftOwnerId = "u_owner";
+    mocks.loadLatestClose.mockReset().mockResolvedValue({
+      id: "s1__prev__v1", storeId: "s1", period: "prev", version: 1,
+      authorizedByUid: "u_owner", authorizedAt: "2026-12-02T10:00:00.000Z",
+      totals: { salesCents: 100000, costCents: 40000, expensesCents: 10000, operatingResultCents: 50000, collectionsCents: 0 },
+    });
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    const prev = await screen.findByRole("button", { name: "Mes anterior" });
+    // El control se sirve con objetivo táctil cómodo (ancho mínimo 40 px).
+    expect(prev.className).toContain("min-w-10");
+    fireEvent.click(prev);
+    await waitFor(() => expect(screen.getByText(/Autorizado por/)).toBeTruthy());
+    // La regla «nueva versión (#202), nunca editan ésta» aparece UNA vez (la
+    // advertencia de divergencia ya no la repite).
+    expect(screen.getAllByText(/nunca editan ésta/)).toHaveLength(1);
   });
 });
 
