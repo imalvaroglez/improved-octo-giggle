@@ -91,7 +91,7 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
   }
 
   return (
-    <Sheet open={open} onClose={onClose} title="Entrega del pedido">
+    <Sheet open={open} onClose={onClose} title="Entrega del pedido" className="md:!w-full md:!max-w-2xl">
       <div className="space-y-4">
         <div className="grid grid-cols-3 gap-3">
           <StatRow label="Piezas del pedido">{orderedPieces}</StatRow>

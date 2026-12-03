@@ -22,7 +22,8 @@ describe("Affordances de botones y tarjetas (#667)", () => {
     render(<Card onClick={() => {}} keyboardActionLabel="Abrir tarjeta"><button>Acción</button></Card>);
     const card = screen.getByRole("button", { name: "Abrir tarjeta" }).parentElement!;
     expect(card.className).toContain("cursor-pointer");
-    expect(card.className).toContain("has-[:focus-visible]:outline");
+    expect(card.className).toContain("has-[>button.sr-only:focus-visible]:outline");
+    expect(card.className).not.toContain("has-[:focus-visible]:outline");
     expect(card.className).not.toContain("focus-within:outline");
     expect(screen.getByRole("button", { name: "Abrir tarjeta" })).toBeTruthy();
   });

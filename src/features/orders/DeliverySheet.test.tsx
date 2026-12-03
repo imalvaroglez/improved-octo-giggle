@@ -178,6 +178,7 @@ describe("DeliverySheet (#333)", () => {
 describe("DeliverySheet geometría (#667)", () => {
   it("«Registrar entrega» es de ancho completo en móvil y proporcional en escritorio", () => {
     renderSheet();
+    expect(screen.getByRole("dialog", { name: "Entrega del pedido" }).className).toContain("md:!max-w-2xl");
     const registrar = screen.getByRole("button", { name: "Registrar entrega" });
     expect(registrar.className).toContain("w-full");
     expect(registrar.className).toContain("sm:w-auto");
