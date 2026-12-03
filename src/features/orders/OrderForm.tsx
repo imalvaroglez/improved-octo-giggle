@@ -870,7 +870,7 @@ export function OrderForm({
   }
 
   return (
-    <div className="space-y-6 pb-8">
+    <div className="mx-auto w-full max-w-5xl space-y-6 pb-8">
       <fieldset disabled={saving} className="space-y-6">
       {conflictingDraft && (
         <div className="rounded-lg bg-warning/10 p-3 space-y-3">

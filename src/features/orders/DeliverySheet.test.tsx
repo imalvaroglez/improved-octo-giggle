@@ -181,5 +181,7 @@ describe("DeliverySheet geometría (#667)", () => {
     const registrar = screen.getByRole("button", { name: "Registrar entrega" });
     expect(registrar.className).toContain("w-full");
     expect(registrar.className).toContain("sm:w-auto");
+    expect(registrar.parentElement?.className).toContain("flex");
+    expect(registrar.parentElement?.className).toContain("justify-end");
   });
 });

@@ -31,7 +31,7 @@ export function Card({
       role={onClick && !keyboardActionOwned ? "button" : undefined}
       tabIndex={onClick && !keyboardActionOwned ? 0 : undefined}
       className={`bg-surface text-on-surface rounded-card ring-1 ring-edge shadow-card p-4 ${
-        interactive || onClick ? `cursor-pointer active:scale-[0.99] hover:shadow-lift transition-all ${keyboardActionOwned ? "focus-within:outline-solid focus-within:outline-2 focus-within:outline-terracotta" : "focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta"}` : "transition-shadow"
+        interactive || onClick ? `cursor-pointer active:scale-[0.99] hover:shadow-lift transition-all ${keyboardActionOwned ? "has-[:focus-visible]:outline-solid has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-terracotta" : "focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta"}` : "transition-shadow"
       } ${className}`}
     >
       {keyboardActionLabel && onClick && (

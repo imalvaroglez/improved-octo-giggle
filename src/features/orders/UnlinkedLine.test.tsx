@@ -55,6 +55,11 @@ beforeEach(() => {
 });
 
 describe("#421 renglón sin ficha en el editor de pedidos", () => {
+  it("mantiene el formulario dentro del ancho estándar de diseño", () => {
+    const view = renderForm();
+    expect(view.container.querySelector(".max-w-5xl")).toBeTruthy();
+  });
+
   it("muestra el aviso «No aparta existencias» junto al artículo sin vincular", async () => {
     renderForm();
     expect(await screen.findByText(/No aparta existencias/i)).toBeTruthy();

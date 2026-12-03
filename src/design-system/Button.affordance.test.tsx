@@ -12,17 +12,19 @@ describe("Affordances de botones y tarjetas (#667)", () => {
   it("Button e IconButton comunican el cursor de mano", () => {
     render(<Button>Preparar</Button>);
     expect(screen.getByRole("button", { name: "Preparar" }).className).toContain("cursor-pointer");
+    expect(screen.getByRole("button", { name: "Preparar" }).className).toContain("focus-visible:outline");
     render(<IconButton aria-label="Cerrar">×</IconButton>);
     expect(screen.getByRole("button", { name: "Cerrar" }).className).toContain("cursor-pointer");
+    expect(screen.getByRole("button", { name: "Cerrar" }).className).toContain("focus-visible:outline");
   });
 
   it("una tarjeta accionable muestra foco visible que abarca la superficie", () => {
-    render(<Card onClick={() => {}}>Tocable</Card>);
-    const card = screen.getByText("Tocable").closest("div")!;
+    render(<Card onClick={() => {}} keyboardActionLabel="Abrir tarjeta"><button>Acción</button></Card>);
+    const card = screen.getByRole("button", { name: "Abrir tarjeta" }).parentElement!;
     expect(card.className).toContain("cursor-pointer");
-    expect(card.className).toContain("focus-visible:outline");
-    expect(card).toHaveAttribute("role", "button");
-    expect(card).toHaveAttribute("tabindex", "0");
+    expect(card.className).toContain("has-[:focus-visible]:outline");
+    expect(card.className).not.toContain("focus-within:outline");
+    expect(screen.getByRole("button", { name: "Abrir tarjeta" })).toBeTruthy();
   });
 
   it.each(["Enter", " "])("una tarjeta accionable se puede activar con %s", (key) => {
