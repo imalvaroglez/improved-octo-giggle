@@ -40,6 +40,7 @@ import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, 
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { buildProfitDistributionDoc, type ProfitDistributionDoc } from "../../lib/profitDistribution";
+import type { CloseAdjustmentDoc } from "../../lib/closeAdjustments";
 import {
   INHERITED_DEPOSIT_PAYMENT_ID,
   docReceivedCents,
@@ -538,6 +539,13 @@ export async function loadClosesForStore(storeId: string): Promise<Array<CloseSn
   return snap.docs
     .map((d) => ({ ...(d.data() as CloseSnapshotDoc), id: d.id }))
     .sort((a, b) => (a.period < b.period ? -1 : a.period > b.period ? 1 : (a.version ?? 0) - (b.version ?? 0)));
+}
+
+/** #202: read the store-scoped, append-only correction trail for close review. */
+export async function loadCloseAdjustmentsForStore(storeId: string): Promise<CloseAdjustmentDoc[]> {
+  const { db } = getFirebase();
+  const snap = await getDocs(query(collection(db, "closeAdjustments"), where("storeId", "==", storeId)));
+  return snap.docs.map((entry) => ({ ...(entry.data() as CloseAdjustmentDoc), id: entry.id }));
 }
 
 /** #459: the period's authorized profit distributions (history + cap). */

@@ -20,7 +20,8 @@ const mocks = vi.hoisted(() => ({
   activeStore: { id: "s1", name: "Tienda", type: "inventory_tiered" },
   loadOrderPaymentsDocs: vi.fn(),
   draftOwnerId: undefined as string | undefined,
-  loadLatestClose: vi.fn(async () => null as unknown),
+  loadLatestClose: vi.fn(async (_storeId: string, _period: string) => null as unknown),
+  loadCloseAdjustmentsForStore: vi.fn(async () => [] as unknown[]),
   loadCloseReconciliation: vi.fn(async () => null as unknown),
   loadStoreProfitDistributions: vi.fn(async () => [] as unknown),
   saveCloseReconciliation: vi.fn(async (doc_: unknown) => doc_),
@@ -30,6 +31,7 @@ vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ state: mocks.stat
 vi.mock("../../app/firebase/firestoreData", () => ({
   loadOrderPaymentsDocs: mocks.loadOrderPaymentsDocs,
   loadLatestClose: mocks.loadLatestClose,
+  loadCloseAdjustmentsForStore: mocks.loadCloseAdjustmentsForStore,
   authorizeMonthlyClose: mocks.authorizeMonthlyClose,
   loadCloseReconciliation: mocks.loadCloseReconciliation,
   saveCloseReconciliation: mocks.saveCloseReconciliation,
@@ -78,6 +80,7 @@ beforeEach(() => {
   mocks.state.points = [];
   mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue(payments);
   mocks.loadLatestClose.mockReset().mockResolvedValue(null);
+  mocks.loadCloseAdjustmentsForStore.mockReset().mockResolvedValue([]);
   mocks.loadCloseReconciliation.mockReset().mockResolvedValue(null);
   mocks.loadStoreProfitDistributions.mockReset().mockResolvedValue([]);
   mocks.saveCloseReconciliation.mockReset().mockImplementation(async (doc_: unknown) => doc_);
@@ -113,6 +116,25 @@ describe("MonthlyCloseScreen (vista previa, solo lectura)", () => {
     expect(cobrosCard?.textContent).toContain("no disponibles");
     // Las ventas no dependen de los cobros: siguen mostrándose.
     expect(screen.getByText("$500.00")).toBeTruthy();
+  });
+
+  it("una falla de cobros impide cerrar como integro un mes ya terminado", async () => {
+    mocks.loadOrderPaymentsDocs.mockReset().mockRejectedValue(new Error("offline"));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText(/No se pudieron cargar los cobros/i);
+    fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+    await waitFor(() => expect(screen.getByText(/No se pudieron verificar los cobros del periodo/)).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /^Cerrar / })).toBeNull();
+    expect(screen.queryByText(/Periodo íntegro y verificado/)).toBeNull();
+  });
+
+  it("una falla al cargar ajustes también impide cerrar como integro", async () => {
+    mocks.loadCloseAdjustmentsForStore.mockReset().mockRejectedValue(new Error("offline"));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText(/No se pudieron verificar los ajustes pendientes/i);
+    fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+    await waitFor(() => expect(screen.getByText(/No se pudieron verificar las correcciones pendientes del periodo/)).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /^Cerrar / })).toBeNull();
   });
 
   it("navega al mes anterior y muestra el anticipo cobrado allí", async () => {
@@ -596,6 +618,35 @@ describe("#631 — conciliación de cobros por medio", () => {
 });
 
 describe("#458 r2 — sellados y divergencia", () => {
+  it("muestra el ajuste pendiente con su impacto y lleva al cierre de origen", async () => {
+    const prevMonth = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City", year: "numeric", month: "2-digit" })
+      .format(new Date(new Date(currentMonthIso(1)).getTime() - 15 * 24 * 60 * 60 * 1000));
+    mocks.loadCloseAdjustmentsForStore.mockResolvedValue([{
+      id: "adjustment-pending", storeId: "s1", originCloseId: `s1__${prevMonth}__v1`, appliesTo: currentMonthIso(1).slice(0, 7),
+      differenceCents: -20000, kind: "pending", confirmed: false, createdBy: "u_owner", createdAt: "2026-12-01T00:00:00.000Z",
+    }]);
+    mocks.loadLatestClose.mockImplementation(async (_storeId, period) => period === prevMonth ? ({
+      id: `s1__${prevMonth}__v1`, storeId: "s1", period, version: 1,
+      authorizedByUid: "u_owner", authorizedAt: "2026-12-01T00:00:00.000Z", totals: { operatingResultCents: 30000 },
+    }) : null);
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    expect(await screen.findByText(/Ajuste pendiente de aplicar/)).toBeTruthy();
+    expect(screen.getByText("−$200.00")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Ver cierre de/ }));
+    expect(await screen.findByText(/pendiente\(s\) de aplicar desde este periodo/)).toBeTruthy();
+  });
+
+  it("avisa si cambian los cobros aunque el resultado operativo siga igual", async () => {
+    mocks.loadLatestClose.mockReset().mockResolvedValue({
+      id: "s1__prev__v1", storeId: "s1", period: "prev", version: 1,
+      authorizedByUid: "u_owner", authorizedAt: "2026-12-02T10:00:00.000Z",
+      totals: { salesCents: 50000, costCents: 20000, expensesCents: 0, operatingResultCents: 30000, collectionsCents: 0 },
+    });
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    await waitFor(() => expect(screen.getByText(/Los datos actuales del periodo difieren/)).toBeTruthy());
+  });
+
   it("no declara íntegro ni habilita cerrar mientras los cobros del periodo siguen cargando", async () => {
     mocks.draftOwnerId = "u_owner";
     (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
@@ -624,7 +675,7 @@ describe("#458 r2 — sellados y divergencia", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
     await waitFor(() => expect(screen.getByText(/Resultado sellado/)).toBeTruthy());
     expect(screen.getAllByText("$500.00").length).toBeGreaterThanOrEqual(1); // sellado (héroe y fila)
-    expect(screen.getByText(/difiere del periodo sellado/)).toBeTruthy();
+    expect(screen.getByText(/Los datos actuales del periodo difieren de esta versión sellada/)).toBeTruthy();
 
   });
 

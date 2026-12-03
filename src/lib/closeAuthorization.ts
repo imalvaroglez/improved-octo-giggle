@@ -50,6 +50,9 @@ export function closeStatus(input: {
   close: MonthlyClose;
   existing?: ExistingClose;
   activationDate?: string;
+  /** Failed payment evidence read means the collection total is incomplete. */
+  paymentsFailed?: boolean;
+  adjustmentsFailed?: boolean;
   /** #631 r2: a SAVED collections reconciliation whose source fingerprint no
    * longer matches the live origins — the verification is stale and must be
    * redone before the period can be declared íntegro. */
@@ -92,6 +95,12 @@ export function closeStatus(input: {
   }
 
   const impediments: CloseImpediment[] = [];
+  if (input.paymentsFailed) {
+    impediments.push({ reason: "No se pudieron verificar los cobros del periodo" });
+  }
+  if (input.adjustmentsFailed) {
+    impediments.push({ reason: "No se pudieron verificar las correcciones pendientes del periodo" });
+  }
   const c = close.coverage;
   if (c.deliveredWithoutDate.length > 0) {
     impediments.push({ reason: `Faltan fechas de entrega verificables que podrían afectar ${monthName}`, queue: "pedidos" });

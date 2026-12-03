@@ -4,6 +4,19 @@
 
 export type CloseMonth = { year: number; month: number };
 
+/** Stored correction record. Pending records do not change any close totals. */
+export type CloseAdjustmentDoc = {
+  id: string;
+  storeId: string;
+  originCloseId: string;
+  appliesTo?: string;
+  differenceCents: number;
+  kind: "apply" | "pending";
+  confirmed: boolean;
+  createdBy: string;
+  createdAt: string;
+};
+
 export type CloseIdentity = {
   storeId: string;
   ownerUid: string;

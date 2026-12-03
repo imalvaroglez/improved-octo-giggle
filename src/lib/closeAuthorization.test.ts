@@ -63,6 +63,20 @@ describe("closeStatus (#458)", () => {
     expect(status.impediments.map((i) => i.reason)).toContain("Hay cobros sin fecha que podrían pertenecer a noviembre");
   });
 
+  it("cobros no disponibles por falla de carga impiden declarar integro el periodo", () => {
+    const status = closeStatus({ month: NOV, today: "2026-12-01", close: baseClose(), paymentsFailed: true });
+    expect(status.state).toBe("en_revision");
+    expect(status.canClose).toBe(false);
+    expect(status.impediments.map((i) => i.reason)).toContain("No se pudieron verificar los cobros del periodo");
+  });
+
+  it("no cierra con integridad cuando no se pudieron leer ajustes inmutables", () => {
+    const status = closeStatus({ month: NOV, today: "2026-12-01", close: baseClose(), adjustmentsFailed: true });
+    expect(status.state).toBe("en_revision");
+    expect(status.canClose).toBe(false);
+    expect(status.impediments.map((i) => i.reason)).toContain("No se pudieron verificar las correcciones pendientes del periodo");
+  });
+
   it("mes YA cerrado: estado Cerrado — la versión autorizada manda", () => {
     const status = closeStatus({
       month: NOV, today: "2026-12-05", close: baseClose(),

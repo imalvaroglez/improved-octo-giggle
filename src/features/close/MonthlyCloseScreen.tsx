@@ -4,6 +4,7 @@ import { navigate } from "../../lib/router";
 import {
   authorizeMonthlyClose,
   loadCloseReconciliation,
+  loadCloseAdjustmentsForStore,
   loadStoreProfitDistributions,
   loadLatestClose,
   loadOrderPaymentsDocs,
@@ -17,12 +18,13 @@ import {
   type PriorDistributionTransfer,
 } from "../../lib/collectionReconciliation";
 import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
+import type { CloseAdjustmentDoc } from "../../lib/closeAdjustments";
 import { parseAmount } from "../../lib/money";
 import { uid } from "../../lib/ids";
 import { formatDate, todayIso } from "../../lib/dates";
 import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth } from "../../lib/monthlyClose";
 import { pendingQueues, type Queue } from "../../lib/closeQueues";
-import { buildCloseSnapshot, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import { buildCloseSnapshot, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, snapshotFingerprint, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { Dialog } from "../../design-system/Dialog";
 import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact } from "../../lib/money";
@@ -44,6 +46,19 @@ function cdmxCurrentMonth(): CloseMonth {
 function shiftMonth(base: CloseMonth, offset: number): CloseMonth {
   const zeroBased = base.year * 12 + (base.month - 1) + offset;
   return { year: Math.floor(zeroBased / 12), month: (zeroBased % 12) + 1 };
+}
+
+function monthOffsetForKey(key: string): number | null {
+  const match = /^(\d{4})-(\d{2})$/.exec(key);
+  if (!match) return null;
+  const current = cdmxCurrentMonth();
+  return (Number(match[1]) - current.year) * 12 + Number(match[2]) - current.month;
+}
+
+function monthLabelForKey(key: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(key);
+  if (!match) return "periodo sin determinar";
+  return `${MONTH_NAMES[Number(match[2]) - 1]} ${match[1]}`;
 }
 
 const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
@@ -375,6 +390,9 @@ export function MonthlyCloseScreen() {
   // #129: a failed cobros load must SAY so — silent $0 would read as "no hay
   // cobros" and mislead the preview.
   const [paymentsFailed, setPaymentsFailed] = useState(false);
+  const [closeAdjustments, setCloseAdjustments] = useState<CloseAdjustmentDoc[]>([]);
+  const [loadingAdjustments, setLoadingAdjustments] = useState(true);
+  const [adjustmentsFailed, setAdjustmentsFailed] = useState(false);
 
   const month = useMemo(() => shiftMonth(cdmxCurrentMonth(), offset), [offset]);
   useEffect(() => {
@@ -423,6 +441,25 @@ export function MonthlyCloseScreen() {
 
   const periodKey = `${month.year}-${String(month.month).padStart(2, "0")}`;
   const activeStoreId = activeStore?.id ?? "";
+  useEffect(() => {
+    let alive = true;
+    if (!activeStoreId) {
+      setCloseAdjustments([]);
+      setLoadingAdjustments(false);
+      return;
+    }
+    setLoadingAdjustments(true);
+    setAdjustmentsFailed(false);
+    loadCloseAdjustmentsForStore(activeStoreId)
+      .then((entries) => { if (alive) setCloseAdjustments(entries); })
+      .catch(() => {
+        if (!alive) return;
+        setCloseAdjustments([]);
+        setAdjustmentsFailed(true);
+      })
+      .finally(() => { if (alive) setLoadingAdjustments(false); });
+    return () => { alive = false; };
+  }, [activeStoreId]);
   useEffect(() => {
     let alive = true;
     if (!activeStoreId) return;
@@ -503,7 +540,7 @@ export function MonthlyCloseScreen() {
 
   // #455: skeleton of stable structure while anything is still loading — a
   // dash placeholder, never a $0 with a definitive look (#406 lesson).
-  const loading = stateStatus !== "ready" || loadingPayments;
+  const loading = stateStatus !== "ready" || loadingPayments || loadingAdjustments;
   const monthName = `${MONTH_NAMES[month.month - 1]} ${month.year}`;
   const isCurrentMonth = offset === 0;
 
@@ -577,10 +614,18 @@ export function MonthlyCloseScreen() {
     close,
     existing: existingClose ?? undefined,
     activationDate: activeStore.createdAt?.slice(0, 10),
+    paymentsFailed,
+    adjustmentsFailed,
     // #631 r2: a saved reconciliation over OTHER sources is stale — the
     // period cannot be declared íntegro on top of a dead verification.
     reconciliationStale,
   });
+  const pendingAdjustments = closeAdjustments.filter((entry) =>
+    entry.kind === "pending" && (!entry.appliesTo || entry.appliesTo === periodKey)
+  );
+  const pendingOriginAdjustments = closeAdjustments.filter((entry) =>
+    entry.kind === "pending" && existingClose?.id === entry.originCloseId
+  );
   const isOwner = !!activeStore.ownerUid && activeStore.ownerUid === draftOwnerId;
   // Actor display: the owner reads as «la dueña» (platform users are not in
   // the store's state); any other actor keeps its UID (auditable).
@@ -880,6 +925,12 @@ export function MonthlyCloseScreen() {
             </p>
           </Card>
         )}
+        {adjustmentsFailed && (
+          <Card className="bg-terracotta-soft/60! ring-terracotta/20">
+            <p className="text-sm font-semibold text-terracotta">No se pudieron verificar los ajustes pendientes.</p>
+            <p className="text-xs text-on-surface-soft">Vuelve a entrar antes de confirmar el cierre de este periodo.</p>
+          </Card>
+        )}
 
         {/* Grouped pendings: one row per cause. No empty warning container. */}
         {pendings.length > 0 ? (
@@ -907,6 +958,34 @@ export function MonthlyCloseScreen() {
           !loading && storeOrders.length > 0 && (
             <p className="text-sm text-on-surface-soft px-1">Sin pendientes detectados para este periodo.</p>
           )
+        )}
+
+        {pendingAdjustments.length > 0 && (
+          <Card>
+            <h3 className="text-sm font-semibold text-ink">Correcciones pendientes</h3>
+            <div className="mt-2 space-y-2">
+              {pendingAdjustments.map((adjustment) => {
+                const originPeriod = /__(\d{4}-\d{2})__v\d+$/.exec(adjustment.originCloseId)?.[1];
+                const originOffset = originPeriod ? monthOffsetForKey(originPeriod) : null;
+                return (
+                  <div key={adjustment.id} className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div>
+                      <p className="text-sm text-ink">Ajuste pendiente de aplicar · {signedMoney(adjustment.differenceCents)}</p>
+                      <p className="text-xs text-on-surface-soft">
+                        {adjustment.appliesTo ? `Previsto para ${monthLabelForKey(adjustment.appliesTo)}.` : "Sin periodo de aplicación asignado."}
+                        {" "}No modifica resultados ni cierres hasta su confirmación en un periodo abierto.
+                      </p>
+                    </div>
+                    {originPeriod && originOffset !== null && (
+                      <Button size="sm" variant="secondary" onClick={() => setOffset(originOffset)}>
+                        Ver cierre de {monthLabelForKey(originPeriod)}
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
         )}
 
         {/* #458: Revisión antes de cerrar — the formal act, owner-only. */}
@@ -941,13 +1020,29 @@ export function MonthlyCloseScreen() {
             </div>
             {/* Divergence: later edits recalculate a DIFFERENT live figure —
                 visible, never silently overriding the sealed version. */}
-            {typeof existingClose.totals.operatingResultCents === "number" &&
-              existingClose.totals.operatingResultCents !== close.operatingResultCents && (
+            {(typeof existingClose.fingerprint === "string"
+              ? existingClose.fingerprint !== snapshotFingerprint(close)
+              : Object.entries({
+                  salesCents: close.salesCents,
+                  costCents: close.costCents,
+                  expensesCents: close.expensesCents,
+                  operatingResultCents: close.operatingResultCents,
+                  collectionsCents: close.collectionsCents,
+                }).some(([key, live]) => {
+                  const sealed = existingClose.totals[key as keyof typeof existingClose.totals];
+                  return typeof sealed === "number" && sealed !== live;
+                })) && (
                 <p className="text-xs text-warning mt-2">
-                  El recálculo actual ({formatMoneyExact(close.operatingResultCents / 100)}) difiere del periodo sellado:
-                  los datos cambiaron tras el cierre.
+                  Los datos actuales del periodo difieren de esta versión sellada. Revisa el impacto y registra una corrección
+                  nueva si corresponde (#202); este cierre y sus importes no se editan.
                 </p>
               )}
+            {pendingOriginAdjustments.length > 0 && (
+              <p className="text-xs text-warning mt-2">
+                {pendingOriginAdjustments.length === 1 ? "Hay una corrección" : `Hay ${pendingOriginAdjustments.length} correcciones`} pendiente(s)
+                {" "}de aplicar desde este periodo. La versión sellada sigue intacta.
+              </p>
+            )}
             <p className="text-xs text-on-surface-soft mt-1">
               Autorizado por {ownerName || "la dueña"} el {official.closedAt?.slice(0, 10)}. Los importes de esta versión son
               inmutables; correcciones posteriores generan una nueva versión (#202), nunca editan ésta.
