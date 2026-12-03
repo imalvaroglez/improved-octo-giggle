@@ -644,7 +644,7 @@ export const correctPointCut = onCall(
           (doc.get("confirmedAt") ?? "") > positionAt
         );
         if (laterMovement) {
-          throw new HttpsError("failed-precondition", "Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte.");
+          throw new HttpsError("failed-precondition", "No se realizó la operación. Hay ventas, bajas o retiros posteriores; solo puedes reducir las piezas registradas de este corte.");
         }
         plan = planCortePort(adjusted, lines, writeOffs, commissionRate, cut.effectiveDate);
       }
