@@ -1040,6 +1040,30 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(screen.getByRole("button", { name: "Anular corte" })).toBeTruthy();
   });
 
+  it("permite encontrar cortes por fecha o estado entre muchos registros", () => {
+    withCorteOf3();
+    state.pointOperations = [
+      ...Array.from({ length: 120 }, (_, index) => ({
+        ...CORTE_3P,
+        id: `corte_historico_${index}`,
+        status: "cobrado" as const,
+        effectiveDate: new Date(Date.UTC(2026, 6, 1 + index)).toISOString().slice(0, 10),
+      })),
+      CORTE_3P,
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+
+    const search = screen.getByLabelText("Buscar corte");
+    fireEvent.change(search, { target: { value: "2026-11-26" } });
+    expect(screen.getByRole("button", { name: "Corregir corte" })).toBeTruthy();
+    expect(screen.queryByText(/corte_historico_/)).toBeNull();
+
+    fireEvent.change(search, { target: { value: "por cobrar" } });
+    expect(screen.getByRole("button", { name: "Corregir corte" })).toBeTruthy();
+    expect(screen.queryByText(/corte_historico_/)).toBeNull();
+  });
+
   it("recupera la captura original: cantidad por variante, disponibilidad restaurada y resumen original", () => {
     withCorteOf3();
     mount();

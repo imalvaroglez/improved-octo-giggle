@@ -124,6 +124,7 @@ export function PointsOfSaleScreen() {
   const [cutOpen, setCutOpen] = useState(false);
   const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
   const [cutQuery, setCutQuery] = useState("");
+  const [corteQuery, setCorteQuery] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [cutDate, setCutDate] = useState(todayIso());
   const [commissionPct, setCommissionPct] = useState<string>("");
@@ -327,6 +328,18 @@ export function PointsOfSaleScreen() {
   // anular) live ON the registro, offered only when the shared eligibility
   // (mirror of the server guard) says the transaction will accept it.
   const pointCortes = useMemo(() => pointOperations.filter((op) => op.kind === "corte"), [pointOperations]);
+  const visiblePointCortes = useMemo(() => {
+    const query = corteQuery.trim().toLocaleLowerCase("es-MX");
+    if (!query) return pointCortes;
+    return pointCortes.filter((corte) => {
+      const date = corte.effectiveDate ?? "";
+      const status = corteStatusLabel(corte);
+      const amount = formatMoneyExact(pesos(corte.totals?.netCents ?? 0));
+      return [date, date ? formatDate(date) : "", status, amount].some((value) =>
+        value.toLocaleLowerCase("es-MX").includes(query)
+      );
+    });
+  }, [pointCortes, corteQuery]);
   // #583: the undo motive (anulación o corrección) rides on the evidence op —
   // the registro keeps it consultable next to the corte it rewrote.
   const undoMotiveByCorte = useMemo(() => {
@@ -890,7 +903,10 @@ export function PointsOfSaleScreen() {
                 <Button
                   variant="ghost"
                   className="flex w-full flex-wrap items-baseline justify-between gap-2 text-left"
-                  onClick={() => setOpenPointId(point.id === openPointId ? null : point.id)}
+                  onClick={() => {
+                    setOpenPointId(point.id === openPointId ? null : point.id);
+                    setCorteQuery("");
+                  }}
                 >
                   <span className="font-semibold text-ink">{point.name}</span>
                   <span className="text-sm text-on-surface-soft">
@@ -963,7 +979,17 @@ export function PointsOfSaleScreen() {
             {pointCortes.length > 0 ? (
               <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
                 <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
-                {pointCortes.map((corte) => {
+                {pointCortes.length > 1 ? (
+                  <TextField
+                    label="Buscar corte"
+                    placeholder="Fecha, estado o importe"
+                    value={corteQuery}
+                    onChange={(event) => setCorteQuery(event.target.value)}
+                  />
+                ) : null}
+                {visiblePointCortes.length === 0 ? (
+                  <p className="text-sm text-on-surface-soft">No hay cortes que coincidan. Prueba otra fecha, estado o importe.</p>
+                ) : visiblePointCortes.map((corte) => {
                   const undo = corteUndoImpediments(corte, pointOperations, sealedPeriods);
                   return (
                     <div key={corte.id} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
