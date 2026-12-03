@@ -334,9 +334,10 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     // Ella decide: las dos a $220. Recién entonces se puede registrar.
     fireEvent.change(priceQty(label, "$220"), { target: { value: "2" } });
     expect(screen.getByText("$440.00")).toBeTruthy();
+    expect(screen.getByText("Antes $435.00 · Ahora $440.00 · Diferencia +$5.00")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
     expect(first.onRegisterCut).toHaveBeenCalledTimes(1);
-    expect(first.onRegisterCut.mock.calls[0][0]).toMatchObject({ grossCents: 44000, unpricedUnits: 0, problems: [] });
+    expect(first.onRegisterCut.mock.calls[0][0]).toMatchObject({ grossCents: 44000, comparisonGrossCents: 43500, unpricedUnits: 0, problems: [] });
     expect(first.onRegisterCut.mock.calls[0][0].lines).toEqual([{ productId: "p_cartera", markedPriceCents: 22000, quantity: 2 }]);
     // Nunca viajó una venta re-preciada a $440 sin que ella lo decidiera.
     expect(first.onWithdraw).not.toHaveBeenCalled();

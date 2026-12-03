@@ -107,11 +107,9 @@ export function CheckboxField({
   useEffect(() => {
     if (inputRef.current) inputRef.current.indeterminate = indeterminate;
   }, [indeterminate]);
+  // #609 keeps the whole label at a comfortable touch height.
   return (
     <label className={`flex min-h-10 items-center gap-2 py-1 ${className}`}>
-  // #609: the whole label is the tap target, so it keeps a ~40px strip
-  // (min-h-10) — the 20×20 box alone is below the touch minimum.
-  return (
       <input
         ref={inputRef}
         type="checkbox"

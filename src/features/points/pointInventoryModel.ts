@@ -175,6 +175,8 @@ export type PointSelectionDimension = {
 
 /** The contextual selection handed to the parent (#597). */
 export type PointSelection = {
+  /** Last reviewed total when the operator explicitly reallocates stale-price pieces. */
+  comparisonGrossCents?: number;
   writeOffs?: Array<{ productId: string; variantId?: string; markedPriceCents: number; qty: number; reason: string }>;
   /** One line per product + variant + price with assigned pieces. The
    * callable consumes them FIFO at that price — allocation stays server-side. */

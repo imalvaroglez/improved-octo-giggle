@@ -10,6 +10,7 @@ import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
+import { planCortePort } from "../../../functions/src/pointCutMath.mjs";
 
 const holder = vi.hoisted(() => ({ db: null as any }));
 vi.mock("./config", () => ({
@@ -44,6 +45,59 @@ async function callCut(app: FirebaseApp, name: string, data: Record<string, unkn
   return httpsCallable(fns, name)(data);
 }
 
+async function callCutLegacy(app: FirebaseApp, name: string, data: Record<string, unknown>) {
+  if (name !== "registerPointCut" && name !== "withdrawFromPoint") return callCut(app, name, data);
+
+  let entries: Array<{
+    id: string; entryDate: string; createdAt?: string; productId: string; variantId?: string;
+    quantity: number; consumedQty: number; markedPriceCents: number; unitCostCents?: number;
+  } & Record<string, any>> = [];
+  let savedOperation: Record<string, any> | undefined;
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const firestore = ctx.firestore();
+    const snapshot = await firestore.collection("pointEntries").where("pointId", "==", data.pointId).get();
+    entries = snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() })) as typeof entries;
+    const prefix = name === "registerPointCut" ? "corte_" : "reti_";
+    const saved = await firestore.collection("pointOperations").doc(`${prefix}${data.intentId}`).get();
+    if (saved.exists) savedOperation = saved.data();
+  });
+
+  if (name === "registerPointCut") {
+    const plan = planCortePort(
+      entries,
+      Array.isArray(data.lines) ? data.lines : [],
+      Array.isArray(data.writeOffs) ? data.writeOffs : [],
+      typeof data.commissionRate === "number" ? data.commissionRate : 0,
+      typeof data.effectiveDate === "string" ? data.effectiveDate : undefined,
+    );
+    return callCut(app, name, {
+      ...data,
+      expectedSaleAllocations: data.expectedSaleAllocations ?? savedOperation?.saleAllocations ?? plan.saleAllocations,
+      expectedWriteOffAllocations: data.expectedWriteOffAllocations ?? savedOperation?.writeOffAllocations ?? plan.writeOffAllocations,
+    });
+  }
+
+  const state = new Map(entries.map((entry) => [entry.id, Math.max(0, entry.quantity - entry.consumedQty)]));
+  const allocations: Array<{ entryId: string; quantity: number }> = [];
+  const lines = Array.isArray(data.lines) ? data.lines as Array<Record<string, any>> : [];
+  for (const line of lines) {
+    let need = line.qty;
+    for (const entry of [...entries].sort((a, b) => `${a.entryDate}|${a.createdAt ?? ""}|${a.id}`.localeCompare(`${b.entryDate}|${b.createdAt ?? ""}|${b.id}`))) {
+      if (need <= 0) break;
+      if (entry.productId !== line.productId || (entry.variantId ?? "") !== (line.variantId ?? "")) continue;
+      const take = Math.min(state.get(entry.id) ?? 0, need);
+      if (take <= 0) continue;
+      state.set(entry.id, state.get(entry.id)! - take);
+      allocations.push({ entryId: entry.id, quantity: take });
+      need -= take;
+    }
+  }
+  return callCut(app, name, {
+    ...data,
+    expectedAllocations: data.expectedAllocations ?? savedOperation?.entryAllocations ?? allocations,
+  });
+}
+
 function resData(res: { data: unknown }) {
   return res.data as Record<string, unknown>;
 }
@@ -63,6 +117,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       const fs = ctx.firestore();
       await setDoc(doc(fs, "users/tx-user"), { role: "member" });
       await setDoc(doc(fs, "adminStores/pt-store"), { ownerUid: "tx-user", memberUids: ["tx-user", operator.uid] });
+      await setDoc(doc(fs, "products/p1"), { id: "p1", storeId: "pt-store", name: "Reloj", variants: [], quantityOnHand: 0 });
       await setDoc(doc(fs, "points/" + PT), {
         id: PT, storeId: "pt-store", name: "Mostrador centro", active: true,
         priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
@@ -81,7 +136,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
   });
 
   it("el ejemplo de la issue: vender 5 de 10 y perder 1 con comisión 20%", async () => {
-    const res = await callCut(operator.app, "registerPointCut", {
+    const res = await callCutLegacy(operator.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-1", effectiveDate: "2026-11-21",
       commissionRate: 0.2,
       lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 5 }],
@@ -104,7 +159,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
   });
 
   it("reintentar el MISMO intento no duplica consumos ni evidencia", async () => {
-    const res = await callCut(operator.app, "registerPointCut", {
+    const res = await callCutLegacy(operator.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-1", effectiveDate: "2026-11-21",
       commissionRate: 0.2,
       lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 5 }],
@@ -116,7 +171,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
   });
 
   it("stock insuficiente se rechaza con la línea y no consume nada", async () => {
-    await expect(callCut(operator.app, "registerPointCut", {
+    await expect(callCutLegacy(operator.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-2", effectiveDate: "2026-11-21",
       commissionRate: 0.2,
       lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 5 }],
@@ -127,7 +182,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
   });
 
   it("cobro: importe completo propuesto, fecha real y medio; el corte queda cobrado e idempotente", async () => {
-    const res = await callCut(operator.app, "registerPointCutPayment", {
+    const res = await callCutLegacy(operator.app, "registerPointCutPayment", {
       storeId: "pt-store", pointId: PT, corteId: "corte_cut-1", intentId: "pay-1",
       method: "cash", date: "2026-12-03",
     });
@@ -137,12 +192,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     const corte = (await getDoc(doc(holder.db, "pointOperations/corte_cut-1"))).data()!;
     expect(corte.status).toBe("cobrado");
 
-    const retry = await callCut(operator.app, "registerPointCutPayment", {
+    const retry = await callCutLegacy(operator.app, "registerPointCutPayment", {
       storeId: "pt-store", pointId: PT, corteId: "corte_cut-1", intentId: "pay-1",
       method: "cash", date: "2026-12-03",
     });
     expect(retry.data).toMatchObject({ registered: false, alreadyRegistered: true });
-    await expect(callCut(operator.app, "registerPointCutPayment", {
+    await expect(callCutLegacy(operator.app, "registerPointCutPayment", {
       storeId: "pt-store", pointId: PT, corteId: "corte_cut-1", intentId: "pay-2",
       method: "transfer", date: "2026-12-04",
     })).rejects.toThrow(/ya tiene su cobro/i);
@@ -160,20 +215,20 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         id: "pt-other__mostrador", storeId: "pt-other", name: "Otro punto", active: true,
       });
     });
-    await expect(callCut(outsider.app, operation, {
+    await expect(callCutLegacy(outsider.app, operation, {
       ...fields, storeId: "pt-other", pointId: "pt-other__mostrador",
     })).rejects.toMatchObject({ code: "functions/already-exists" });
   });
 
   it("anular un corte YA COBRADO se rechaza", async () => {
-    await expect(callCut(operator.app, "annulPointCut", {
+    await expect(callCutLegacy(operator.app, "annulPointCut", {
       storeId: "pt-store", pointId: PT, corteId: "corte_cut-1", intentId: "annul-1", motive: "Error de captura",
     })).rejects.toThrow(/cobrado no se puede anular/i);
   });
 
   it("anulación del último corte sin cobrar repone las MISMAS entradas", async () => {
     // Un corte fresco sobre lo restante (4 piezas): vender 2.
-    const cut = await callCut(operator.app, "registerPointCut", {
+    const cut = await callCutLegacy(operator.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-3", effectiveDate: "2026-11-25",
       commissionRate: 0.2,
       lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 2 }],
@@ -182,7 +237,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     let entry = (await getDoc(doc(holder.db, "pointEntries/pe-cut-1"))).data()!;
     expect(entry.consumedQty).toBe(8); // 6 + 2
 
-    const annul = await callCut(operator.app, "annulPointCut", {
+    const annul = await callCutLegacy(operator.app, "annulPointCut", {
       storeId: "pt-store", pointId: PT, corteId: "corte_cut-3", intentId: "annul-2", motive: "Se capturó dos veces",
     });
     expect(annul.data).toMatchObject({ registered: true });
@@ -194,13 +249,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     expect(anul).toMatchObject({ kind: "anulacion", corteId: "corte_cut-3", motive: "Se capturó dos veces" });
 
     // Anular de nuevo (o con movimiento posterior) se rechaza.
-    await expect(callCut(operator.app, "annulPointCut", {
+    await expect(callCutLegacy(operator.app, "annulPointCut", {
       storeId: "pt-store", pointId: PT, corteId: "corte_cut-3", intentId: "annul-3", motive: "Otra vez",
     })).rejects.toThrow(/anulado/i);
   });
 
   it("un corte neto CERO queda «sin cobro» (no exige viaje de cobranza)", async () => {
-    const res = await callCut(operator.app, "registerPointCut", {
+    const res = await callCutLegacy(operator.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-zero", effectiveDate: "2026-11-26",
       commissionRate: 1, // comisión del 100% sólo para forzar neto cero en prueba
       lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
@@ -211,7 +266,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
   });
 
   it("una operadora ajena a la tienda no puede registrar cortes", async () => {
-    await expect(callCut(outsider.app, "registerPointCut", {
+    await expect(callCutLegacy(outsider.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-x", effectiveDate: "2026-11-21",
       commissionRate: 0.2, lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
     })).rejects.toThrow();
@@ -221,7 +276,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
   // SERVER, not the UI: an annulment/backdated cut/payment of a closed month
   // is rejected inside the transaction with no partial writes.
   it("un corte de un mes SELLADO no se puede anular: rechazo de servidor sin escrituras (repro QA)", async () => {
-    await callCut(operator.app, "registerPointCut", {
+    await callCutLegacy(operator.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-sealed", effectiveDate: "2026-11-20",
       commissionRate: 0.2,
       lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
@@ -232,7 +287,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         status: "authorized", createdAt: NOW, updatedAt: NOW,
       });
     });
-    await expect(callCut(operator.app, "annulPointCut", {
+    await expect(callCutLegacy(operator.app, "annulPointCut", {
       storeId: "pt-store", pointId: PT, corteId: "corte_cut-sealed", intentId: "annul-sealed", motive: "Prueba del guard",
     })).rejects.toThrow(/mes cerrado|sellado|cerrado/i);
     // No partial writes: the corte keeps its status and NO anulación exists.
@@ -247,7 +302,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
   // idempotent result, not a rejection.
   it("M1: reintentar el MISMO corte tras sellarse su mes responde idempotente, no rechazo", async () => {
     // A fresh OPEN month (2026-11 is sealed by the test above).
-    await callCut(operator.app, "registerPointCut", {
+    await callCutLegacy(operator.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-m1", effectiveDate: "2027-02-10",
       commissionRate: 0.2,
       lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
@@ -258,7 +313,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         status: "authorized", createdAt: NOW, updatedAt: NOW,
       });
     });
-    const retry = await callCut(operator.app, "registerPointCut", {
+    const retry = await callCutLegacy(operator.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-m1", effectiveDate: "2027-02-10",
       commissionRate: 0.2,
       lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
@@ -267,7 +322,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
   });
 
   it("#594: un corte anterior a su entrega no consume la entrada futura", async () => {
-    await expect(callCut(operator.app, "registerPointCut", {
+    await expect(callCutLegacy(operator.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-future-entry", effectiveDate: "2026-10-15",
       commissionRate: 0,
       lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
@@ -282,14 +337,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         productName: "Pieza de octubre", entryDate: "2026-10-01", quantity: 1, consumedQty: 0,
         markedPriceCents: 10000, unitCostCents: 5000, createdAt: "2026-10-01T12:00:00.000Z", updatedAt: NOW,
       });
+      await setDoc(doc(ctx.firestore(), "products/p-oct"), {
+        id: "p-oct", storeId: "pt-store", name: "Pieza de octubre", variants: [], quantityOnHand: 0,
+      });
     });
-    await callCut(operator.app, "registerPointCut", {
+    await callCutLegacy(operator.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-m1b", effectiveDate: "2026-10-15",
       commissionRate: 0,
       lines: [{ productId: "p-oct", markedPriceCents: 10000, soldQty: 1 }],
     });
     // The payment lands while October is still open...
-    await callCut(operator.app, "registerPointCutPayment", {
+    await callCutLegacy(operator.app, "registerPointCutPayment", {
       storeId: "pt-store", pointId: PT, corteId: "corte_cut-m1b", intentId: "pay-m1b", date: "2026-10-16", method: "cash",
     });
     // ...then October gets authorized — the retry of the SAME intent must
@@ -300,7 +358,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         status: "authorized", createdAt: NOW, updatedAt: NOW,
       });
     });
-    const retry = await callCut(operator.app, "registerPointCutPayment", {
+    const retry = await callCutLegacy(operator.app, "registerPointCutPayment", {
       storeId: "pt-store", pointId: PT, corteId: "corte_cut-m1b", intentId: "pay-m1b", date: "2026-10-16", method: "cash",
     });
     expect(resData(retry)).toMatchObject({ registered: false });
@@ -310,7 +368,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
   // with a payment date in an OPEN month is accepted (the close fixed the
   // month's money; collecting later is the normal flow).
   it("M2: cobro de un corte de mes sellado con fecha en mes ABIERTO se acepta", async () => {
-    const pay = await callCut(operator.app, "registerPointCutPayment", {
+    const pay = await callCutLegacy(operator.app, "registerPointCutPayment", {
       storeId: "pt-store", pointId: PT, corteId: "corte_cut-sealed", intentId: "pay-sealed-open", date: "2026-12-03", method: "cash",
     });
     expect(resData(pay)).toMatchObject({ registered: true });
@@ -319,7 +377,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
   });
 
   it("registerPointCut con effectiveDate de un mes sellado se rechaza en el servidor", async () => {
-    await expect(callCut(operator.app, "registerPointCut", {
+    await expect(callCutLegacy(operator.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-backdate", effectiveDate: "2026-11-05",
       commissionRate: 0.2,
       lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
@@ -328,7 +386,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
   });
 
   it("registerPointCutPayment con fecha de un mes sellado se rechaza en el servidor", async () => {
-    await expect(callCut(operator.app, "registerPointCutPayment", {
+    await expect(callCutLegacy(operator.app, "registerPointCutPayment", {
       storeId: "pt-store", pointId: PT, corteId: "corte_cut-sealed", intentId: "pay-sealed",
       date: "2026-11-15", method: "cash",
     })).rejects.toThrow(/mes cerrado|sellado|cerrado/i);
@@ -374,7 +432,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     }
 
     function sell(point: { storeId: string; pointId: string; productId: string }, intentId: string, effectiveDate: string, soldQty: number) {
-      return callCut(operator.app, "registerPointCut", {
+      return callCutLegacy(operator.app, "registerPointCut", {
         storeId: point.storeId, pointId: point.pointId, intentId, effectiveDate, commissionRate: 0.2,
         lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty }], writeOffs: [],
       });
@@ -442,7 +500,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         storeId: point.storeId, pointId: point.pointId, corteId: first, intentId: "a_reduce", motive: "Era una pieza, no dos",
         lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
       };
-      expect(resData(await callCut(operator.app, "correctPointCut", request))).toMatchObject({
+      expect(resData(await callCutLegacy(operator.app, "correctPointCut", request))).toMatchObject({
         corrected: true, corteId: "corte_corr_a_reduce",
         totals: { grossSaleCents: 10000, commissionCents: 2000, netCents: 8000, soldCostCents: 5000, remainingUnits: 2 },
       });
@@ -475,7 +533,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(await leftOf("pe594b")).toBe(1);
       const laterBefore = await Promise.all([second, third].map(opOf));
 
-      expect(resData(await callCut(operator.app, "annulPointCut", {
+      expect(resData(await callCutLegacy(operator.app, "annulPointCut", {
         storeId: point.storeId, pointId: point.pointId, corteId: first, intentId: "b_annul", motive: "Se capturó dos veces",
       }))).toMatchObject({ registered: true });
 
@@ -499,7 +557,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       const laterIds = ["corte_c1", "corte_c2", "reti_c_withdraw"];
       expect(resData(await sell(point, "c0", "2026-12-10", 4))).toMatchObject({ registered: true }); // lot 1 ×3 + lot 2 ×1
       expect(resData(await sell(point, "c1", "2026-12-15", 1))).toMatchObject({ registered: true }); // lot 2 ×1
-      expect(resData(await callCut(operator.app, "withdrawFromPoint", {
+      expect(resData(await callCutLegacy(operator.app, "withdrawFromPoint", {
         storeId: point.storeId, pointId: point.pointId, intentId: "c_withdraw", lines: [{ productId: point.productId, qty: 1 }],
       }))).toMatchObject({ withdrawn: true }); // lot 2 ×1 (FIFO)
       expect(resData(await sell(point, "c2", "2026-12-22", 1))).toMatchObject({ registered: true }); // lot 3 ×1
@@ -507,7 +565,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       const laterBefore = await Promise.all(laterIds.map(opOf));
 
       // 4 → 2: lot 1 keeps two of its three pieces; lot 2 and the tail of lot 1 go back.
-      expect(resData(await callCut(operator.app, "correctPointCut", {
+      expect(resData(await callCutLegacy(operator.app, "correctPointCut", {
         storeId: point.storeId, pointId: point.pointId, corteId: "corte_c0", intentId: "c_reduce", motive: "Eran 2, no 4",
         lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 2 }], writeOffs: [],
       }))).toMatchObject({ corrected: true });
@@ -520,7 +578,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
 
       // Annulling the reduced cut hands its two pieces back; the withdrawal
       // that came after the original keeps every allocation it recorded.
-      expect(resData(await callCut(operator.app, "annulPointCut", {
+      expect(resData(await callCutLegacy(operator.app, "annulPointCut", {
         storeId: point.storeId, pointId: point.pointId, corteId: "corte_corr_c_reduce", intentId: "c_annul", motive: "No fue venta",
       }))).toMatchObject({ registered: true });
       expect(await Promise.all(lots.map(leftOf))).toEqual([3, 1, 3]);
@@ -530,13 +588,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     it("annulling a cut that a later withdrawal closed over: its pieces come back and the withdrawal is untouched", async () => {
       const point = await seedPoint("pt594d", [{ id: "pe594d", entryDate: "2026-12-01", quantity: 5 }]);
       expect(resData(await sell(point, "d0", "2026-12-10", 2))).toMatchObject({ registered: true });
-      expect(resData(await callCut(operator.app, "withdrawFromPoint", {
+      expect(resData(await callCutLegacy(operator.app, "withdrawFromPoint", {
         storeId: point.storeId, pointId: point.pointId, intentId: "d_withdraw", lines: [{ productId: point.productId, qty: 3 }],
       }))).toMatchObject({ withdrawn: true });
       expect(await leftOf("pe594d")).toBe(0);
       const withdrawalBefore = await opOf("reti_d_withdraw");
 
-      expect(resData(await callCut(operator.app, "annulPointCut", {
+      expect(resData(await callCutLegacy(operator.app, "annulPointCut", {
         storeId: point.storeId, pointId: point.pointId, corteId: "corte_d0", intentId: "d_annul", motive: "Se capturó dos veces",
       }))).toMatchObject({ registered: true });
 
@@ -550,7 +608,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       await sell(point, "e1", "2026-12-12", 1);
       const firstBefore = await opOf("corte_e0");
 
-      await expect(callCut(operator.app, "correctPointCut", {
+      await expect(callCutLegacy(operator.app, "correctPointCut", {
         storeId: point.storeId, pointId: point.pointId, corteId: "corte_e0", intentId: "e_grow", motive: "Cliente antiguo",
         lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 4 }], writeOffs: [],
       })).rejects.toThrow(/movimientos posteriores/i);
@@ -569,7 +627,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(resData(await sell(point, "f0", "2026-12-10", 2))).toMatchObject({ registered: true });
 
       // Four pieces exist only if the lot delivered AFTER the cut's date counts.
-      await expect(callCut(operator.app, "correctPointCut", {
+      await expect(callCutLegacy(operator.app, "correctPointCut", {
         storeId: point.storeId, pointId: point.pointId, corteId: "corte_f0", intentId: "f_grow", motive: "Cliente antiguo",
         lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 4 }], writeOffs: [],
       })).rejects.toThrow(/faltan 2/i);
@@ -582,7 +640,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         { id: "pe594g_2", entryDate: "2026-12-20", quantity: 5 },
       ]);
       await sell(later, "g0", "2026-12-10", 1);
-      expect(resData(await callCut(operator.app, "correctPointCut", {
+      expect(resData(await callCutLegacy(operator.app, "correctPointCut", {
         storeId: later.storeId, pointId: later.pointId, corteId: "corte_g0", intentId: "g_grow", motive: "Cliente antiguo",
         lines: [{ productId: later.productId, markedPriceCents: PRICE, soldQty: 2 }], writeOffs: [],
       }))).toMatchObject({ corrected: true });
@@ -596,11 +654,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       const point = await seedPoint("pt594h", [{ id: "pe594h", entryDate: "2026-12-01", quantity: 5 }]);
       await sell(point, "h0", "2026-12-10", 2);
       const original = await opOf("corte_h0");
-      const correct = (intentId: string) => callCut(operator.app, "correctPointCut", {
+      const correct = (intentId: string) => callCutLegacy(operator.app, "correctPointCut", {
         storeId: point.storeId, pointId: point.pointId, corteId: "corte_h0", intentId, motive: "Revisión",
         lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
       });
-      const annul = (intentId: string) => callCut(operator.app, "annulPointCut", {
+      const annul = (intentId: string) => callCutLegacy(operator.app, "annulPointCut", {
         storeId: point.storeId, pointId: point.pointId, corteId: "corte_h0", intentId, motive: "Revisión",
       });
       const patchCut = (patch: Record<string, unknown>) => withAdmin("pointOperations/corte_h0", patch);
@@ -644,10 +702,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       const point = await seedPoint("pt594i", [{ id: "pe594i", entryDate: "2026-12-01", quantity: 5 }]);
       await sell(point, "i0", "2026-12-10", 2);
       const [paid, annulled] = await Promise.allSettled([
-        callCut(operator.app, "registerPointCutPayment", {
+        callCutLegacy(operator.app, "registerPointCutPayment", {
           storeId: point.storeId, pointId: point.pointId, corteId: "corte_i0", intentId: "i_pay", method: "cash", date: "2026-12-11",
         }),
-        callCut(operator.app, "annulPointCut", {
+        callCutLegacy(operator.app, "annulPointCut", {
           storeId: point.storeId, pointId: point.pointId, corteId: "corte_i0", intentId: "i_annul", motive: "Carrera",
         }),
       ]);
@@ -669,10 +727,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       const point = await seedPoint("pt594j", [{ id: "pe594j", entryDate: "2026-12-01", quantity: 5 }]);
       await sell(point, "j0", "2026-12-10", 2);
       const [paid, corrected] = await Promise.allSettled([
-        callCut(operator.app, "registerPointCutPayment", {
+        callCutLegacy(operator.app, "registerPointCutPayment", {
           storeId: point.storeId, pointId: point.pointId, corteId: "corte_j0", intentId: "j_pay", method: "cash", date: "2026-12-11",
         }),
-        callCut(operator.app, "correctPointCut", {
+        callCutLegacy(operator.app, "correctPointCut", {
           storeId: point.storeId, pointId: point.pointId, corteId: "corte_j0", intentId: "j_reduce", motive: "Carrera",
           lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
         }),
@@ -694,7 +752,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     it("a withdrawal racing the reduction: both land and the entry reconciles", async () => {
       const point = await seedPoint("pt594k", [{ id: "pe594k", entryDate: "2026-12-01", quantity: 10 }]);
       await sell(point, "k0", "2026-12-10", 3);
-      const correct = () => callCut(operator.app, "correctPointCut", {
+      const correct = () => callCutLegacy(operator.app, "correctPointCut", {
         storeId: point.storeId, pointId: point.pointId, corteId: "corte_k0", intentId: "k_reduce", motive: "Carrera",
         lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 2 }], writeOffs: [],
       });
@@ -709,8 +767,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         const message = String((reason as { message?: unknown })?.message ?? "");
         return /INTERNAL|invalid or closed/i.test(`${code} ${message}`);
       };
-      const [withdrawn, firstCorrection] = await Promise.allSettled([
-        callCut(operator.app, "withdrawFromPoint", {
+      let [withdrawn, firstCorrection] = await Promise.allSettled([
+        callCutLegacy(operator.app, "withdrawFromPoint", {
           storeId: point.storeId, pointId: point.pointId, intentId: "k_withdraw", lines: [{ productId: point.productId, qty: 4 }],
         }),
         correct(),
@@ -724,6 +782,18 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         );
       }
       if (corrected.status === "rejected") throw corrected.reason;
+      if (withdrawn.status === "rejected") {
+        // The correction can win before the withdrawal commits. That makes
+        // the reviewed FIFO allocation stale; re-review the same capture
+        // against the now-current point instead of accepting a hidden replan.
+        withdrawn = await callCutLegacy(operator.app, "withdrawFromPoint", {
+          storeId: point.storeId, pointId: point.pointId, intentId: "k_withdraw", lines: [{ productId: point.productId, qty: 4 }],
+        }).then(
+          (value) => ({ status: "fulfilled" as const, value }),
+          (reason) => ({ status: "rejected" as const, reason })
+        );
+      }
+      if (withdrawn.status === "rejected") throw withdrawn.reason;
       expect(corrected.status).toBe("fulfilled");
       // Whichever landed first: the reduced cut (2) + the withdrawal (4).
       expect((await entryOf("pe594k")).consumedQty).toBe(6);
@@ -737,10 +807,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       const point = await seedPoint("pt594l", [{ id: "pe594l", entryDate: "2026-12-01", quantity: 5 }]);
       await sell(point, "l0", "2026-12-10", 3);
       const [withdrawn, annulled] = await Promise.allSettled([
-        callCut(operator.app, "withdrawFromPoint", {
+        callCutLegacy(operator.app, "withdrawFromPoint", {
           storeId: point.storeId, pointId: point.pointId, intentId: "l_withdraw", lines: [{ productId: point.productId, qty: 4 }],
         }),
-        callCut(operator.app, "annulPointCut", {
+        callCutLegacy(operator.app, "annulPointCut", {
           storeId: point.storeId, pointId: point.pointId, corteId: "corte_l0", intentId: "l_annul", motive: "Carrera",
         }),
       ]);
@@ -762,14 +832,14 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         storeId: "pt594a", pointId: "pt594a__mostrador", corteId: "corte_a0", intentId: "a_reduce", motive: "Era una pieza, no dos",
         lines: [{ productId: "p_pt594a", markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
       };
-      expect(resData(await callCut(operator.app, "correctPointCut", reduce))).toEqual({
+      expect(resData(await callCutLegacy(operator.app, "correctPointCut", reduce))).toEqual({
         corrected: false, alreadyApplied: true, corteId: "corte_corr_a_reduce",
       });
       expect(await leftOf("pe594a")).toBe(2);
       expect(await revisionOf("pt594a", "2026-12")).toBe(4);
 
       const annul = { storeId: "pt594b", pointId: "pt594b__mostrador", corteId: "corte_b0", intentId: "b_annul", motive: "Se capturó dos veces" };
-      expect(resData(await callCut(operator.app, "annulPointCut", annul))).toEqual({ registered: false, alreadyRegistered: true });
+      expect(resData(await callCutLegacy(operator.app, "annulPointCut", annul))).toEqual({ registered: false, alreadyRegistered: true });
       expect(await leftOf("pe594b")).toBe(3);
       expect(await revisionOf("pt594b", "2026-12")).toBe(4);
 
@@ -779,13 +849,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         [outsider.app, { ...reduce, storeId: "pt-other", pointId: "pt-other__mostrador" }],
         [operator.app, { ...reduce, corteId: "corte_a1" }],
       ] as const) {
-        await expect(callCut(app, "correctPointCut", payload)).rejects.toMatchObject({ code: "functions/already-exists" });
+        await expect(callCutLegacy(app, "correctPointCut", payload)).rejects.toMatchObject({ code: "functions/already-exists" });
       }
       for (const [app, payload] of [
         [outsider.app, { ...annul, storeId: "pt-other", pointId: "pt-other__mostrador" }],
         [operator.app, { ...annul, corteId: "corte_b1" }],
       ] as const) {
-        await expect(callCut(app, "annulPointCut", payload)).rejects.toMatchObject({ code: "functions/already-exists" });
+        await expect(callCutLegacy(app, "annulPointCut", payload)).rejects.toMatchObject({ code: "functions/already-exists" });
       }
       expect(await revisionOf("pt594a", "2026-12")).toBe(4);
       expect(await revisionOf("pt594b", "2026-12")).toBe(4);
@@ -799,13 +869,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     const recapture = (
       point: { storeId: string; pointId: string; productId: string },
       corteId: string, intentId: string, soldQty: number, motive: string
-    ) => callCut(operator.app, "correctPointCut", {
+    ) => callCutLegacy(operator.app, "correctPointCut", {
       storeId: point.storeId, pointId: point.pointId, corteId, intentId, motive,
       lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty }], writeOffs: [],
     });
     const annul = (
       point: { storeId: string; pointId: string; productId: string }, corteId: string, intentId: string
-    ) => callCut(operator.app, "annulPointCut", {
+    ) => callCutLegacy(operator.app, "annulPointCut", {
       storeId: point.storeId, pointId: point.pointId, corteId, intentId, motive: "Se capturó dos veces",
     });
 
@@ -910,7 +980,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     it("releasing pieces a withdrawal still holds is refused the same way", async () => {
       const point = await seedPoint("pt594q", [{ id: "pe594q", entryDate: "2026-12-01", quantity: 5 }]);
       expect(resData(await sell(point, "q0", "2026-12-10", 2))).toMatchObject({ registered: true });
-      expect(resData(await callCut(operator.app, "withdrawFromPoint", {
+      expect(resData(await callCutLegacy(operator.app, "withdrawFromPoint", {
         storeId: point.storeId, pointId: point.pointId, intentId: "q_w", lines: [{ productId: point.productId, qty: 1 }],
       }))).toMatchObject({ withdrawn: true });
       expect((await entryOf("pe594q")).consumedQty).toBe(3);
@@ -978,6 +1048,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un
       const fs = ctx.firestore();
       await setDoc(doc(fs, "users/tx-user617"), { role: "member" });
       await setDoc(doc(fs, "adminStores/pt-store"), { ownerUid: "tx-user617", memberUids: ["tx-user617", operator.uid] });
+      await setDoc(doc(fs, "products/p1"), { id: "p1", storeId: "pt-store", name: "Reloj", variants: [], quantityOnHand: 0 });
       await setDoc(doc(fs, "points/" + PT2), {
         id: PT2, storeId: "pt-store", name: "Mostrador 617", active: true,
         priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW2, updatedAt: NOW2,
@@ -994,6 +1065,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un
   const cut = (intentId: string, soldQty: number) => callCut(operator.app, "registerPointCut", {
     storeId: "pt-store", pointId: PT2, intentId, effectiveDate: "2026-12-05", commissionRate: 0.2,
     lines: [{ productId: "p1", markedPriceCents: 10000, soldQty }],
+    expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-617", quantity: soldQty }] }],
+    expectedWriteOffAllocations: [],
   });
 
   it("cobro: la misma carga responde idempotente; otra carga con el mismo intento se rechaza", async () => {
@@ -1061,6 +1134,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación de asi
       const fs = ctx.firestore();
       await setDoc(doc(fs, "users/rx-user"), { role: "member" });
       await setDoc(doc(fs, `adminStores/${STORE}`), { ownerUid: "rx-user", memberUids: ["rx-user", operator.uid, concurrentOperator.uid] });
+      await setDoc(doc(fs, "products/p1"), { storeId: STORE, name: "Collar", variants: [], quantityOnHand: 0 });
+      await setDoc(doc(fs, "products/p2"), { storeId: STORE, name: "Aretes", variants: [], quantityOnHand: 0 });
       await setDoc(doc(fs, `points/${RX}`), {
         id: RX, storeId: STORE, name: "Vitrina", active: true,
         priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
@@ -1107,6 +1182,30 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación de asi
       expect(await corteDoc(`corte_rx-sale-stale-${index}`)).toBeUndefined();
     }
     expect(await consumed()).toEqual([3, 0, 0]);
+  });
+
+  it("rechaza vender una variante que ya no existe en la ficha del producto", async () => {
+    const intentId = `rx-removed-variant-${Date.now()}`;
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/rx-variant"), {
+        storeId: STORE, name: "Anillo", variants: [{ id: "v-rx", color: "Plata" }], quantityOnHand: 0,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-rx-variant"), {
+        id: "pe-rx-variant", storeId: STORE, pointId: RX, productId: "rx-variant", variantId: "v-rx",
+        productName: "Anillo", variantColor: "Plata", entryDate: "2026-11-01", quantity: 2, consumedQty: 0,
+        markedPriceCents: 10000, unitCostCents: 4000, createdAt: NOW, updatedAt: NOW,
+      });
+      // This represents the operator removing the variant after the point was stocked.
+      await setDoc(doc(fs, "products/rx-variant"), { storeId: STORE, name: "Anillo", variants: [], quantityOnHand: 0 });
+    });
+    await expect(callCut(operator.app, "registerPointCut", {
+      ...base, intentId, lines: [{ ...sale, productId: "rx-variant", variantId: "v-rx" }],
+      expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-rx-variant", quantity: 1 }] }],
+      expectedWriteOffAllocations: [],
+    })).rejects.toThrow(/variante|diseño|color/i);
+    expect(await getDoc(doc(reader, "pointEntries/pe-rx-variant")).then((snap) => snap.data()!.consumedQty)).toBe(0);
+    expect(await corteDoc(`corte_${intentId}`)).toBeUndefined();
   });
 
   it("asignaciones esperadas mal formadas: rechazo de argumentos y sin cambios", async () => {

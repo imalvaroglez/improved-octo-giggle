@@ -14,7 +14,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Button, CheckboxField, Money, SelectField, TextField } from "../../design-system";
 import { formatDate } from "../../lib/dates";
-import { formatMoneyPlain } from "../../lib/money";
+import { formatMoneyExact, formatMoneyPlain } from "../../lib/money";
 import { looseText } from "../../lib/text";
 import {
   availableAtPrice,
@@ -119,6 +119,7 @@ export function PointInventory({
   onViewCut,
   onSelectionCleared,
   onSelectionLost,
+  onSelectionChanged,
   pendingAttempt,
   clearSignal = 0,
   busy = false,
@@ -143,6 +144,8 @@ export function PointInventory({
    * discard it (#598). The parent keeps an attempt whose outcome is unknown
    * reachable, and treats the next capture as another operation. */
   onSelectionLost?: () => void;
+  /** Keep route discard protection in sync with the component-owned capture. */
+  onSelectionChanged?: (selected: boolean) => void;
   /** #598: the parent's way back to an attempt that got no answer. It rides
    * INSIDE the selection bar — next to the actions it may leave blocked, where
    * the operator is looking — or takes the bar's place when nothing is
@@ -162,6 +165,7 @@ export function PointInventory({
   const [losses, setLosses] = useState<Record<string, { qty: string; reason: string }>>({});
   const [qty, setQty] = useState<Record<string, string>>({});
   const [byPrice, setByPrice] = useState<Record<string, Record<string, string>>>({});
+  const [comparisonGrossCents, setComparisonGrossCents] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   // Said when another session took the pieces of a selected row.
   const [droppedNotice, setDroppedNotice] = useState<string | null>(null);
@@ -173,11 +177,16 @@ export function PointInventory({
   useEffect(() => {
     setQty({});
     setByPrice({});
+    setComparisonGrossCents(null);
     setExpanded({});
     setLosses({});
     setDroppedNotice(null);
     broughtIntoView.current.clear();
   }, [clearSignal]);
+  useEffect(() => {
+    onSelectionChanged?.(Object.keys(qty).length > 0);
+    return () => onSelectionChanged?.(false);
+  }, [qty, onSelectionChanged]);
 
   const rows = useMemo(() => buildInventoryRows(entries, operations), [entries, operations]);
   const rowsByKey = useMemo(() => new Map(rows.map((row) => [row.key, row])), [rows]);
@@ -206,6 +215,7 @@ export function PointInventory({
     // left selected (#598 — an attempt without answer must stay reachable).
     if (Object.keys(qty).length === lost.length) {
       onSelectionLost?.();
+      setComparisonGrossCents(null);
       // The fields the operator may have been on just left with the selection:
       // the focus goes to the search instead of the top of the document. Never
       // while a dialog or the bar itself holds it.
@@ -354,12 +364,18 @@ export function PointInventory({
   }
 
   function setPriceQty(key: string, priceCents: number, value: string) {
+    if (comparisonGrossCents === null && ranOutRows.includes(key) && selection.grossCents !== null) {
+      setComparisonGrossCents(selection.grossCents);
+    }
     setByPrice((prev) => ({ ...prev, [key]: { ...(prev[key] ?? {}), [String(priceCents)]: value } }));
   }
 
   /** #598: the operator drops a captured price from the row. Its pieces stay
    * in the capture without a price — waiting for hers, never a default one. */
   function removePriceQty(key: string, priceCents: number) {
+    if (comparisonGrossCents === null && ranOutRows.includes(key) && selection.grossCents !== null) {
+      setComparisonGrossCents(selection.grossCents);
+    }
     setByPrice((prev) => {
       const split = prev[key];
       if (!split) return prev;
@@ -372,7 +388,10 @@ export function PointInventory({
   function toggleRow(row: InventoryRow) {
     setDroppedNotice(null);
     const wasChecked = isChecked(row.key);
-    if (wasChecked && Object.keys(qty).length === 1) onSelectionCleared?.();
+    if (wasChecked && Object.keys(qty).length === 1) {
+      onSelectionCleared?.();
+      setComparisonGrossCents(null);
+    }
     setQty((prev) => {
       const next = { ...prev };
       if (wasChecked) delete next[row.key];
@@ -462,6 +481,7 @@ export function PointInventory({
   function clearSelection() {
     onSelectionCleared?.();
     setDroppedNotice(null);
+    setComparisonGrossCents(null);
     setQty({});
     setByPrice({});
     setLosses({});
@@ -804,6 +824,11 @@ export function PointInventory({
                     </span>
                   )}
                 </p>
+                {comparisonGrossCents !== null && selection.grossCents !== null && comparisonGrossCents !== selection.grossCents ? (
+                  <p className="text-xs font-medium text-on-surface-soft">
+                    Antes {formatMoneyExact(centsToPesos(comparisonGrossCents))} · Ahora {formatMoneyExact(centsToPesos(selection.grossCents))} · Diferencia {selection.grossCents > comparisonGrossCents ? "+" : "−"}{formatMoneyExact(centsToPesos(Math.abs(selection.grossCents - comparisonGrossCents)))}
+                  </p>
+                ) : null}
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button variant="ghost" size="sm" onClick={clearSelection}>
@@ -812,7 +837,7 @@ export function PointInventory({
                 <Button variant="secondary" size="sm" disabled={!canWithdraw} onClick={() => onWithdraw(selection)}>
                   Retirar al almacén
                 </Button>
-                <Button size="sm" disabled={!canCut} onClick={() => onRegisterCut(writeOffs.length ? { ...selection, writeOffs } : selection)}>
+                <Button size="sm" disabled={!canCut} onClick={() => onRegisterCut({ ...selection, ...(comparisonGrossCents !== null ? { comparisonGrossCents } : {}), ...(writeOffs.length ? { writeOffs } : {}) })}>
                   Registrar corte
                 </Button>
               </div>

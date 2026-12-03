@@ -20,7 +20,7 @@ const PLATFORM_ADMIN_EMAILS = new Set([
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-async function requireOperator(db, storeId, auth) {
+async function requireOperator(tx, db, storeId, auth) {
   const uid = auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
   const email = String(auth?.token?.email ?? "").toLowerCase();
@@ -28,7 +28,9 @@ async function requireOperator(db, storeId, auth) {
   // the same condition firestore.rules demands from super_admin. An
   // unverified account claiming the address falls through to membership.
   if (PLATFORM_ADMIN_EMAILS.has(email) && auth?.token?.email_verified === true) return;
-  const snap = await db.collection("adminStores").doc(storeId).get();
+  // Keep authorization in the same transaction as the movement. A concurrent
+  // membership revocation then conflicts and retries against the new record.
+  const snap = await tx.get(db.collection("adminStores").doc(storeId));
   const members = snap.get("memberUids") ?? [];
   const owner = snap.get("ownerUid");
   if (!members.includes(uid) && owner !== uid) {
@@ -179,10 +181,9 @@ export const registerPointCut = onCall(
     });
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const opId = `corte_${intentId}`;
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       // Idempotency first: this exact intent already landed → nothing to do.
       const opRef = db.collection("pointOperations").doc(opId);
       const saved = await tx.get(opRef);
@@ -210,6 +211,23 @@ export const registerPointCut = onCall(
       // Fresh evidence — the plan is re-derived server-side, never trusted.
       const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
       const entries = entriesSnap.docs.map((docSnap) => docSnap.data());
+      const requestedLines = [...lines, ...writeOffs];
+      const productIds = [...new Set(requestedLines.map((line) => line.productId))];
+      const productSnaps = await Promise.all(productIds.map((productId) =>
+        tx.get(db.collection("products").doc(productId))));
+      const products = new Map(productIds.map((productId, index) => [productId, productSnaps[index]]));
+      for (const line of requestedLines) {
+        const product = products.get(line.productId);
+        if (!product?.exists || product.get("storeId") !== storeId) {
+          throw new HttpsError("failed-precondition", "El producto del corte ya no pertenece a esta tienda.");
+        }
+        if (line.variantId) {
+          const variants = Array.isArray(product.get("variants")) ? product.get("variants") : [];
+          if (!variants.some((variant) => variant?.id === line.variantId)) {
+            throw new HttpsError("failed-precondition", "La variante elegida ya no existe en el diseño del producto.");
+          }
+        }
+      }
       const plan = planCortePort(entries, lines, writeOffs, commissionRate, effectiveDate);
       if (plan.errors.length > 0) {
         throw new HttpsError("failed-precondition", plan.errors.join(" "));
@@ -288,11 +306,10 @@ export const registerPointCutPayment = onCall(
     if (!isRealDate(date)) throw new HttpsError("invalid-argument", "La fecha real del cobro no es una fecha real.");
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const paymentOpId = `cobro_${intentId}`;
     const paymentPayload = paymentIntentPayload(corteId, method, date);
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       const paymentRef = db.collection("pointOperations").doc(paymentOpId);
       const savedPayment = await tx.get(paymentRef);
       if (savedPayment.exists) {
@@ -517,11 +534,10 @@ export const annulPointCut = onCall(
     if (typeof motive !== "string" || !motive.trim()) throw new HttpsError("invalid-argument", "La anulación necesita su motivo.");
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const annulmentOpId = `anul_${intentId}`;
     const annulPayload = annulIntentPayload(corteId, motive);
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       // #524 QA (mayor): an authorized close fixed this month's money — its
       // cuts cannot be annulled; the recomposition would stop reconciling
       // with the close and its profit distribution.
@@ -650,12 +666,11 @@ export const correctPointCut = onCall(
     validateLines(lines, writeOffs);
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const corrOpId = `corr_${intentId}`;
     const newCorteId = `corte_corr_${intentId}`;
     const corrPayload = correctionIntentPayload(corteId, lines, writeOffs, motive);
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       // Idempotency first: this exact intent already landed → nothing to do.
       const corrRef = db.collection("pointOperations").doc(corrOpId);
       const savedCorr = await tx.get(corrRef);

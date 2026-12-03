@@ -632,147 +632,65 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
   });
 });
 
-describe("#608 salir de la ficha no descarta en silencio una captura de corte", () => {
-  const ISSUE_ENTRY: PointEntry = {
-    id: "pe1", storeId: "store_olivia", pointId: "store_olivia__mostrador", productId: "p1",
-    productName: "Reloj Citizen", entryDate: "2026-11-01", quantity: 10, consumedQty: 0,
+describe("#608 salir de la ficha protege la selección de inventario", () => {
+  const pointId = "store_olivia__mostrador";
+  const pointName = "Mostrador centro";
+  const productName = "Reloj Citizen";
+  const issueEntry: PointEntry = {
+    id: "pe1", storeId: "store_olivia", pointId, productId: "p1", productName,
+    entryDate: "2026-11-01", quantity: 10, consumedQty: 0,
     markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW, updatedAt: NOW,
   };
 
   function withStockedPoint() {
-    state.points = [
-      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
-    ];
-    state.pointEntries = [ISSUE_ENTRY];
+    state.points = [{ id: pointId, storeId: "store_olivia", name: pointName, active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    state.pointEntries = [issueEntry];
   }
 
-  function openCapture() {
-    fireEvent.click(screen.getByText("Mostrador centro"));
-    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+  function openSelection() {
+    fireEvent.click(screen.getByText(pointName));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${productName}` }));
+    fireEvent.change(screen.getAllByLabelText(`Piezas de ${productName}`)[0], { target: { value: "3" } });
   }
 
-  // From an already-open ficha (the capture toggle reads cutOpen).
-  function openCaptureFromFicha() {
-    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
-  }
-
-  const confirmCutButton = () => screen.getAllByRole("button", { name: "Registrar corte" }).slice(-1)[0];
-
-  it("«Cerrar captura» conserva lo escrito y la fecha: reabrir y reintentar reutiliza la misma intención", async () => {
+  it("«Volver a puntos» pide decidir; quedarse conserva la selección y descartar sale", async () => {
     withStockedPoint();
-    mocks.registerPointCut.mockRejectedValueOnce(new Error("se perdió la respuesta"));
     mount();
-    openCapture();
-    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "3" } });
-    fireEvent.change(screen.getByLabelText("Fecha efectiva"), { target: { value: "2026-11-18" } });
-    // Primer envío: la respuesta se pierde y la captura sigue abierta.
-    fireEvent.click(confirmCutButton());
-    await screen.findByText(/se perdió la respuesta/);
-    expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
-    // Cerrar y reabrir NO descarta ni reminte: datos y fecha intactos.
-    fireEvent.click(screen.getByRole("button", { name: "Cerrar captura" }));
-    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
-    expect((screen.getByLabelText("Vendidas") as HTMLInputElement).value).toBe("3");
-    expect((screen.getByLabelText("Fecha efectiva") as HTMLInputElement).value).toBe("2026-11-18");
-    // El reintento usa la MISMA intención: si el primero sí llegó, el servidor
-    // responde ya-registrado en vez de cobrar dos veces el corte.
-    fireEvent.click(confirmCutButton());
-    await screen.findByText(/Corte registrado/i);
-    expect(mocks.registerPointCut).toHaveBeenCalledTimes(2);
-    const [first, second] = mocks.registerPointCut.mock.calls.map((call) => call[0].intentId);
-    expect(first).toBeTruthy();
-    expect(second).toBe(first);
-  });
-
-  it("«Volver a puntos» con captura pide confirmación: quedarse conserva todo, confirmar descarta y no traslada la intención", async () => {
-    withStockedPoint();
-    mocks.registerPointCut.mockRejectedValueOnce(new Error("se perdió la respuesta"));
-    mount();
-    openCapture();
-    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "3" } });
-    fireEvent.click(confirmCutButton());
-    await screen.findByText(/se perdió la respuesta/);
-    const firstIntent = mocks.registerPointCut.mock.calls[0][0].intentId;
-    // Salir pide la decisión explícita; quedarse no toca nada.
+    openSelection();
     fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
-    const guard = screen.getByRole("dialog");
-    expect(within(guard).getByText(/se pierde/i)).toBeTruthy();
+    const guard = screen.getByRole("dialog", { name: "¿Descartar la captura del corte?" });
+    expect(within(guard).getByText(/esa captura se pierde/i)).toBeInTheDocument();
     fireEvent.click(within(guard).getByRole("button", { name: "Seguir capturando" }));
-    expect(screen.getByRole("button", { name: "Cerrar captura" })).toBeInTheDocument();
-    expect((screen.getByLabelText("Vendidas") as HTMLInputElement).value).toBe("3");
-    // Confirmar el descarto sí sale.
+    expect(screen.getByRole("checkbox", { name: `Seleccionar ${productName}` })).toBeChecked();
+    expect(screen.getAllByLabelText(`Piezas de ${productName}`)[0]).toHaveValue("3");
+
     fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Descartar y salir" }));
-    // El listado vuelve (su buscador) y la captura ya no está.
-    expect(await screen.findByLabelText("Buscar puntos")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Vendidas")).toBeNull();
-    // Reabrir el MISMO punto arranca en blanco y con una intención nueva.
-    fireEvent.click(screen.getByText("Mostrador centro"));
-    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
-    expect((screen.getByLabelText("Vendidas") as HTMLInputElement).value).toBe("");
-    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "1" } });
-    fireEvent.click(confirmCutButton());
-    await screen.findByText(/Corte registrado/i);
-    expect(mocks.registerPointCut).toHaveBeenCalledTimes(2);
-    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(firstIntent);
-  });
-
-  it("la navegación principal con captura pide confirmación: la ficha no se abandona en silencio", async () => {
-    withStockedPoint();
-    mount();
-    openCapture();
-    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "3" } });
-    // Un destino cualquiera del panel (p. ej. Inicio) encuentra la compuerta.
-    act(() => { navigate("/inicio"); });
-    const guard = screen.getByRole("dialog");
-    expect(within(guard).getByRole("button", { name: "Seguir capturando" })).toBeInTheDocument();
-    // Quedarse conserva la ficha y la captura; no hubo cambio de ruta.
-    fireEvent.click(within(guard).getByRole("button", { name: "Seguir capturando" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect((screen.getByLabelText("Vendidas") as HTMLInputElement).value).toBe("3");
-    // Confirmar el descarte sí deja salir a la ruta pedida.
-    act(() => { navigate("/inicio"); });
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Descartar y salir" }));
-    await waitFor(() => expect(screen.queryByLabelText("Vendidas")).toBeNull());
-    expect(window.location.pathname).toBe("/inicio");
-  });
-
-  it("el retroceso del navegador con captura pide confirmación y conserva la ficha", async () => {
-    withStockedPoint();
-    mount();
-    fireEvent.click(screen.getByText("Mostrador centro"));
-    openCaptureFromFicha();
-    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "3" } });
-    await act(async () => { window.history.back(); });
-    const guard = await screen.findByRole("dialog");
-    fireEvent.click(within(guard).getByRole("button", { name: "Seguir capturando" }));
-    // La ruta restaurada: la captura sigue ahí.
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect((screen.getByLabelText("Vendidas") as HTMLInputElement).value).toBe("3");
-    // Confirmar el descarte permite completar el retroceso.
-    await act(async () => { window.history.back(); });
-    const guard2 = await screen.findByRole("dialog");
-    fireEvent.click(within(guard2).getByRole("button", { name: "Descartar y salir" }));
-    await waitFor(() => expect(screen.queryByLabelText("Vendidas")).toBeNull());
     expect(await screen.findByLabelText("Buscar puntos")).toBeInTheDocument();
   });
 
-  it("«Volver a puntos» sin datos capturados regresa directo, sin aviso", async () => {
+  it("la navegación y el retroceso del navegador también protegen la selección", async () => {
     withStockedPoint();
     mount();
-    openCapture();
-    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
-    expect(await screen.findByText(/Mostrador centro/)).toBeInTheDocument();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    openSelection();
+    act(() => { navigate("/inicio"); });
+    let guard = await screen.findByRole("dialog", { name: "¿Descartar la captura del corte?" });
+    fireEvent.click(within(guard).getByRole("button", { name: "Seguir capturando" }));
+    expect(screen.getAllByLabelText(`Piezas de ${productName}`)[0]).toHaveValue("3");
+
+    await act(async () => { window.history.back(); });
+    guard = await screen.findByRole("dialog", { name: "¿Descartar la captura del corte?" });
+    fireEvent.click(within(guard).getByRole("button", { name: "Descartar y salir" }));
+    await waitFor(() => expect(screen.queryByLabelText(`Piezas de ${productName}`)).toBeNull());
   });
 
-  it("«Cerrar captura» sin datos capturados cierra directo, sin aviso", () => {
+  it("sin selección, volver a puntos no muestra una confirmación", async () => {
     withStockedPoint();
     mount();
-    openCapture();
-    fireEvent.click(screen.getByRole("button", { name: "Cerrar captura" }));
-    expect(screen.getByRole("button", { name: "Registrar corte" })).toBeInTheDocument();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByText(pointName));
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    expect(await screen.findByLabelText("Buscar puntos")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "¿Descartar la captura del corte?" })).toBeNull();
   });
 });
 
@@ -1236,6 +1154,7 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     await screen.findByText(/Network request failed/i);
     fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
     fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "¿Descartar la captura del corte?" })).getByRole("button", { name: "Descartar y salir" }));
     await screen.findByLabelText("Buscar puntos");
 
     // Otro punto mientras tanto: la intención del primero se aparca, no se borra.
@@ -2630,34 +2549,32 @@ describe("#609 «Retirar» y la captura del corte distinguen la variante sin cor
     withTwoVariantsInPoint();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
-    fireEvent.click(screen.getByRole("button", { name: "Retirar" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${LONG_NAME} · Oro Rosa` }));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${LONG_NAME} · Plata Vieja` }));
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getAllByText(LONG_NAME, { selector: "p" })).toHaveLength(2);
-    expect(within(dialog).getByText("Oro Rosa")).toBeTruthy();
-    expect(within(dialog).getByText("Plata Vieja")).toBeTruthy();
+    const itemNames = [...dialog.querySelectorAll("li > p.font-semibold")].map((item) => item.textContent);
+    expect(itemNames).toHaveLength(2);
+    expect(itemNames[0]).toContain(`${LONG_NAME} · Oro Rosa`);
+    expect(itemNames[1]).toContain(`${LONG_NAME} · Plata Vieja`);
     // El nombre no se corta: sin truncate, con quiebre de línea.
-    const nameP = within(dialog).getAllByText(LONG_NAME, { selector: "p" })[0];
+    const nameP = dialog.querySelector("li > p.font-semibold") as HTMLParagraphElement;
     expect(nameP.className).not.toContain("truncate");
     expect(nameP.className).toContain("break-words");
-    // «10 en el punto» comparte la línea de su variante.
-    expect(within(dialog).getByText(/10 en el punto/)).toBeTruthy();
-    expect(within(dialog).getByText(/6 en el punto/)).toBeTruthy();
+    expect(within(dialog).getByText(/Punto 10 → 9/)).toBeTruthy();
+    expect(within(dialog).getByText(/Punto 6 → 5/)).toBeTruthy();
   });
 
   it("la captura del corte muestra la variante completa y el nombre sin cortar", () => {
     withTwoVariantsInPoint();
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${LONG_NAME} · Oro Rosa` }));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${LONG_NAME} · Plata Vieja` }));
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
-    // La captura (el bloque con «Vendidas»), no el historial de la ficha.
-    const capture = screen.getAllByLabelText("Vendidas")[0].closest('div[class*="ring-edge"]');
-    expect(capture).toBeTruthy();
-    expect(within(capture as HTMLElement).getAllByText(LONG_NAME, { selector: "p" })).toHaveLength(2);
-    expect(within(capture as HTMLElement).getByText("Oro Rosa")).toBeTruthy();
-    expect(within(capture as HTMLElement).getByText("Plata Vieja")).toBeTruthy();
-    const nameP = within(capture as HTMLElement).getAllByText(LONG_NAME, { selector: "p" })[0];
-    expect(nameP.className).not.toContain("truncate");
-    expect(nameP.className).toContain("break-words");
+    const dialog = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(dialog).getByText(`${LONG_NAME} · Oro Rosa`)).toBeInTheDocument();
+    expect(within(dialog).getByText(`${LONG_NAME} · Plata Vieja`)).toBeInTheDocument();
   });
 });
 

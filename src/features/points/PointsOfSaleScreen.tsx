@@ -31,7 +31,7 @@ import {
   StatRow,
   useToast,
 } from "../../design-system";
-import { navigate } from "../../lib/router";
+import { navigate, setRouteGuard } from "../../lib/router";
 import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
@@ -292,6 +292,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     if (editError) editNameRef.current?.focus();
   }, [editError]);
   const [selection, setSelection] = useState<PointSelection | null>(null);
+  const [hasInventorySelection, setHasInventorySelection] = useState(false);
+  const [pendingExit, setPendingExit] = useState<{ kind: "button" } | { kind: "path"; path: string } | { kind: "back" } | null>(null);
+  const hasInventorySelectionRef = useRef(false);
   const [selectionClearSignal, setSelectionClearSignal] = useState(0);
   const [confirmEntries, setConfirmEntries] = useState<PointEntry[]>([]);
   const [cutObservations, setCutObservations] = useState("");
@@ -618,6 +621,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setEditingPoint(null);
     setEditName("");
     setSelection(null);
+    setHasInventorySelection(false);
+    setPendingExit(null);
     setPointTab("mercancia");
     setCutOpen(false);
     setCommissionPct("");
@@ -636,6 +641,21 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setExhibDate(todayIso());
     setExhibOpening(false);
     setPayMethod("cash");
+  }, [openPointId]);
+  useEffect(() => {
+    hasInventorySelectionRef.current = hasInventorySelection;
+  }, [hasInventorySelection]);
+  useEffect(() => {
+    if (openPointId === null) {
+      setRouteGuard(null);
+      return;
+    }
+    setRouteGuard({
+      guardedPath: window.location.pathname,
+      refuseLeave: () => hasInventorySelectionRef.current,
+      onBlocked: (exit) => setPendingExit(exit.nativeBack ? { kind: "back" } : { kind: "path", path: exit.intendedPath }),
+    });
+    return () => setRouteGuard(null);
   }, [openPointId]);
   // #594: a refusal stays until the operator edits the capture again.
   useEffect(() => { setAnnulError(null); }, [annulMotive]);
@@ -681,6 +701,25 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       listReturn.current = { scope: listScope, pointId: "", scrollY: 0, focusId: LIST_SEARCH_ID };
       navigate("/ventas/puntos");
     }
+  }
+
+  function requestBackToPoints() {
+    if (hasInventorySelection) {
+      setPendingExit({ kind: "button" });
+      return;
+    }
+    backToPoints();
+  }
+
+  function confirmDiscardAndLeave() {
+    const exit = pendingExit;
+    setPendingExit(null);
+    setHasInventorySelection(false);
+    setSelection(null);
+    setSelectionClearSignal((signal) => signal + 1);
+    if (exit?.kind === "path") navigate(exit.path, {}, false, true);
+    else if (exit?.kind === "back") window.history.back();
+    else backToPoints();
   }
 
   function closeCreation() {
@@ -1266,7 +1305,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         {openPoint ? (
           <Card className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button variant="ghost" size="sm" onClick={backToPoints}>
+              <Button variant="ghost" size="sm" onClick={requestBackToPoints}>
                 Volver a puntos
               </Button>
               <Badge>{(() => { const oldest = summaries.get(openPoint.id)?.oldestEntryDate; return oldest ? `Pieza más antigua desde el ${formatDate(oldest)}` : "Ficha"; })()}</Badge>
@@ -1386,6 +1425,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         setCutAttempt((attempt) => lose(attempt, cutOpen));
                         setWithdrawAttempt((attempt) => lose(attempt, withdrawing));
                       }}
+                      onSelectionChanged={setHasInventorySelection}
                       onRegisterCut={(selected) => {
                         setSelection(selected);
                         // An unknown outcome retries what the operator reviewed
@@ -1604,13 +1644,30 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       </div>
 
       <Dialog
+        open={pendingExit !== null}
+        onClose={() => setPendingExit(null)}
+        title="¿Descartar la captura del corte?"
+        tone="danger"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setPendingExit(null)}>Seguir capturando</Button>
+            <Button variant="danger" onClick={confirmDiscardAndLeave}>Descartar y salir</Button>
+          </>
+        }
+      >
+        <p className="text-sm text-on-surface-soft">
+          Seleccionaste piezas de este punto que aún no se registran. Si sales ahora, esa captura se pierde. Quédate para revisarla o descártala antes de salir.
+        </p>
+      </Dialog>
+
+      <Dialog
         open={creating}
         onClose={closeCreation}
         title="Nuevo punto de venta"
         footer={
           <>
             <Button variant="ghost" disabled={busy} onClick={closeCreation}>Cancelar</Button>
-            <Button disabled={busy || !hasVisibleText(name)} onClick={() => void createPoint()}>Crear punto</Button>
+            <Button id="point-create-submit" disabled={busy || !hasVisibleText(name)} onClick={() => void createPoint()}>Crear punto</Button>
           </>
         }
       >
@@ -1621,6 +1678,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           error={createError ?? undefined}
           value={name}
           onChange={(e) => { setName(e.target.value); setCreateError(null); }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              document.getElementById("point-create-submit")?.click();
+            }
+          }}
         />
         <p className="text-xs text-on-surface-soft">
           Para el piloto, el punto vende al nivel Regular y sugiere una comisión del 20%; se confirman en cada corte.
@@ -1722,6 +1785,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           <>
             <Button variant="ghost" disabled={busy} onClick={() => setEditingPoint(null)}>Cancelar</Button>
             <Button
+              id="point-edit-submit"
               disabled={busy || !hasVisibleText(editName) || editName.trim() === editingPoint?.expectedName}
               onClick={() => {
                 if (!openPoint || editingPoint?.id !== openPoint.id) return;
@@ -1762,6 +1826,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           error={editError ?? undefined}
           value={editName}
           onChange={(e) => { setEditName(e.target.value); setEditError(null); }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              document.getElementById("point-edit-submit")?.click();
+            }
+          }}
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
         />
       </Dialog>
@@ -2081,6 +2151,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 <StatRow label="Venta bruta">
                   <Money exact amount={pesos(cutPlan.totals.grossSaleCents)} />
                 </StatRow>
+                {selection?.comparisonGrossCents !== undefined && selection.grossCents !== null &&
+                  selection.comparisonGrossCents !== selection.grossCents ? (
+                  <>
+                    <StatRow label="Antes de reasignar">
+                      <Money exact amount={pesos(selection.comparisonGrossCents)} />
+                    </StatRow>
+                    <StatRow label="Diferencia">
+                      {selection.grossCents > selection.comparisonGrossCents ? "+" : "−"}
+                      <Money exact amount={pesos(Math.abs(selection.grossCents - selection.comparisonGrossCents))} />
+                    </StatRow>
+                  </>
+                ) : null}
                 {/* #598 «tasa en el resumen»: the applied rate, never the point's suggestion unannounced. */}
                 <StatRow label={commissionInvalid ? "Comisión (revisa el porcentaje)" : `Comisión (${percentText(effectiveCommission)}%)`}>
                   {/* #598: no figure that depends on a rate the operator did not write is painted as known. */}
@@ -2178,7 +2260,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           <ul className="space-y-2">
             {withdrawal.map(({ dimension, entries, allocations, available, warehouse }) => (
               <li key={JSON.stringify(dimension)} className="border-b border-rule pb-2">
-                <p className="font-semibold">
+                <p className="font-semibold break-words">
                   {entries[0]?.productName ?? "Producto"}
                   {entries[0]?.variantColor ? ` · ${entries[0].variantColor}` : ""} × {dimension.quantity}
                 </p>
