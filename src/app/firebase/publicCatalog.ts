@@ -83,6 +83,8 @@ export type PublicStore = {
   /** Visible tiers with informative minimums; null on legacy/stale projections. */
   priceTiers?: PublicPriceTier[] | null;
   defaultTierId?: string | null;
+  /** Active detail snapshot, switched with the catalog manifest. */
+  catalogVersion?: string;
 };
 
 export type PublicCatalog = {
@@ -328,7 +330,9 @@ export async function loadPublicCatalog(slug: string): Promise<{
 
 /**
  * Load a single product's public detail by store slug + product slug. Anonymous.
- * The detail doc id is {storeId}__{slug}. storeId comes from publicStores/{slug};
+ * The active detail doc id includes the catalog version when available. The
+ * version is read with publicStores/{slug}, which changes in the same
+ * transaction as the active manifest; legacy stores retain the old id.
  * a storefront doc published before 390e76a carries no storeId, in which case the
  * loader falls back to publicCatalogs/{slug}. PublicCatalogNotFoundError fires
  * only when NEITHER doc has one (the store was never published). Both sources are
@@ -356,7 +360,10 @@ export async function loadPublicProduct(
     if (!catStoreId) throw new PublicCatalogNotFoundError(storeSlug);
     store = { ...store, storeId: catStoreId };
   }
-  const productSnap = await getDocRest(`publicProducts/${store.storeId}__${productSlug}`);
+  const detailId = store.catalogVersion
+    ? `${store.storeId}__${productSlug}__${store.catalogVersion}`
+    : `${store.storeId}__${productSlug}`;
+  const productSnap = await getDocRest(`publicProducts/${detailId}`);
 
   if (!productSnap.exists) throw new PublicProductNotFoundError(productSlug);
   const product = productSnap.data as PublicProductDetail;

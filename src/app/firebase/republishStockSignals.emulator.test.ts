@@ -206,13 +206,29 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
       const admin = context.firestore();
       // The save persisted price 120; a concurrent reception added stock afterwards.
       await updateDoc(doc(admin, productPath), { quantityOnHand: 4, prices: { t_retail: 120 } });
-      await setDoc(doc(admin, detailPath), { storeId: store.id, price: 95, stockSignal: "disponible" });
+      await setDoc(doc(admin, "publicStores", store.slug), { storeId: store.id, slug: store.slug, catalogVersion: "v1" });
+      await setDoc(doc(admin, "publicProducts", `${store.id}__${product.slug}__v1`), { storeId: store.id, price: 95, stockSignal: "disponible" });
     });
     const savedButStale = { ...product, prices: { t_retail: 120 }, quantityOnHand: 0 };
 
     await upsertPublicProduct(savedButStale, store.slug, [savedButStale], [], store);
 
-    expect((await getDoc(doc(db, detailPath))).data()).toMatchObject({ price: 120, stockSignal: "disponible" });
+    expect((await getDoc(doc(db, "publicProducts", `${store.id}__${product.slug}__v1`))).data()).toMatchObject({ price: 120, stockSignal: "disponible" });
+  });
+
+  it("removes the active versioned detail when a saved product is unpublished", async () => {
+    const versionedPath = `publicProducts/${store.id}__${product.slug}__v1`;
+    await env.withSecurityRulesDisabled(async (context) => {
+      const admin = context.firestore();
+      await setDoc(doc(admin, "publicStores", store.slug), { storeId: store.id, slug: store.slug, catalogVersion: "v1" });
+      await setDoc(doc(admin, versionedPath), { storeId: store.id, storeSlug: store.slug, productSlug: product.slug });
+      await updateDoc(doc(admin, productPath), { status: "draft", isPublic: false });
+    });
+
+    const draft = { ...product, status: "draft" as const, isPublic: false };
+    await upsertPublicProduct(draft, store.slug, [draft], [], store);
+
+    expect((await getDoc(doc(db, versionedPath))).exists()).toBe(false);
   });
 
   it("does update availability for the touched product (manual stock edit)", async () => {
@@ -294,7 +310,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     expect(segmentProducts).toEqual([
       expect.objectContaining({ productSlug: product.slug, stockSignal: "disponible" }),
     ]);
-    expect((await getDoc(doc(db, detailPath))).data()).toMatchObject({ price: 80, stockSignal: "disponible" });
+    const publicStore = (await getDoc(doc(db, "publicStores", store.slug))).data();
+    const versionedDetailPath = `publicProducts/${store.id}__${product.slug}__${publicStore?.catalogVersion}`;
+    expect((await getDoc(doc(db, versionedDetailPath))).data()).toMatchObject({ price: 80, stockSignal: "disponible" });
     expect((await getDoc(doc(db, "publicProducts", `${store.id}__retirada`))).exists()).toBe(false);
   });
 

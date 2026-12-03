@@ -2011,6 +2011,11 @@ export function publicProductId(storeId: string, productSlug: string): string {
   return `${storeId}__${productSlug}`;
 }
 
+/** Versioned detail id used by full publications until their manifest activates. */
+export function publicProductVersionId(storeId: string, productSlug: string, version: string): string {
+  return `${publicProductId(storeId, productSlug)}__${version}`;
+}
+
 /** Primary gallery image URL (first isPrimary, else first image), for the grid. */
 function primaryImage(product: Product): string | null {
   const imgs = product.images;
@@ -2357,13 +2362,21 @@ export async function republishStockSignals(
       trace(`detail-product-read product=${previous.id} exists=${Boolean(current)}`);
       if (!current?.slug) return;
 
-      const detailRef = doc(db, "publicProducts", publicProductId(store.id, current.slug));
+      const publicStore = await tx.get(doc(db, "publicStores", store.slug));
+      const activeVersion = publicStore.get("catalogVersion");
+      const detailId = typeof activeVersion === "string"
+        ? publicProductVersionId(store.id, current.slug, activeVersion)
+        : publicProductId(store.id, current.slug);
+      const detailRef = doc(db, "publicProducts", detailId);
       const detail = await tx.get(detailRef);
       trace(`detail-public-read product=${previous.id} exists=${detail.exists()}`);
       if (!detail.exists()) {
         const activeStore = await currentStore(tx);
         trace(`detail-store-read product=${previous.id} exists=${Boolean(activeStore)}`);
-        if (activeStore) tx.set(detailRef, projectPublicProductDetail(current, activeStore.slug, categories, activeStore));
+        if (activeStore) tx.set(detailRef, {
+          ...projectPublicProductDetail(current, activeStore.slug, categories, activeStore),
+          ...(typeof activeVersion === "string" ? { catalogVersion: activeVersion } : {}),
+        });
       } else {
         const patch = publicStockPatch(current, detail.data(), store.type);
         if (Object.keys(patch).length) tx.update(detailRef, patch);
@@ -2501,12 +2514,7 @@ export async function projectPublicForStore(
   // store fails closed here instead of half-publishing.
   await claimSlug(store.slug, store.id);
 
-  // 1. Storefront (identity + content + contact). Write this first: contact
-  // links depend on publicStores, and a later projection read must not leave
-  // the phone stale if it fails or is denied.
-  await setDoc(doc(db, "publicStores", store.slug), projectPublicStore(store));
-
-  // 2. ORIGIN: canonical product docs decide existence, route and stock (#353)
+  // 1. ORIGIN: canonical product docs decide existence, route and stock (#353)
   // — the in-memory list only nominates candidates.
   const published = products.filter((p) => p.storeId === store.id && isPublished(p));
   onProgress("origen", 0, published.length);
@@ -2556,9 +2564,12 @@ export async function projectPublicForStore(
   for (let start = 0; start < current.length; start += limits.maxBatchWrites) {
     const batch = writeBatch(db);
     for (const p of current.slice(start, start + limits.maxBatchWrites)) {
-      const id = publicProductId(store.id, p.slug!); // isPublished guarantees a slug
+      const id = publicProductVersionId(store.id, p.slug!, version); // staged detail stays invisible until activation
       keepIds.add(id);
-      batch.set(doc(db, "publicProducts", id), projectPublicProductDetail(p, store.slug, categories, store));
+      batch.set(doc(db, "publicProducts", id), {
+        ...projectPublicProductDetail(p, store.slug, categories, store),
+        catalogVersion: version,
+      });
     }
     await batch.commit();
     onProgress("detalles", Math.min(start + limits.maxBatchWrites, current.length), current.length);
@@ -2628,6 +2639,10 @@ export async function projectPublicForStore(
         .map((product) => product.slug ?? product.id);
       throw new PublicCatalogConflictError(changedSlugs);
     }
+    tx.set(doc(db, "publicStores", store.slug), {
+      ...projectPublicStore(store),
+      catalogVersion: version,
+    });
     tx.set(doc(db, "publicCatalogs", store.slug), manifest as unknown as Record<string, unknown>);
   });
 
@@ -2695,7 +2710,13 @@ export async function upsertPublicProduct(
   const id = product.slug ? publicProductId(product.storeId, product.slug) : null;
 
   if (!isPublished(product)) {
-    if (id) await deleteDoc(doc(db, "publicProducts", id)).catch(() => {});
+    if (id) {
+      const publicStore = await getDoc(doc(db, "publicStores", storeSlug));
+      const version = publicStore.get("catalogVersion");
+      const detailIds = [id];
+      if (typeof version === "string") detailIds.push(publicProductVersionId(product.storeId, product.slug!, version));
+      await Promise.all(detailIds.map((detailId) => deleteDoc(doc(db, "publicProducts", detailId)).catch(() => {})));
+    }
   } else if (id) {
     // #353: project the detail from the CANONICAL product doc, re-read inside
     // a transaction. The caller's copy may be stale; canonical already holds
@@ -2706,7 +2727,15 @@ export async function upsertPublicProduct(
       if (!snap.exists()) return;
       const current = { ...snap.data(), id: snap.id } as Product;
       if (current.storeId !== product.storeId || current.slug !== product.slug || !isPublished(current)) return;
-      tx.set(doc(db, "publicProducts", id), projectPublicProductDetail(current, storeSlug, categories, pricing));
+      const publicStore = await tx.get(doc(db, "publicStores", storeSlug));
+      const version = publicStore.get("catalogVersion");
+      const detailId = typeof version === "string"
+        ? publicProductVersionId(product.storeId, product.slug!, version)
+        : id;
+      tx.set(doc(db, "publicProducts", detailId), {
+        ...projectPublicProductDetail(current, storeSlug, categories, pricing),
+        ...(typeof version === "string" ? { catalogVersion: version } : {}),
+      });
     });
   }
 
@@ -2717,7 +2746,13 @@ export async function upsertPublicProduct(
 /** Remove one product's public detail doc by store + slug. Best-effort. */
 export async function removePublicProductDoc(storeId: string, productSlug: string): Promise<void> {
   const { db } = getFirebase();
-  await deleteDoc(doc(db, "publicProducts", publicProductId(storeId, productSlug))).catch(() => {});
+  const canonicalStore = await getDoc(doc(db, "stores", storeId));
+  const slug = canonicalStore.exists() ? canonicalStore.get("slug") : undefined;
+  const publicStore = typeof slug === "string" ? await getDoc(doc(db, "publicStores", slug)) : null;
+  const version = publicStore?.get("catalogVersion");
+  const ids = [publicProductId(storeId, productSlug)];
+  if (typeof version === "string") ids.push(publicProductVersionId(storeId, productSlug, version));
+  await Promise.all(ids.map((id) => deleteDoc(doc(db, "publicProducts", id)).catch(() => {})));
 }
 
 /**

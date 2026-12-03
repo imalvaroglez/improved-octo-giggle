@@ -108,11 +108,14 @@ describe("projectPublicForStore — publicación segmentada (#547)", () => {
     });
     const manifest = docs.get("publicCatalogs/olivia")!;
     expect(manifest.version).toBe("vA");
+    expect(docs.get("publicStores/olivia")?.catalogVersion).toBe("vA");
     expect(Array.isArray(manifest.segments)).toBe(true);
     const segmentIds = (manifest.segments as Array<{ id: string }>).map((meta) => meta.id);
     for (const id of segmentIds) expect(docs.get(`publicCatalogSegments/${id}`)).toBeDefined();
     // Todos los detalles escritos y podados los inexistentes: nada huérfano.
-    for (let i = 0; i < 12; i++) expect(docs.get(`publicProducts/s1__pieza-${i}`)).toBeDefined();
+    for (let i = 0; i < 12; i++) {
+      expect(docs.get(`publicProducts/s1__pieza-${i}__vA`)).toMatchObject({ catalogVersion: "vA" });
+    }
     // Recorrido de etapas narrado.
     expect(progress).toContain("detalles");
     expect(progress).toContain("activación");
@@ -135,6 +138,7 @@ describe("projectPublicForStore — publicación segmentada (#547)", () => {
     await projectPublicForStore(STORE, first, [] as never, { limits: TIGHT, versionId: "v1" });
     const before = structuredclone(docs.get("publicCatalogs/olivia")!) as { version: string; segments: Array<{ id: string }> };
     const beforeSegments = before.segments.map((meta) => meta.id);
+    const priorDetail = structuredclone(docs.get("publicProducts/s1__pieza-0__v1")!);
 
     // Segunda publicación que falla a mitad.
     const second = Array.from({ length: 8 }, (_, i) => product(i, { name: `Pieza ${i} editada` }));
@@ -146,6 +150,8 @@ describe("projectPublicForStore — publicación segmentada (#547)", () => {
     // El manifiesto SIGUE en v1 con sus segmentos intactos y legibles.
     const after = docs.get("publicCatalogs/olivia")!;
     expect(after.version).toBe("v1");
+    expect(docs.get("publicStores/olivia")?.catalogVersion).toBe("v1");
+    expect(docs.get("publicProducts/s1__pieza-0__v1")).toEqual(priorDetail);
     for (const id of beforeSegments) expect(docs.get(`publicCatalogSegments/${id}`)).toBeDefined();
 
     // Reintento de la MISMA ejecución (v2) converge y activa.
@@ -183,7 +189,7 @@ describe("republishStockSignals — manifiesto segmentado preservado (#547 r2, h
     const summaries = (manifestAfter.segments as Array<{ id: string }>)
       .flatMap((meta) => (docs.get(`publicCatalogSegments/${meta.id}`)!.products as Array<Doc>));
     const summary = summaries.find((entry) => entry.productSlug === "pieza-3")!;
-    const detail = docs.get("publicProducts/s1__pieza-3")!;
+    const detail = docs.get("publicProducts/s1__pieza-3__v1")!;
     expect(summary.stockSignal).toBe(detail.stockSignal);
     expect(summary.stockSignal).not.toBe("agotada");
   });

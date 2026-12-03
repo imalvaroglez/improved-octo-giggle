@@ -1,6 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, updateDoc, deleteDoc } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, query, setDoc, updateDoc, deleteDoc, where } from "firebase/firestore";
 import { readFileSync } from "node:fs";
 
 // #547 — segments of the ACTIVE version are anonymous-readable; staging
@@ -23,6 +23,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#547 segmentos del catál
       projectId: "store-os-dev",
       firestore: { rules: readFileSync("firestore.rules", "utf8") },
     });
+  });
+  beforeEach(async () => {
     await env.clearFirestore();
     await env.withSecurityRulesDisabled(async (ctx) => {
       const fs = ctx.firestore();
@@ -66,8 +68,36 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#547 segmentos del catál
     await expect(getDoc(doc(foreign, "publicCatalogSegments/olivia__v1__000"))).rejects.toThrow();
   });
 
+  it("una consulta autenticada solo lista segmentos de tiendas donde tiene membresía", async () => {
+    const owner = env.authenticatedContext("fer-uid").firestore();
+    await setDoc(doc(owner, "publicCatalogSegments/olivia__v1__000"), segDoc("v1"));
+    const member = env.authenticatedContext("member-uid").firestore();
+    const ownSegments = await getDocs(query(collection(member, "publicCatalogSegments"), where("storeId", "==", "olivia")));
+    expect(ownSegments.size).toBe(1);
+    const foreign = env.authenticatedContext("foreign-uid").firestore();
+    await expect(getDocs(query(collection(foreign, "publicCatalogSegments"), where("storeId", "==", "olivia"))))
+      .rejects.toThrow();
+  });
+
+  it("el detalle versionado solo lee cuando corresponde a la versión activa", async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      const admin = context.firestore();
+      await setDoc(doc(admin, "publicStores/olivia"), { storeId: "olivia", slug: "olivia", catalogVersion: "v1" });
+      await setDoc(doc(admin, "publicProducts/olivia__pieza__v1"), { storeId: "olivia", storeSlug: "olivia", catalogVersion: "v1" });
+      await setDoc(doc(admin, "publicProducts/olivia__pieza__v2"), { storeId: "olivia", storeSlug: "olivia", catalogVersion: "v2" });
+    });
+    const anon = env.unauthenticatedContext().firestore();
+    expect((await getDoc(doc(anon, "publicProducts/olivia__pieza__v1"))).exists()).toBe(true);
+    await expect(getDoc(doc(anon, "publicProducts/olivia__pieza__v2"))).rejects.toThrow();
+  });
+
   it("al activar la versión nueva, el segmento viejo deja de leerse y el nuevo sí", async () => {
     const owner = env.authenticatedContext("fer-uid").firestore();
+    await setDoc(doc(owner, "publicCatalogs/olivia"), {
+      storeId: "olivia", storeSlug: "olivia", version: "v1", categories: [], segments: [], segmentOf: {}, fingerprint: "fp",
+    });
+    await setDoc(doc(owner, "publicCatalogSegments/olivia__v1__000"), segDoc("v1"));
+    await setDoc(doc(owner, "publicCatalogSegments/olivia__v2__000"), segDoc("v2"));
     await updateDoc(doc(owner, "publicCatalogs/olivia"), { version: "v2" });
     const anon = env.unauthenticatedContext().firestore();
     await expect(getDoc(doc(anon, "publicCatalogSegments/olivia__v1__000"))).rejects.toThrow();
@@ -75,6 +105,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#547 segmentos del catál
   });
 
   it("un segmento que declara OTRA tienda no se sirve bajo esta ruta", async () => {
+    const owner = env.authenticatedContext("fer-uid").firestore();
+    await setDoc(doc(owner, "publicCatalogs/olivia"), {
+      storeId: "olivia", storeSlug: "olivia", version: "v2", categories: [], segments: [], segmentOf: {}, fingerprint: "fp",
+    });
     const foreign = env.authenticatedContext("foreign-uid").firestore();
     await setDoc(doc(foreign, "publicCatalogs/otra"), {
       storeId: "otra", storeSlug: "otra", version: "v1", categories: [], segments: [], segmentOf: {}, fingerprint: "fp",
@@ -82,7 +116,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#547 segmentos del catál
     await setDoc(doc(foreign, "publicCatalogSegments/otra__v1__000"), segDoc("v1", "otra"));
     // …but a doc claiming storeSlug "olivia" while belonging to otra must not
     // serve under olivia's route: the active-version check reads OLIVIA's
-    // manifest, whose version is v2 now.
+    // manifest, whose active version is v2.
     await env.withSecurityRulesDisabled(async (ctx) => { await setDoc(doc(ctx.firestore(), "publicCatalogSegments/otra__v1__001"), { ...segDoc("v1", "otra"), storeSlug: "olivia" }); });
     const anon = env.unauthenticatedContext().firestore();
     await expect(getDoc(doc(anon, "publicCatalogSegments/otra__v1__001"))).rejects.toThrow();

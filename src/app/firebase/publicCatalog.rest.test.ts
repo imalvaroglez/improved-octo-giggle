@@ -234,6 +234,23 @@ describe("loadPublicProduct (REST)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("lee el detalle de la misma versión activa que el catálogo", async () => {
+    const fetchMock = stubFetchByUrl({
+      "/publicProducts/store_olivia__anillo-luna__v2": jsonResponse(200, PRODUCT_DOC),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await loadPublicProduct("olivia", "anillo-luna", {
+      storeId: "store_olivia",
+      slug: "olivia",
+      name: "Olivia",
+      type: "on_demand",
+      catalogVersion: "v2",
+    });
+
+    expect(String(fetchMock.mock.calls[0][0])).toContain("store_olivia__anillo-luna__v2");
+  });
+
   it("falls back to publicCatalogs for stale storefront docs without storeId", async () => {
     const staleStore = restDoc({ name: "Olivia", type: "on_demand" });
     vi.stubGlobal(
