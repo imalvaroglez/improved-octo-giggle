@@ -12,6 +12,8 @@ export const CUT_FIXED_WRITES = 4;
 /** A retiro: one update per distinct product doc, one per consumed entry,
  * the operation document. */
 export const WITHDRAW_FIXED_WRITES = 1;
+/** A surtido writes each distinct warehouse product, each point entry, and the operation. */
+export const STOCK_FIXED_WRITES = 1;
 /** Anulación: per-entry restores + the annulment doc + the corte status
  * update + the close revision. */
 export const ANNUL_FIXED_WRITES = 3;
@@ -24,4 +26,9 @@ export const CORRECTION_FIXED_WRITES = 4;
  * consumption updates. */
 export function withdrawTooLarge(distinctProducts, touchedEntries) {
   return distinctProducts + touchedEntries + WITHDRAW_FIXED_WRITES > MAX_TRANSACTION_WRITES;
+}
+
+/** Can this surtido commit in ONE transaction? */
+export function stockTooLarge(distinctProducts, newEntries) {
+  return distinctProducts + newEntries + STOCK_FIXED_WRITES > MAX_TRANSACTION_WRITES;
 }

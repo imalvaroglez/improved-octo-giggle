@@ -4,7 +4,9 @@
 // for the precedent).
 export declare const MAX_TRANSACTION_WRITES: number;
 export declare const CUT_FIXED_WRITES: number;
+export declare const STOCK_FIXED_WRITES: number;
 export declare const WITHDRAW_FIXED_WRITES: number;
 export declare const ANNUL_FIXED_WRITES: number;
 export declare const CORRECTION_FIXED_WRITES: number;
 export declare function withdrawTooLarge(distinctProducts: number, touchedEntries: number): boolean;
+export declare function stockTooLarge(distinctProducts: number, newEntries: number): boolean;

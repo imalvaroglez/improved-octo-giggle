@@ -682,6 +682,7 @@ describe("#608 salir de la ficha protege la selección de inventario", () => {
     guard = await screen.findByRole("dialog", { name: "¿Descartar la captura del corte?" });
     fireEvent.click(within(guard).getByRole("button", { name: "Descartar y salir" }));
     await waitFor(() => expect(screen.queryByLabelText(`Piezas de ${productName}`)).toBeNull());
+    expect(screen.queryByRole("dialog", { name: "¿Descartar la captura del corte?" })).toBeNull();
   });
 
   it("sin selección, volver a puntos no muestra una confirmación", async () => {
@@ -1171,6 +1172,23 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     await screen.findByText(/Corte registrado/i);
     const [first, second] = mocks.registerPointCut.mock.calls;
     expect(second[0].intentId).toBe(first[0].intentId);
+
+    // A confirmed outcome retires the parked retry. Reopening the point must
+    // not revive it as if a response were still missing.
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "¿Descartar la captura del corte?" })).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await screen.findByLabelText("Buscar puntos");
+    fireEvent.click(screen.getByText("Vitrina"));
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await screen.findByLabelText("Buscar puntos");
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    expect(screen.queryByText(/No llegó la respuesta del último corte/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut.mock.calls[2][0].intentId).not.toBe(first[0].intentId);
   });
 
   it("retiro: 250 variedades de una pieza exceden el presupuesto de escrituras y se explica antes de confirmar", async () => {

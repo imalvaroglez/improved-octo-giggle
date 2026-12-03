@@ -124,6 +124,29 @@ function validateLines(lines, writeOffs) {
   }
 }
 
+async function validateCutProducts(tx, db, storeId, lines, writeOffs) {
+  const requested = [...lines, ...writeOffs];
+  const ids = [...new Set(requested.map((line) => line.productId))];
+  const snaps = await Promise.all(ids.map((id) => tx.get(db.collection("products").doc(id))));
+  const products = new Map(ids.map((id, index) => [id, snaps[index]]));
+  for (const line of requested) {
+    const product = products.get(line.productId);
+    if (!product?.exists || product.get("storeId") !== storeId) {
+      throw new HttpsError("failed-precondition", "El producto del corte ya no pertenece a esta tienda.");
+    }
+    if (product.get("status") === "archived") {
+      throw new HttpsError("failed-precondition", "El producto está archivado y ya no se puede usar en este corte.");
+    }
+    const variants = Array.isArray(product.get("variants")) ? product.get("variants") : [];
+    if (variants.length > 0 && !line.variantId) {
+      throw new HttpsError("failed-precondition", "La línea necesita el color elegido del diseño.");
+    }
+    if (line.variantId && !variants.some((variant) => variant?.id === line.variantId)) {
+      throw new HttpsError("failed-precondition", "La variante elegida ya no existe en el diseño del producto.");
+    }
+  }
+}
+
 /**
  * Register a point's corte (visit): sold quantities + write-offs + the
  * confirmed commission rate, on an EFFECTIVE date (the month that collects
@@ -210,24 +233,11 @@ export const registerPointCut = onCall(
 
       // Fresh evidence — the plan is re-derived server-side, never trusted.
       const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
-      const entries = entriesSnap.docs.map((docSnap) => docSnap.data());
+      const entries = entriesSnap.docs
+        .filter((docSnap) => docSnap.get("storeId") === storeId)
+        .map((docSnap) => ({ ...docSnap.data(), id: docSnap.id }));
       const requestedLines = [...lines, ...writeOffs];
-      const productIds = [...new Set(requestedLines.map((line) => line.productId))];
-      const productSnaps = await Promise.all(productIds.map((productId) =>
-        tx.get(db.collection("products").doc(productId))));
-      const products = new Map(productIds.map((productId, index) => [productId, productSnaps[index]]));
-      for (const line of requestedLines) {
-        const product = products.get(line.productId);
-        if (!product?.exists || product.get("storeId") !== storeId) {
-          throw new HttpsError("failed-precondition", "El producto del corte ya no pertenece a esta tienda.");
-        }
-        if (line.variantId) {
-          const variants = Array.isArray(product.get("variants")) ? product.get("variants") : [];
-          if (!variants.some((variant) => variant?.id === line.variantId)) {
-            throw new HttpsError("failed-precondition", "La variante elegida ya no existe en el diseño del producto.");
-          }
-        }
-      }
+      await validateCutProducts(tx, db, storeId, lines, writeOffs);
       const plan = planCortePort(entries, lines, writeOffs, commissionRate, effectiveDate);
       if (plan.errors.length > 0) {
         throw new HttpsError("failed-precondition", plan.errors.join(" "));
@@ -713,6 +723,7 @@ export const correctPointCut = onCall(
       const entries = entriesSnap.docs
         .filter((doc) => doc.get("storeId") === storeId)
         .map((doc) => ({ ...doc.data(), id: doc.id }));
+      await validateCutProducts(tx, db, storeId, lines, writeOffs);
       const { restored, sale, losses } = readCutAllocations(cut, entries, storeId, pointId, otherMovements);
       const saleAllocations = retainAllocations(cut.lines, sale, lines, cutSaleKey, (line) => line.soldQty);
       const writeOffAllocations = retainAllocations(cut.writeOffs, losses, writeOffs, cutLossKey, (line) => line.qty);

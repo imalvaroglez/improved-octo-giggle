@@ -714,6 +714,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   function confirmDiscardAndLeave() {
     const exit = pendingExit;
     setPendingExit(null);
+    hasInventorySelectionRef.current = false;
     setHasInventorySelection(false);
     setSelection(null);
     setSelectionClearSignal((signal) => signal + 1);
@@ -815,6 +816,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // the parked map only ever holds reviewable unknowns.
   const parkedAttemptsRef = useRef(new Map<string, { cut?: OperationAttempt; withdraw?: OperationAttempt }>());
   const servedPointRef = useRef<string | null>(openPointId);
+  function clearParkedAttempt(pointId: string, kind: "cut" | "withdraw") {
+    const parked = parkedAttemptsRef.current.get(pointId);
+    if (!parked) return;
+    delete parked[kind];
+    if (!parked.cut && !parked.withdraw) parkedAttemptsRef.current.delete(pointId);
+    else parkedAttemptsRef.current.set(pointId, parked);
+  }
   useEffect(() => {
     const from = servedPointRef.current;
     if (from === openPointId) return;
@@ -985,6 +993,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCommissionPct("");
       setCutDate(todayIso());
       setCutObservations("");
+      clearParkedAttempt(openPoint.id, "cut");
       setCutAttempt(null);
       setCutError(null);
     } catch (error) {
@@ -1059,6 +1068,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       );
       setWithdrawing(false);
       setSelectionClearSignal((counter) => counter + 1);
+      clearParkedAttempt(openPoint.id, "withdraw");
       setWithdrawAttempt(null);
       setWithdrawError(null);
     } catch (error) {

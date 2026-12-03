@@ -407,12 +407,19 @@ export const CUT_FIXED_WRITES = 4;
 /** A retiro writes one update per distinct product doc, one per consumed
  * entry and the operation document; it has no revert path of its own. */
 export const WITHDRAW_FIXED_WRITES = 1;
+/** A surtido updates distinct warehouse products, creates point entries and records one operation. */
+export const STOCK_FIXED_WRITES = 1;
 
 /** #605 (H2): can this retiro commit in ONE transaction? `distinctProducts`
  * are the product docs its lines restore; `touchedEntries` the entry docs
  * its FIFO consumption updates. Mirrored by firestoreBudget.mjs. */
 export function withdrawTooLarge(distinctProducts: number, touchedEntries: number): boolean {
   return distinctProducts + touchedEntries + WITHDRAW_FIXED_WRITES > MAX_TRANSACTION_WRITES;
+}
+
+/** Can this surtido commit in ONE transaction? */
+export function stockTooLarge(distinctProducts: number, newEntries: number): boolean {
+  return distinctProducts + newEntries + STOCK_FIXED_WRITES > MAX_TRANSACTION_WRITES;
 }
 
 /**

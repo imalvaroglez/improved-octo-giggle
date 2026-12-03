@@ -165,6 +165,7 @@ export function PointInventory({
   const [losses, setLosses] = useState<Record<string, { qty: string; reason: string }>>({});
   const [qty, setQty] = useState<Record<string, string>>({});
   const [byPrice, setByPrice] = useState<Record<string, Record<string, string>>>({});
+  const [automaticSinglePrice, setAutomaticSinglePrice] = useState<Record<string, true>>({});
   const [comparisonGrossCents, setComparisonGrossCents] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   // Said when another session took the pieces of a selected row.
@@ -177,6 +178,7 @@ export function PointInventory({
   useEffect(() => {
     setQty({});
     setByPrice({});
+    setAutomaticSinglePrice({});
     setComparisonGrossCents(null);
     setExpanded({});
     setLosses({});
@@ -210,6 +212,7 @@ export function PointInventory({
     };
     setQty(forget);
     setByPrice(forget);
+    setAutomaticSinglePrice(forget);
     setLosses(forget);
     // Not the operator's doing: this is not a discard, even when nothing is
     // left selected (#598 — an attempt without answer must stay reachable).
@@ -361,6 +364,14 @@ export function PointInventory({
   function setRowQty(key: string, value: string) {
     setDroppedNotice(null);
     setQty((prev) => ({ ...prev, [key]: value }));
+    if (automaticSinglePrice[key]) {
+      setByPrice((prev) => {
+        const prices = prev[key];
+        if (!prices || Object.keys(prices).length !== 1) return prev;
+        const price = Object.keys(prices)[0]!;
+        return { ...prev, [key]: { ...prices, [price]: value } };
+      });
+    }
   }
 
   function setPriceQty(key: string, priceCents: number, value: string) {
@@ -368,6 +379,12 @@ export function PointInventory({
       setComparisonGrossCents(selection.grossCents);
     }
     setByPrice((prev) => ({ ...prev, [key]: { ...(prev[key] ?? {}), [String(priceCents)]: value } }));
+    setAutomaticSinglePrice((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
   }
 
   /** #598: the operator drops a captured price from the row. Its pieces stay
@@ -380,7 +397,14 @@ export function PointInventory({
       const split = prev[key];
       if (!split) return prev;
       const next = { ...prev, [key]: { ...split } };
-      delete next[key][String(priceCents)];
+      if (!rowsByKey.get(key)?.distinctPrices.includes(priceCents)) next[key][String(priceCents)] = "0";
+      else delete next[key][String(priceCents)];
+      return next;
+    });
+    setAutomaticSinglePrice((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
       return next;
     });
   }
@@ -399,6 +423,12 @@ export function PointInventory({
       return next;
     });
     if (wasChecked) {
+      setAutomaticSinglePrice((prev) => {
+        if (!prev[row.key]) return prev;
+        const next = { ...prev };
+        delete next[row.key];
+        return next;
+      });
       setLosses((prev) => {
         const next = { ...prev };
         delete next[row.key];
@@ -414,6 +444,10 @@ export function PointInventory({
       // Coexisting prices: the pickers must be in reach the moment the row
       // enters the selection — the split is a decision, never a default.
       setExpanded((prev) => ({ ...prev, [row.key]: true }));
+    } else if (row.distinctPrices.length === 1) {
+      const price = row.distinctPrices[0]!;
+      setByPrice((prev) => ({ ...prev, [row.key]: { [String(price)]: "1" } }));
+      setAutomaticSinglePrice((prev) => ({ ...prev, [row.key]: true }));
     }
   }
 
@@ -421,7 +455,10 @@ export function PointInventory({
     setDroppedNotice(null);
     const keys = selectableVisible.map((row) => row.key);
     const selecting = !allChecked;
-    if (!selecting && Object.keys(qty).every((key) => keys.includes(key))) onSelectionCleared?.();
+    if (!selecting && Object.keys(qty).every((key) => keys.includes(key))) {
+      onSelectionCleared?.();
+      setComparisonGrossCents(null);
+    }
     setQty((prev) => {
       const next = { ...prev };
       for (const key of keys) {
@@ -432,6 +469,11 @@ export function PointInventory({
       return next;
     });
     if (!selecting) {
+      setAutomaticSinglePrice((prev) => {
+        const next = { ...prev };
+        for (const key of keys) delete next[key];
+        return next;
+      });
       setByPrice((prev) => {
         const next = { ...prev };
         for (const key of keys) delete next[key];
@@ -444,6 +486,22 @@ export function PointInventory({
       });
       return;
     }
+    setByPrice((prev) => {
+      const next = { ...prev };
+      for (const row of selectableVisible) {
+        if (Object.prototype.hasOwnProperty.call(qty, row.key)) continue;
+        if (row.distinctPrices.length === 1) next[row.key] = { [String(row.distinctPrices[0]!)]: "1" };
+      }
+      return next;
+    });
+    setAutomaticSinglePrice((prev) => {
+      const next = { ...prev };
+      for (const row of selectableVisible) {
+        if (Object.prototype.hasOwnProperty.call(qty, row.key)) continue;
+        if (row.distinctPrices.length === 1) next[row.key] = true;
+      }
+      return next;
+    });
     setExpanded((prev) => {
       const next = { ...prev };
       for (const row of selectableVisible) {
@@ -484,6 +542,7 @@ export function PointInventory({
     setComparisonGrossCents(null);
     setQty({});
     setByPrice({});
+    setAutomaticSinglePrice({});
     setLosses({});
   }
 
@@ -501,11 +560,12 @@ export function PointInventory({
   function rowDetails(row: InventoryRow) {
     const checked = isChecked(row.key);
     const captured = byPrice[row.key] ?? {};
+    const capturedPriceExpired = Object.keys(captured).some((price) => !row.distinctPrices.includes(Number(price)));
     // The split shows while the row has coexisting prices OR the operator
     // already split it: a price she captured that ran out stays here, with
     // its quantity, until she removes or corrects it (#598 — the refresh
     // never re-prices her capture).
-    const split = checked && (row.distinctPrices.length > 1 || Object.keys(captured).length > 0);
+    const split = checked && (row.distinctPrices.length > 1 || capturedPriceExpired);
     return (
       <div className="space-y-2 rounded-xl bg-paper p-3 ring-1 ring-edge">
         {split ? (

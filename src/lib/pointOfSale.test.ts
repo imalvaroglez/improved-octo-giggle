@@ -9,6 +9,7 @@ import {
   planCorte,
   pointSummaries,
   pointValuation,
+  stockTooLarge,
   withdrawTooLarge,
 } from "./pointOfSale";
 
@@ -583,5 +584,10 @@ describe("#605 (H2): presupuesto de escrituras por transacción", () => {
 
   it("un retiro de 250 productos con una entrada cada uno no cabe (250 + 250 + 1 = 501)", () => {
     expect(withdrawTooLarge(250, 250)).toBe(true);
+  });
+
+  it("un surtido con 249 productos y 250 entregas cabe; agregar otro producto rebasa las 500 escrituras", () => {
+    expect(stockTooLarge(249, 250)).toBe(false);
+    expect(stockTooLarge(250, 250)).toBe(true);
   });
 });

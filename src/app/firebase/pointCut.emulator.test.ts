@@ -1208,6 +1208,89 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación de asi
     expect(await corteDoc(`corte_${intentId}`)).toBeUndefined();
   });
 
+  it("revalida colores y estado del producto en ventas y correcciones", async () => {
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/rx-required-variant"), {
+        storeId: STORE, name: "Anillo", variants: [{ id: "v-required", color: "Oro" }], quantityOnHand: 0,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-rx-required-variant"), {
+        id: "pe-rx-required-variant", storeId: STORE, pointId: RX, productId: "rx-required-variant",
+        variantId: "v-required", productName: "Anillo", entryDate: "2026-11-01", quantity: 2, consumedQty: 0,
+        markedPriceCents: 10000, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "products/rx-archived"), {
+        storeId: STORE, name: "Bufanda", status: "archived", variants: [], quantityOnHand: 0,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-rx-archived"), {
+        id: "pe-rx-archived", storeId: STORE, pointId: RX, productId: "rx-archived",
+        productName: "Bufanda", entryDate: "2026-11-01", quantity: 2, consumedQty: 0,
+        markedPriceCents: 10000, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "products/rx-correct-variant"), {
+        storeId: STORE, name: "Collar", variants: [{ id: "v-correct", color: "Plata" }], quantityOnHand: 0,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-rx-correct-variant"), {
+        id: "pe-rx-correct-variant", storeId: STORE, pointId: RX, productId: "rx-correct-variant",
+        variantId: "v-correct", productName: "Collar", entryDate: "2026-11-01", quantity: 2, consumedQty: 0,
+        markedPriceCents: 10000, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+
+    await expect(callCut(operator.app, "registerPointCut", {
+      ...base, intentId: "rx-needs-variant", lines: [{ productId: "rx-required-variant", markedPriceCents: 10000, soldQty: 1 }],
+      expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-rx-required-variant", quantity: 1 }] }],
+      expectedWriteOffAllocations: [],
+    })).rejects.toThrow(/color elegido/i);
+    await expect(callCut(operator.app, "registerPointCut", {
+      ...base, intentId: "rx-archived-cut", lines: [{ productId: "rx-archived", markedPriceCents: 10000, soldQty: 1 }],
+      expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-rx-archived", quantity: 1 }] }],
+      expectedWriteOffAllocations: [],
+    })).rejects.toThrow(/archivado/i);
+
+    const originalId = "corte_rx-correct-variant-origin";
+    await callCut(operator.app, "registerPointCut", {
+      ...base, intentId: "rx-correct-variant-origin",
+      lines: [{ productId: "rx-correct-variant", variantId: "v-correct", markedPriceCents: 10000, soldQty: 1 }],
+      expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-rx-correct-variant", quantity: 1 }] }],
+      expectedWriteOffAllocations: [],
+    });
+    await expect(callCut(operator.app, "correctPointCut", {
+      storeId: STORE, pointId: RX, corteId: originalId, intentId: "rx-correct-variant-missing",
+      motive: "Ajuste de prueba", lines: [{ productId: "rx-correct-variant", markedPriceCents: 10000, soldQty: 1 }],
+      writeOffs: [],
+    })).rejects.toThrow(/color elegido/i);
+    expect((await corteDoc(originalId))?.status).toBe("pendiente_de_cobro");
+    expect(await getDoc(doc(reader, "pointEntries/pe-rx-correct-variant")).then((snap) => snap.data()!.consumedQty)).toBe(1);
+  });
+
+  it("usa el id real del documento y excluye entradas de otra tienda", async () => {
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/rx-docid"), { storeId: STORE, name: "Aretes", variants: [], quantityOnHand: 0 });
+      await setDoc(doc(fs, "pointEntries/pe-rx-docid"), {
+        id: "stale-data-id", storeId: STORE, pointId: RX, productId: "rx-docid", productName: "Aretes",
+        entryDate: "2026-11-02", quantity: 2, consumedQty: 0, markedPriceCents: 10000, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-rx-other-store"), {
+        id: "pe-rx-other-store", storeId: "another-store", pointId: RX, productId: "rx-docid", productName: "Aretes",
+        entryDate: "2026-11-01", quantity: 2, consumedQty: 0, markedPriceCents: 10000, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+
+    const result = await callCut(operator.app, "registerPointCut", {
+      ...base, intentId: "rx-docid-cut", lines: [{ productId: "rx-docid", markedPriceCents: 10000, soldQty: 1 }],
+      expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-rx-docid", quantity: 1 }] }],
+      expectedWriteOffAllocations: [],
+    });
+    expect(resData(result)).toMatchObject({ registered: true });
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      expect((await fs.collection("pointEntries").doc("pe-rx-docid").get()).get("consumedQty")).toBe(1);
+      expect((await fs.collection("pointEntries").doc("pe-rx-other-store").get()).get("consumedQty")).toBe(0);
+    });
+  });
+
   it("asignaciones esperadas mal formadas: rechazo de argumentos y sin cambios", async () => {
     const malformed = [{}, null, 5, "x", [null], [{ lineIndex: 0 }], [[]], [{ lineIndex: 0, allocations: [{}] }]];
     for (const [index, expected] of malformed.entries()) {

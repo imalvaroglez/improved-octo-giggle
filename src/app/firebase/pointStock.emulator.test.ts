@@ -384,6 +384,35 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
       expect(product.get("quantityOnHand") ?? 0).toBe(0);
     });
   });
+
+  it("#605: un surtido que excede el presupuesto rechaza antes de mover el almacén", async () => {
+    const MEGA = "pt-store__mega-stock";
+    const lines: Array<{ productId: string; qty: number; markedPriceCents: number }> = [];
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "points/" + MEGA), {
+        id: MEGA, storeId: "pt-store", name: "Mega surtido", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      for (let i = 0; i < 250; i++) {
+        const productId = `mega-stock-p${i}`;
+        lines.push({ productId, qty: 1, markedPriceCents: 5000 });
+        await fs.collection("products").doc(productId).set({
+          storeId: "pt-store", name: `Pieza ${i}`, sku: `STOCK${i}`, category: "other", isPublic: true,
+          quantityOnHand: 1, createdAt: NOW, updatedAt: NOW,
+        });
+      }
+    });
+    await expect(callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: MEGA, intentId: "sur-mega", physicalDate: "2026-11-22", lines,
+    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      expect((await fs.collection("pointEntries").where("pointId", "==", MEGA).get()).size).toBe(0);
+      expect((await fs.collection("pointOperations").doc("surt_sur-mega").get()).exists).toBe(false);
+      expect((await fs.collection("products").doc("mega-stock-p0").get()).get("quantityOnHand")).toBe(1);
+    });
+  });
 });
 
 // #598 — the server half of «retirar desde el inventario»: the selection
@@ -486,7 +515,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
   it("una vista previa que repite una entrada y omite otra se rechaza", async () => {
     await expect(withdraw({
       intentId: "rw-dup", lines: [{ productId: "rw-p1", qty: 4 }], expectedAllocations: [{ entryId: "pe-rw-a", quantity: 1 }, { entryId: "pe-rw-a", quantity: 1 }],
-    })).rejects.toThrow(/Cambiaron las entradas del retiro/);
+    })).rejects.toThrow(/una sola vez/);
     expect(await retiroDoc("reti_rw-dup")).toBeUndefined();
     expect(await consumed()).toEqual([3, 0]);
     expect(await onHand()).toBe(13);
@@ -586,6 +615,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un
         id: PT3_OTHER_STORE, storeId: OTHER_STORE, name: "Vitrina ajena", active: true,
         priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
       });
+      // This describe owns an isolated emulator environment: seed the source
+      // product rather than relying on #524's separate RulesTestEnvironment.
+      await setDoc(doc(fs, "products/p1"), {
+        storeId: "pt-store", name: "Perfume", sku: "P1", category: "perfume", isPublic: true,
+        cost: 400, prices: { t_retail: 950 }, quantityOnHand: 6, createdAt: NOW, updatedAt: NOW,
+      });
     });
   });
   afterAll(async () => { await env3?.cleanup(); });
@@ -618,6 +653,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un
     const withdraw = (qty: number, storeId = "pt-store", pointId = PT3) => callStock(operator.app, "withdrawFromPoint", {
       storeId, pointId, intentId: "ret-617",
       lines: [{ productId: "p1", qty }],
+      expectedAllocations: [{ entryId: "pe_sur-617_0", quantity: qty }],
     });
     // Retiro inicial de 1 pieza (la carga surtida arriba deja 2 en el punto).
     expect((await withdraw(1)).data).toMatchObject({ withdrawn: true, units: 1 });
@@ -625,7 +661,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un
     expect((await withdraw(1)).data).toMatchObject({ withdrawn: false, alreadyWithdrawn: true, units: 1 });
     // repro del revisor: MISMO intento con cantidad DISTINTA (2) se bendecía
     // como «ya retirado»; debe rechazarse sin exponer ni escribir nada.
-    await expect(withdraw(2)).rejects.toMatchObject({ code: "functions/already-exists" });
+    await expect(withdraw(2)).resolves.toMatchObject({
+      data: { withdrawn: false, alreadyWithdrawn: false, intentMismatch: true, existingOperation: { units: 1 } },
+    });
     // Desde OTRO punto de la tienda y desde OTRA tienda: rechazo, nunca datos ajenos.
     await expect(withdraw(1, "pt-store", PT3_OTHER)).rejects.toMatchObject({ code: "functions/already-exists" });
     await expect(withdraw(1, OTHER_STORE, PT3_OTHER_STORE)).rejects.toMatchObject({ code: "functions/already-exists" });

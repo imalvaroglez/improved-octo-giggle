@@ -6,7 +6,7 @@
 // follow-up (best-effort, retryable alone) — never a second money path.
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
-import { withdrawTooLarge } from "./firestoreBudget.mjs";
+import { stockTooLarge, withdrawTooLarge } from "./firestoreBudget.mjs";
 
 // Mirrors firestore.rules isAllowlistedSuperAdmin (see applyCredit.mjs).
 const PLATFORM_ADMIN_EMAILS = new Set([
@@ -16,7 +16,7 @@ const PLATFORM_ADMIN_EMAILS = new Set([
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-async function requireOperator(db, storeId, auth) {
+async function requireOperator(tx, db, storeId, auth) {
   const uid = auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
   const email = String(auth?.token?.email ?? "").toLowerCase();
@@ -24,7 +24,7 @@ async function requireOperator(db, storeId, auth) {
   // the same condition firestore.rules demands from super_admin. An
   // unverified account claiming the address falls through to membership.
   if (PLATFORM_ADMIN_EMAILS.has(email) && auth?.token?.email_verified === true) return;
-  const snap = await db.collection("adminStores").doc(storeId).get();
+  const snap = await tx.get(db.collection("adminStores").doc(storeId));
   const members = snap.get("memberUids") ?? [];
   const owner = snap.get("ownerUid");
   if (!members.includes(uid) && owner !== uid) {
@@ -123,8 +123,6 @@ export const stockPointFromWarehouse = onCall(
       }
     }
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const opId = `surt_${intentId}`;
     // #617: the idempotent answer must match store, point AND payload — a
     // repeated intent with a different load is refused, never blessed.
@@ -133,6 +131,7 @@ export const stockPointFromWarehouse = onCall(
       lines: lines.map((line) => [line.productId, line.variantId ?? "", line.qty, line.markedPriceCents, line.unitCostCents ?? null]),
     });
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       const opRef = db.collection("pointOperations").doc(opId);
       const saved = await tx.get(opRef);
       if (saved.exists) {
@@ -176,6 +175,12 @@ export const stockPointFromWarehouse = onCall(
         if (line.variantId) total.byVariant.set(line.variantId, (total.byVariant.get(line.variantId) ?? 0) + line.qty);
         else total.plain += line.qty;
         surTotals.set(line.productId, total);
+      }
+      if (stockTooLarge(surTotals.size, lines.length)) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Este surtido toca demasiados productos y entregas para una sola operación. Hazlo en partes más pequeñas."
+        );
       }
       for (const [productId, total] of surTotals) {
         const snap = productSnaps.get(productId);
@@ -291,11 +296,12 @@ export const withdrawFromPoint = onCall(
       typeof allocation?.entryId !== "string" || !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0)) {
       throw new HttpsError("invalid-argument", "Revisa las piezas seleccionadas.");
     }
+    if (new Set(expectedAllocations.map((allocation) => allocation.entryId)).size !== expectedAllocations.length) {
+      throw new HttpsError("invalid-argument", "Cada entrega seleccionada debe aparecer una sola vez.");
+    }
     const intentPayload = withdrawIntentPayload(lines, expectedAllocations);
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     // #617 r2 (revisión): the idempotent retry must prove the SAME store,
     // point AND load — finding `reti_${intentId}` alone blessed a different
     // quantity as «already withdrawn» (repro: 1 pieza, reintento con qty 2).
@@ -305,6 +311,7 @@ export const withdrawFromPoint = onCall(
 
     const opId = `reti_${intentId}`;
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       const opRef = db.collection("pointOperations").doc(opId);
       const saved = await tx.get(opRef);
       if (saved.exists) {
@@ -326,7 +333,9 @@ export const withdrawFromPoint = onCall(
       // Fresh entries; FIFO allocation per dimension (any price — a return
       // is not a sale).
       const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
-      const entries = entriesSnap.docs.map((docSnap) => ({ ref: docSnap.ref, ...docSnap.data() }));
+      const entries = entriesSnap.docs
+        .filter((docSnap) => docSnap.get("storeId") === storeId)
+        .map((docSnap) => ({ ...docSnap.data(), id: docSnap.id, ref: docSnap.ref }));
       const fifoSorted = entries
         .filter((entry) => entry.productId)
         .sort((a, b) =>

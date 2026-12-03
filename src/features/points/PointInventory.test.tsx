@@ -160,6 +160,40 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     ]);
   });
 
+  it("conserva el precio único elegido y exige reasignación cuando ese lote se agota", async () => {
+    const { utils, onRegisterCut, onWithdraw, onViewCut } = mountInventory({
+      entries: [entryOf("e-unico", { quantity: 2, markedPriceCents: 21500 })],
+    });
+    const label = "Cartera de piel";
+    fireEvent.click(selectRow(label));
+    fireEvent.change(rowQty(label), { target: { value: "2" } });
+
+    // Another movement consumes the $215 lot while a new $220 lot arrives.
+    utils.rerender(
+      <PointInventory
+        entries={[
+          entryOf("e-unico", { quantity: 2, consumedQty: 2, markedPriceCents: 21500 }),
+          entryOf("e-nuevo", { quantity: 3, markedPriceCents: 22000 }),
+        ]}
+        operations={[]}
+        onRegisterCut={onRegisterCut}
+        onWithdraw={onWithdraw}
+        onViewCut={onViewCut}
+      />
+    );
+
+    const oldPrice = (await screen.findAllByLabelText("Piezas de Cartera de piel a $215"))[0] as HTMLInputElement;
+    expect(oldPrice.value).toBe("2");
+    expect(screen.getByRole("button", { name: "Registrar corte" })).toBeDisabled();
+    fireEvent.click(screen.getAllByRole("button", { name: "Quitar de la selección las piezas de Cartera de piel a $215" })[0]!);
+    fireEvent.change(screen.getAllByLabelText("Piezas de Cartera de piel a $220")[0]!, { target: { value: "2" } });
+    expect(screen.getByText(/Antes \$430\.00 · Ahora \$440\.00/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    expect(onRegisterCut.mock.calls[0][0].lines).toEqual([
+      { productId: "p_cartera", markedPriceCents: 22000, quantity: 2 },
+    ]);
+  });
+
   it("casilla de cabecera: parcial indeterminada, completa y vacía en tres clics", () => {
     const entries = [
       entryOf("e1", { variantId: "v-cafe", variantColor: "Café", quantity: 2 }),
