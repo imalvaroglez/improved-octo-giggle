@@ -653,6 +653,8 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     expect(close.salesCents).toBe(0);
     expect(close.collectionsCents).toBe(40000);
     expect(close.details.collections.some((row) => row.concept.includes("efectivo") || row.concept.includes("Efectivo"))).toBe(true);
+    expect(close.details.collections[0].reference).toBe("Cobro en Mostrador centro · 2026-12-03");
+    expect(close.details.collections[0].reference).not.toContain("cobro_c1");
     const group = close.collectionGroups.find((g) => g.group === "cobros_de_puntos");
     expect(group?.totalCents).toBe(40000);
   });
@@ -675,6 +677,7 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     expect(close.costCoverage.partialByMissingCost).toBe(true);
   });
 });
+
 
 // #629 — preparación del mes y fechas heredadas ESTIMADAS (decisión PO
 // 30-nov): un pedido heredado «Entregado» sin evidencia usa su fecha
@@ -786,5 +789,70 @@ describe("#629 r2 — resiliencia de la estimación heredada (hallazgos de revis
     expect(feb.estimatedLegacyDeliveries.rows).toHaveLength(0);
     // El pedido no desaparece: sigue como pendiente por determinar.
     expect(feb.coverage.deliveredWithoutDate.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+// #631 — cobros del periodo por MEDIO: lo que Fer coteja contra su estado de
+// cuenta. Los «Fecha por confirmar» quedan fuera del cotejo, visibles.
+describe("#631 — cobros por medio para la conciliación", () => {
+  it("efectivo y transferencia separados; sin fecha fuera del cotejo", () => {
+    const o = order({ id: "o1", orderStatus: "delivered", items: [], deliveries: [] });
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [o],
+      paymentsByOrder: {
+        o1: [
+          payment("pay_cash", 300, "2026-12-05"),
+          { ...payment("pay_tr", 600, "2026-12-10"), method: "transfer" },
+          payment("pay_nodate", 170),
+        ],
+      },
+    }));
+    expect(dic.collectionsByMedium).toEqual({ cashCents: 30000, transferCents: 60000, undatedCents: 17000, adjustmentsCents: 0 });
+  });
+});
+
+describe("#631 r2 — ajustes correctivos en el desglose por medio", () => {
+  const M = (y: number, m: number) => ({ year: y, month: m });
+  const NOV = M(2026, 11);
+  const baseOrder = (): Order => ({
+    id: "order_adj", storeId: "s1", customerId: "c1",
+    items: [], deposit: 0, orderStatus: "confirmed", paymentStatus: "partial",
+    createdAt: "", updatedAt: "",
+  } as unknown as Order);
+
+  it("un ajuste con fecha y medio conocido participa FIRMADO en el desglose por medio", () => {
+    const close = monthlyClose({
+      storeId: "s1", month: NOV,
+      orders: [baseOrder()],
+      paymentsByOrder: {
+        order_adj: [
+          { id: "p1", orderId: "order_adj", storeId: "s1", date: "2026-11-05", method: "transfer", kind: "payment", amount: 6000, createdAt: "", createdBy: "u1" },
+          { id: "a1", orderId: "order_adj", storeId: "s1", date: "2026-11-06", method: "transfer", kind: "adjustment", amount: -1500, createdAt: "", createdBy: "u1" },
+          { id: "a2", orderId: "order_adj", storeId: "s1", date: "2026-11-06", method: "cash", kind: "adjustment", amount: -500, createdAt: "", createdBy: "u1" },
+        ],
+      },
+      expenses: [],
+    });
+    // El cotejo por medio debe explicar el total: 6000 − 1500 transfer, −500 efectivo.
+    expect(close.collectionsByMedium).toEqual({ cashCents: -50000, transferCents: 450000, undatedCents: 0, adjustmentsCents: 0 });
+    expect(close.collectionsCents).toBe(400000);
+  });
+
+  it("un ajuste sin medio conocible queda reportado aparte, nunca oculto en un medio", () => {
+    const close = monthlyClose({
+      storeId: "s1", month: NOV,
+      orders: [baseOrder()],
+      paymentsByOrder: {
+        order_adj: [
+          { id: "p1", orderId: "order_adj", storeId: "s1", date: "2026-11-05", method: "cash", kind: "payment", amount: 3000, createdAt: "", createdBy: "u1" },
+          { id: "a1", orderId: "order_adj", storeId: "s1", date: "2026-11-06", method: "unknown", kind: "adjustment", amount: -1500, createdAt: "", createdBy: "u1" },
+        ],
+      },
+      expenses: [],
+    });
+    expect(close.collectionsByMedium).toEqual({ cashCents: 300000, transferCents: 0, undatedCents: 0, adjustmentsCents: -150000 });
+    expect(close.collectionsCents).toBe(150000);
+
   });
 });
