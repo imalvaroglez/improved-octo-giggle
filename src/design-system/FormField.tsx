@@ -108,11 +108,14 @@ export function CheckboxField({
     if (inputRef.current) inputRef.current.indeterminate = indeterminate;
   }, [indeterminate]);
   return (
-    <label className={`flex gap-2 ${className}`}>
+    <label className={`flex min-h-10 items-center gap-2 py-1 ${className}`}>
+  // #609: the whole label is the tap target, so it keeps a ~40px strip
+  // (min-h-10) — the 20×20 box alone is below the touch minimum.
+  return (
       <input
         ref={inputRef}
         type="checkbox"
-        className="mt-0.5 h-5 w-5 accent-ink"
+        className="h-5 w-5 accent-ink"
         checked={checked}
         disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
