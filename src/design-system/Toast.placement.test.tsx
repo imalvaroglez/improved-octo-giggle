@@ -20,6 +20,65 @@ function FireToasts({ messages }: { messages: Array<{ kind: "success" | "error" 
 }
 
 describe("Toast colocación (#664)", () => {
+  it("mueve el aviso fuera de la hoja modal para dejar visibles sus campos", async () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.getAttribute("role") === "dialog") {
+        return { x: 0, y: 420, top: 420, right: 390, bottom: 844, left: 0, width: 390, height: 424, toJSON: () => ({}) } as DOMRect;
+      }
+      if (this.dataset.toastHost === "true") {
+        return { x: 0, y: 0, top: 0, right: 390, bottom: 96, left: 0, width: 390, height: 96, toJSON: () => ({}) } as DOMRect;
+      }
+      return originalRect.call(this);
+    };
+    try {
+      render(
+        <ToastProvider>
+          <div role="dialog" aria-modal="true" aria-label="Cobrar pedido">
+            <label> Monto <input aria-label="Monto" /> </label>
+          </div>
+          <FireToasts messages={[{ kind: "success", text: "Pedido guardado" }]} />
+        </ToastProvider>
+      );
+      fireEvent.click(screen.getByRole("button", { name: "disparar" }));
+      const host = document.querySelector("[data-toast-host='true']") as HTMLElement;
+      await screen.findByRole("status");
+      expect(Number.parseFloat(host.style.top)).toBeLessThan(420);
+      expect(host.style.bottom).toBe("auto");
+      expect(screen.getByLabelText("Monto")).toBeVisible();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
+  it("en una hoja que ocupa casi toda la pantalla, conserva el aviso solo para lectores de pantalla", async () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.getAttribute("role") === "dialog") {
+        return { x: 0, y: 40, top: 40, right: 390, bottom: 844, left: 0, width: 390, height: 804, toJSON: () => ({}) } as DOMRect;
+      }
+      if (this.dataset.toastHost === "true") {
+        return { x: 0, y: 0, top: 0, right: 390, bottom: 96, left: 0, width: 390, height: 96, toJSON: () => ({}) } as DOMRect;
+      }
+      return originalRect.call(this);
+    };
+    try {
+      render(
+        <ToastProvider>
+          <div role="dialog" aria-modal="true" aria-label="Captura extensa"><input aria-label="Monto" /></div>
+          <FireToasts messages={[{ kind: "success", text: "Guardado" }]} />
+        </ToastProvider>
+      );
+      fireEvent.click(screen.getByRole("button", { name: "disparar" }));
+      const host = document.querySelector("[data-toast-host='true']") as HTMLElement;
+      await screen.findByRole("status");
+      expect(host.style.opacity).toBe("0");
+      expect(screen.getByRole("status").textContent).toContain("Guardado");
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
   it("móvil: la pila vive ENCIMA de la navegación inferior (banda reservada), no pegada al borde", () => {
     render(
       <ToastProvider>

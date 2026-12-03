@@ -25,6 +25,8 @@ const TONE: Record<ToastVariant, string> = {
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [reservedHeight, setReservedHeight] = useState(0);
+  const [modalTop, setModalTop] = useState<number | null>(null);
+  const modalHasNoToastBand = modalTop !== null && modalTop < reservedHeight + 16;
   const hostRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(1);
   const timers = useRef<Set<number>>(new Set());
@@ -69,6 +71,25 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     return () => observer.disconnect();
   }, [toasts.length]);
 
+  // A fixed bottom toast can overlap fields inside a Sheet/Dialog even though
+  // its pointer events pass through. When a modal opens, move the stack into
+  // the free viewport band immediately above the topmost modal.
+  useLayoutEffect(() => {
+    const updateModalPosition = () => {
+      const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
+      const top = dialogs.length ? dialogs[dialogs.length - 1].getBoundingClientRect().top : null;
+      setModalTop((current) => current === top ? current : top);
+    };
+    updateModalPosition();
+    const observer = new MutationObserver(updateModalPosition);
+    observer.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener("resize", updateModalPosition);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", updateModalPosition);
+    };
+  }, []);
+
   const api = useMemo<ToastApi>(
     () => ({
       success: (m, o) => push("success", m, o),
@@ -85,7 +106,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       </div>
       {/* #664: main reserves this measured lane so a new toast does not move
           the operator's focused control. It sits above the app modal layers. */}
-      <div ref={hostRef} style={{ display: toasts.length ? "flex" : "none" }} className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] z-70 flex-col items-center gap-2 p-4 md:items-end md:bottom-0 pointer-events-none">
+      <div
+        ref={hostRef}
+        data-toast-host="true"
+        style={{
+          display: toasts.length ? "flex" : "none",
+          opacity: modalHasNoToastBand ? 0 : 1,
+          ...(modalTop === null ? {} : { top: `${Math.max(8, modalTop - reservedHeight - 8)}px`, bottom: "auto" }),
+        }}
+        className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] z-70 flex-col items-center gap-2 p-4 md:items-end md:bottom-0 pointer-events-none"
+      >
         {toasts.map((t) => (
           <Toast key={t.id} item={t} onClose={() => remove(t.id)} />
         ))}
