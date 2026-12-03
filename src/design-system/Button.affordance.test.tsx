@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { Button, IconButton } from "./Button";
 import { Card } from "./Card";
 
@@ -21,6 +21,26 @@ describe("Affordances de botones y tarjetas (#667)", () => {
     const card = screen.getByText("Tocable").closest("div")!;
     expect(card.className).toContain("cursor-pointer");
     expect(card.className).toContain("focus-visible:outline");
+    expect(card).toHaveAttribute("role", "button");
+    expect(card).toHaveAttribute("tabindex", "0");
+  });
+
+  it.each(["Enter", " "])("una tarjeta accionable se puede activar con %s", (key) => {
+    const onClick = vi.fn();
+    render(<Card onClick={onClick}>Tocable</Card>);
+    const card = screen.getByRole("button", { name: /Tocable/ });
+    fireEvent.keyDown(card, { key });
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("una tarjeta con controles propios expone una acción de teclado independiente", () => {
+    const onClick = vi.fn();
+    render(<Card onClick={onClick} keyboardActionLabel="Abrir pedido A12">Pedido A12 <button>Ver cobros</button></Card>);
+    expect(screen.queryByRole("button", { name: /Pedido A12/ })).toBeNull();
+    const open = screen.getByRole("button", { name: "Abrir pedido A12" });
+    fireEvent.click(open);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Ver cobros" })).toBeTruthy();
   });
 
   it("una tarjeta sin acción no finge interactividad", () => {

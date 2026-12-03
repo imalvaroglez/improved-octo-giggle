@@ -183,6 +183,7 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
             toast.info("Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.");
           }
         : onEdit}
+      keyboardActionLabel={`Abrir pedido ${orderReference(order.id)}`}
       className="p-4 sm:p-5"
     >
       <div className="flex items-start justify-between gap-2">
