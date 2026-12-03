@@ -31,6 +31,7 @@ import {
   packagingConfigured,
   packagingGaps,
   proposeCategoryBands,
+  canonicalTiers,
   tierEvidence,
   type BandProposal,
   type PriceSupport,
@@ -142,6 +143,7 @@ export function PricingStrategyScreen() {
   const [draftBase, setDraftBase] = useState<string>(entry?.draftBase ?? "");
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmTierOrder, setConfirmTierOrder] = useState(false);
   const [replaceExisting, setReplaceExisting] = useState(false);
   // #538: a draft recovered from storage (it survived Diagnóstico, Inicio,
   // another category or a reload) says so; «Restaurar propuesta» asks before
@@ -275,14 +277,20 @@ export function PricingStrategyScreen() {
       forgetStoredDraft();
       return;
     }
-    setDraft({
+    const proposalDraft: TableDraft = {
       limits: bands.map((b) => ({ min: b.min, max: b.max })),
       prices: Object.fromEntries(tiers.map((t) => [t.id, bands.map((b) => b.prices[t.id] ?? null)])),
-      // #531 (UX misión 3): adopting/restoring the proposal IS a change from
-      // what is saved — the table must be saveable as-is, and the «Sin
-      // cambios» badge must not lie.
       dirty: true,
-    });
+    };
+    const proposedRules = serializeDraft(proposalDraft, tiers, activeStore?.pricingRules?.byCategory?.[categoryId]);
+    const identicalToSaved = !!proposedRules && rulesSignature(proposedRules) === savedSignature;
+    // Adopt a real change as a draft, but do not persist a false unsaved copy
+    // when the proposal already matches the saved table.
+    setDraft({ ...proposalDraft, dirty: !identicalToSaved });
+    if (identicalToSaved) {
+      setDraftBase(savedSignature);
+      forgetStoredDraft();
+    }
   }
 
   /** #538: replacing UNSAVED edits is a loss — ask first, from either entry. */
@@ -415,6 +423,48 @@ export function PricingStrategyScreen() {
   const pendingPrices = useMemo(() => {
     if (!draft) return [];
     return tiers.filter((tier) => (draft.prices[tier.id] ?? []).some((p) => p === null || p === undefined || !(p > 0)));
+  }, [draft, tiers]);
+
+  const hasUnsavedChanges = !!draft && !!serialized && rulesSignature(serialized) !== draftBase;
+  const pendingPricesReason = pendingPrices.length > 0
+    ? `Completa ${joinSpanish(pendingPrices.map((tier) => tier.label))} para guardar.`
+    : "";
+
+  const excludedByFinalBand = useMemo(() => {
+    if (!categoryId || !draft || draft.limits.length === 0) return [];
+    const finalMax = draft.limits[draft.limits.length - 1].max;
+    if (finalMax === undefined) return [];
+    return products
+      .filter((product) =>
+        product.categoryIds?.includes(categoryId) &&
+        typeof product.cost === "number" && Number.isFinite(product.cost) &&
+        product.cost >= finalMax
+      )
+      .sort((a, b) => (a.cost ?? 0) - (b.cost ?? 0) || a.name.localeCompare(b.name));
+  }, [categoryId, draft, products]);
+
+  const tierOrderInversions = useMemo(() => {
+    if (!draft) return [];
+    const canonical = canonicalTiers(tiers);
+    if (!canonical) return [];
+    const labelById = new Map(tiers.map((tier) => [tier.id, tier.label]));
+    const pairs = [
+      [canonical.regular, canonical.girly],
+      [canonical.girly, canonical.iconic],
+    ] as const;
+    return draft.limits.flatMap((_, index) => pairs.flatMap(([expectedHigher, expectedLower]) => {
+      const higherPrice = draft.prices[expectedHigher]?.[index];
+      const lowerPrice = draft.prices[expectedLower]?.[index];
+      if (typeof higherPrice !== "number" || typeof lowerPrice !== "number" || !(higherPrice > 0) || !(lowerPrice > 0)) return [];
+      if (higherPrice >= lowerPrice) return [];
+      return [{
+        index,
+        higherLabel: labelById.get(expectedHigher) ?? expectedHigher,
+        lowerLabel: labelById.get(expectedLower) ?? expectedLower,
+        higherPrice,
+        lowerPrice,
+      }];
+    }));
   }, [draft, tiers]);
 
   // #289: the config Reglas will ACTUALLY resolve once this table is saved —
@@ -564,8 +614,8 @@ export function PricingStrategyScreen() {
     });
   }
 
-  async function save(baselineOverride?: string) {
-    if (!categoryId || !draft || !serialized) return;
+  async function save(baselineOverride?: string, confirmTierOrder = false) {
+    if (!categoryId || !draft || !serialized || !hasUnsavedChanges) return;
     if (captureInvalid) {
       toast.error(MONEY_CAPTURE_ERROR);
       return;
@@ -575,7 +625,11 @@ export function PricingStrategyScreen() {
       return;
     }
     if (pendingPrices.length > 0) {
-      toast.error(`Completa los precios pendientes de ${pendingPrices.map((t) => t.label).join(", ")}.`);
+      toast.error(pendingPricesReason);
+      return;
+    }
+    if (tierOrderInversions.length > 0 && !confirmTierOrder) {
+      setConfirmTierOrder(true);
       return;
     }
     const savedCategoryId = categoryId;
@@ -911,9 +965,22 @@ export function PricingStrategyScreen() {
                   .join(" · ")}
               </p>
             )}
+            {tierOrderInversions.length > 0 && (
+              <div className="space-y-1 rounded-lg bg-warning/10 p-3 text-sm">
+                <p className="font-semibold text-on-surface">
+                  Revisa {new Set(tierOrderInversions.map((issue) => issue.index)).size} banda(s): el orden esperado es Regular ≥ Girly ≥ Iconic.
+                </p>
+                <p className="text-xs text-on-surface-soft">Consulta el aviso de cada banda. No cambiamos ni ordenamos los precios; puedes confirmar al guardar si las diferencias son intencionales.</p>
+              </div>
+            )}
             <div className="space-y-3">
               {draft.limits.map((limit, index) => (
                 <div key={index} className="space-y-2 rounded-lg border border-edge bg-surface px-3 py-2">
+                  {tierOrderInversions.filter((issue) => issue.index === index).map((issue) => (
+                    <p key={`${issue.higherLabel}-${issue.lowerLabel}`} className="text-xs text-warning">
+                      Banda {index + 1}: {issue.higherLabel} <Money amount={issue.higherPrice} /> queda por debajo de {issue.lowerLabel} <Money amount={issue.lowerPrice} />.
+                    </p>
+                  ))}
                   <div className="flex flex-wrap items-end gap-2">
                     <div className="w-24">
                       {/* #526: the first band's 0 stays, disabled — the old hint
@@ -1001,22 +1068,25 @@ export function PricingStrategyScreen() {
                   </div>
                   {bandEvidence?.[index] && (
                     <p className="text-xs text-on-surface-soft">
-                      Contribución mínima en la banda (con la pieza más cara, empaque individual incluido):{" "}
-                      {tiers
-                        .map((t) => {
-                          const contribution = bandEvidence![index].minContribution[t.id];
-                          const preliminary =
-                            packagingGaps(activeStore?.packaging, t.id).length > 0 ||
-                            !packagingConfigured(activeStore?.packaging, t.id);
-                          const value =
-                            contribution === null || contribution === undefined
-                              ? "—"
-                              : contribution < 0
-                                ? `-$${Math.abs(contribution)}`
-                                : `$${contribution}`;
-                          return `${t.label} ${value}${preliminary ? " (preliminar: falta costo de empaque)" : ""}`;
-                        })
-                        .join(" · ")}
+                      {bandEvidence[index].members.length === 0 ? (
+                        "Sin piezas en este rango"
+                      ) : (
+                        <>
+                          Contribución mínima en la banda (con la pieza más cara, empaque individual incluido):{" "}
+                          {tiers
+                            .map((t) => {
+                              const contribution = bandEvidence![index].minContribution[t.id];
+                              const value =
+                                contribution === null || contribution === undefined
+                                  ? "—"
+                                  : contribution < 0
+                                    ? `-$${Math.abs(contribution)}`
+                                    : `$${contribution}`;
+                              return `${t.label} ${value}`;
+                            })
+                            .join(" · ")}
+                        </>
+                      )}
                     </p>
                   )}
                   {bandEvidence?.[index] && bandEvidence[index].belowCost.length ? (
@@ -1046,13 +1116,35 @@ export function PricingStrategyScreen() {
                 </div>
               ))}
             </div>
+            {excludedByFinalBand.length > 0 && draft.limits[draft.limits.length - 1].max !== undefined && (
+              <div className="space-y-2 rounded-lg bg-warning/10 p-3 text-sm">
+                <p className="text-on-surface">
+                  Al poner un tope de <Money amount={draft.limits[draft.limits.length - 1].max!} />, {excludedByFinalBand.length} {excludedByFinalBand.length === 1 ? "pieza queda" : "piezas quedan"} fuera de la última banda porque su costo es igual o mayor.
+                </p>
+                <Disclosure label={`Ver las piezas que quedan fuera (${excludedByFinalBand.length})`}>
+                  <ul className="list-disc space-y-1 pl-5 text-sm text-on-surface-soft">
+                    {excludedByFinalBand.map((product) => (
+                      <li key={product.id}>{product.name} — costo <Money amount={product.cost!} /></li>
+                    ))}
+                  </ul>
+                </Disclosure>
+              </div>
+            )}
             <p className="text-xs text-on-surface-soft">
               Las bandas eligen por el costo de compra de la pieza, en rangos [desde, hasta): una pieza que cuesta
               exactamente el tope entra en la siguiente. Guardar la tabla NO cambia ningún precio.
             </p>
             <div className="space-y-2 pb-2">
-              <Button full disabled={!draft.dirty || busy || !!limitError || captureInvalid || pendingPrices.length > 0} onClick={() => void save()}>
-                {busy ? "Guardando…" : draft.dirty ? "Guardar tabla" : "Sin cambios"}
+              {pendingPrices.length > 0 && (
+                <p id="pending-prices-reason" className="text-sm text-on-surface-soft">{pendingPricesReason}</p>
+              )}
+              <Button
+                full
+                aria-describedby={pendingPrices.length > 0 ? "pending-prices-reason" : undefined}
+                disabled={!hasUnsavedChanges || busy || !!limitError || captureInvalid || pendingPrices.length > 0}
+                onClick={() => void save()}
+              >
+                {busy ? "Guardando…" : hasUnsavedChanges ? "Guardar tabla" : "Sin cambios"}
               </Button>
               {existing && (
                 <Button full variant="danger" disabled={busy} onClick={() => setConfirmDelete(true)}>
@@ -1156,6 +1248,32 @@ export function PricingStrategyScreen() {
         <p className="text-sm text-on-surface-soft">
           Tus bandas y precios sustituyen la tabla guardada actual de esta categoría. Solo cambia esta tabla; los
           precios de tus productos no cambian. Si prefieres revisar primero, cancela y recarga la tabla guardada.
+        </p>
+      </Dialog>
+
+      <Dialog
+        open={confirmTierOrder}
+        title="¿Guardar con niveles en orden invertido?"
+        onClose={() => setConfirmTierOrder(false)}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="secondary" onClick={() => setConfirmTierOrder(false)}>Cancelar</Button>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setConfirmTierOrder(false);
+                void save(undefined, true);
+              }}
+            >
+              Guardar pese a la diferencia
+            </Button>
+          </div>
+        }
+      >
+        <p className="text-sm text-on-surface-soft">
+          La tabla tiene {tierOrderInversions.length} diferencia(s) en el orden Regular, Girly e Iconic. Si esos precios
+          son intencionales, confirma para guardar exactamente los valores capturados. No los ordenaremos ni cambiaremos.
         </p>
       </Dialog>
     </Screen>
