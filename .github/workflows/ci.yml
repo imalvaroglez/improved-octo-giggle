@@ -3,7 +3,8 @@ name: CI
 # CI/CD pipeline. Vercel Git auto-deploy is disabled; deploys run only after
 # build-test and rules-and-e2e pass.
 #   - PR / branch push → validation with dev credentials and Firebase emulators.
-#   - Push to main     → dev functions (verified) → dev rules + Vercel Preview.
+#   - Push to main with runtime changes → dev functions (verified) → dev rules + Vercel Preview.
+#   - Governance/tooling-only changes → PR/branch validation, without a main-push deploy.
 #   - Manual main run with release_production=true → release guard →
 #     production functions (verified) → production rules + deploy.
 # If Vercel ever starts auto-deploying again (new deployments you didn't trigger
@@ -35,6 +36,7 @@ jobs:
     outputs:
       env-name: ${{ steps.set.outputs.env-name }}
       app-changed: ${{ steps.changes.outputs.app-changed }}
+      deploy-changed: ${{ steps.changes.outputs.deploy-changed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,7 +45,7 @@ jobs:
         run: |
           echo "env-name=Preview" >> "$GITHUB_OUTPUT"
       - id: changes
-        name: Detect documentary-only diff
+        name: Detect runtime and deployment changes
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
@@ -52,6 +54,7 @@ jobs:
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             echo "app-changed=true" >> "$GITHUB_OUTPUT"
+            echo "deploy-changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$EVENT_NAME" = "pull_request" ]; then
@@ -63,16 +66,31 @@ jobs:
           fi
           if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
             echo "app-changed=true" >> "$GITHUB_OUTPUT"
+            echo "deploy-changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           app_changed=false
+          deploy_changed=false
           while IFS= read -r file; do
             case "$file" in
               docs/*|*.md) ;;
-              *) app_changed=true; break ;;
+              .github/workflows/ci.yml|scripts/migrate-backlog-to-projects.cjs|.codex/agents/store-os-reviewer.toml)
+                # Validate these workflow, board, and agent-guidance changes
+                # before merge, but don't run app suites or deploy the dev
+                # runtime from a tooling-only main push.
+                if [ "$EVENT_NAME" = "pull_request" ] || [ "$REF_NAME" != "main" ]; then
+                  app_changed=true
+                fi
+                ;;
+              *)
+                app_changed=true
+                deploy_changed=true
+                break
+                ;;
             esac
           done < <(git diff --name-only "$BASE_SHA" "$GITHUB_SHA")
           echo "app-changed=$app_changed" >> "$GITHUB_OUTPUT"
+          echo "deploy-changed=$deploy_changed" >> "$GITHUB_OUTPUT"
 
   build-test:
     needs: env-select
@@ -214,7 +232,7 @@ jobs:
     if: >-
       always() &&
       github.ref_name == 'main' &&
-      needs.env-select.outputs.app-changed == 'true' &&
+      needs.env-select.outputs.deploy-changed == 'true' &&
       (github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.release_production == true)) &&
       needs.deploy-rules.result == 'success' &&
@@ -369,7 +387,7 @@ jobs:
     if: >-
       always() &&
       github.ref_name == 'main' &&
-      needs.env-select.outputs.app-changed == 'true' &&
+      needs.env-select.outputs.deploy-changed == 'true' &&
       (github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.release_production == true)) &&
       ((needs.build-test.result == 'success' && needs.rules-and-e2e.result == 'success') ||
@@ -423,7 +441,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.release_production }}" = "true" ]; then
             P=store-os-f7cf8
           fi
-          for fn in applyCredit releaseCredit convertOrderToFirstSurtido savePointIdentity stockPointFromWarehouse withdrawFromPoint registerPointCut registerPointCutPayment annulPointCut correctPointCut deliverPointExhibitors confirmPointExhibitorCost withdrawPointExhibitors; do
+          for fn in applyCredit releaseCredit importPurchasePdf convertOrderToFirstSurtido savePointIdentity stockPointFromWarehouse withdrawFromPoint registerPointCut registerPointCutPayment annulPointCut correctPointCut deliverPointExhibitors confirmPointExhibitorCost withdrawPointExhibitors; do
             URL="https://us-east1-${P}.cloudfunctions.net/${fn}"
             CODE="$(curl -s -o /tmp/fn-body -w '%{http_code}' -X POST "$URL" \
               -H 'Content-Type: application/json' -d '{}')"
@@ -458,7 +476,7 @@ jobs:
     if: >-
       always() &&
       github.ref_name == 'main' &&
-      needs.env-select.outputs.app-changed == 'true' &&
+      needs.env-select.outputs.deploy-changed == 'true' &&
       (github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.release_production == true)) &&
       needs.deploy-functions.result == 'success' &&

@@ -1,16 +1,18 @@
 [
   {
     "version": "1.27.0",
-    "date": "2026.12.01",
-    "title": "Barra móvil renovada y punto de venta más fino",
+    "date": "2026.12.02",
+    "title": "Inicio más enfocado, barra móvil renovada y punto de venta más fino",
     "notes": [
+      "Inicio. Prioriza lo que requiere atención hoy (por entregar, cobrar o surtir) sin perder de vista el resumen financiero del mes.",
+      "Pedidos. Al abrir un pedido desde Inicio entras primero en modo consulta para revisarlo sin riesgo de editarlo por accidente, con acceso directo a editar cuando lo necesites.",
       "Móvil. La barra inferior tiene cinco destinos de una línea —Inicio, Ventas, Inventario, Compras y Más— sin letras cortadas y sin tapar el último renglón de las listas.",
-      "Puntos de venta. Si sales de la ficha con un corte a medio capturar, la app pregunta antes de descartarlo; reintentar un envío que falló no cobra dos veces.",
+      "Puntos de venta. Si sales de la ficha con un corte a medio capturar, la app pregunta antes de descartarlo; «Surtir piezas» avisa mientras guarda sin abandonar la captura y reintentar un envío que falló no cobra ni retira dos veces.",
       "Puntos de venta. «Retirar» muestra el nombre completo del producto y su variante en cada fila, para no confundir piezas del mismo modelo.",
       "Puntos de venta. En «Nuevo punto» y «Editar punto», Enter guarda igual que el botón; los nombres con caracteres invisibles se rechazan y el motivo de un rechazo se lee limpio.",
       "Compras. Cada ticket de una compra puede declarar su forma de pago (efectivo, tarjeta…); el resumen del mes clasifica por ticket y no mezcla lo pagado distinto.",
       "Pedidos. Una línea con entrega registrada ya no se puede quitar ni reducir por debajo de lo entregado.",
-      "Mantenimiento interno: la ventana diaria de liberación vigila su propia corrida, los accesos de plataforma exigen correo verificado y las pruebas de compras ya no se interrumpen solas."
+      "Mantenimiento interno: la ventana diaria de liberación vigila su propia corrida, los accesos de plataforma exigen correo verificado, el despliegue valida que todos los servicios estén publicados y las pruebas críticas de compras y puntos ya no fallan solas."
     ]
   },
   {
