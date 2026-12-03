@@ -1,20 +1,17 @@
 {
   "name": "store-os-functions",
-  "description": "Callable functions for Store OS (PDF import OCR)",
+  "description": "Callable functions for Store OS",
   "main": "src/index.mjs",
   "type": "module",
   "engines": {
     "node": "22"
   },
   "scripts": {
-    "serve": "firebase emulators:start --project store-os-dev --only functions",
-    "deploy": "firebase deploy --only functions --project store-os-dev"
+    "serve": "firebase emulators:start --project store-os-dev --only functions"
   },
   "dependencies": {
     "firebase-admin": "^14.5.1",
-    "firebase-functions": "^7.4.0",
-    "mupdf": "0.2.0",
-    "tesseract.js": "^5.1.1"
+    "firebase-functions": "^7.4.0"
   },
   "private": true
 }
