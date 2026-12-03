@@ -58,6 +58,37 @@ test("home renders seeded store with primary action", async ({ sharedPage: page 
   await expect(page.getByText("Tenis Jordan 1 Retro")).toBeVisible();
 });
 
+test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async ({ sharedPage: page }) => {
+  await gotoSantiHome(page);
+  const prepare = page.getByRole("button", { name: "Preparar", exact: true }).first();
+  await prepare.scrollIntoViewIfNeeded();
+  await prepare.click();
+
+  const dialog = page.getByRole("dialog", { name: "¿Preparar este pedido?" });
+  const confirm = dialog.getByRole("button", { name: "Preparar pedido", exact: true });
+  await expect(confirm).toBeEnabled({ timeout: 3000 });
+  await confirm.click();
+  await expect(page.getByRole("status").filter({ hasText: "avanzado a «Preparando»" })).toBeVisible();
+
+  const markReady = page.getByRole("button", { name: "Marcar listo", exact: true }).first();
+  await expect(markReady).toBeVisible();
+  const assertDoesNotOverlapToast = async (action: typeof markReady) => {
+    const toast = page.getByRole("status").filter({ hasText: "avanzado a" }).last();
+    const [actionBox, toastBox] = await Promise.all([action.boundingBox(), toast.boundingBox()]);
+    expect(actionBox).toBeTruthy();
+    expect(toastBox).toBeTruthy();
+    expect(actionBox!.y + actionBox!.height <= toastBox!.y || actionBox!.y >= toastBox!.y + toastBox!.height).toBe(true);
+  };
+  await assertDoesNotOverlapToast(markReady);
+
+  // A second success exercises the stacked-toast layout while the next action
+  // remains visible and usable in the same card.
+  await markReady.click();
+  await expect(page.getByRole("status").filter({ hasText: "avanzado a «Listo»" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "avanzado a" })).toHaveCount(2);
+  await assertDoesNotOverlapToast(page.getByRole("button", { name: "Entregar", exact: true }).first());
+});
+
 test("store isolation: Santi product never appears on Joyería catalog", async ({ sharedPage: page }) => {
   await gotoSantiHome(page);
   await openCatalog(page);

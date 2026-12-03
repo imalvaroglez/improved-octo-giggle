@@ -274,7 +274,7 @@ export function AppShell() {
             area) as --bottom-nav-height; content reserves exactly that, so
             the last row/button of any list stays fully readable and
             tappable above the bar. Desktop has no bar — plain rhythm. */}
-        <main className="flex-1 min-w-0 pb-[var(--bottom-nav-height,4.75rem)] md:pb-8">{screen}</main>
+        <main className="flex-1 min-w-0 pb-[calc(var(--bottom-nav-height,4.75rem)_+_var(--toast-reserved-height,0px))] md:pb-[max(2rem,var(--toast-reserved-height,0px))]">{screen}</main>
 
         {/* Version + release notes at the panel footer (#179) */}
         <VersionFooter />

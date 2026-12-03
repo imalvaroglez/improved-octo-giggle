@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ToastProvider, useToast } from "./Toast";
 
 // #664 — an aviso informs WITHOUT covering the operator's actions: on mobile
@@ -27,7 +27,7 @@ describe("Toast colocación (#664)", () => {
       </ToastProvider>
     );
     fireEvent.click(screen.getByRole("button", { name: "disparar" }));
-    const host = document.querySelector(".pointer-events-none.flex") as HTMLElement;
+    const host = document.querySelector(".pointer-events-none") as HTMLElement;
     expect(host).toBeTruthy();
     expect(host.className).toContain("bottom-[var(--bottom-nav-height,4.75rem)]");
     expect(host.className).toContain("md:bottom-0");
@@ -61,8 +61,42 @@ describe("Toast colocación (#664)", () => {
       </ToastProvider>
     );
     fireEvent.click(screen.getByRole("button", { name: "disparar" }));
-    const host = document.querySelector(".pointer-events-none.flex") as HTMLElement;
+    const host = document.querySelector(".pointer-events-none") as HTMLElement;
     expect(host.className).toContain("pointer-events-none");
     expect(screen.getByRole("status").className).toContain("pointer-events-auto");
+  });
+
+  it("reserva la altura medida de la pila y desplaza la acción enfocada si la pila la cubre", () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const scrollIntoView = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.classList.contains("pointer-events-none")) {
+        if ((this as HTMLElement).style.display === "none") {
+          return { x: 0, y: 0, top: 0, right: 0, bottom: 0, left: 0, width: 0, height: 0, toJSON: () => ({}) } as DOMRect;
+        }
+        return { x: 0, y: 748, top: 748, right: 390, bottom: 844, left: 0, width: 390, height: 96, toJSON: () => ({}) } as DOMRect;
+      }
+      if (this.textContent === "disparar") {
+        return { x: 20, y: 738, top: 738, right: 370, bottom: 778, left: 20, width: 350, height: 40, toJSON: () => ({}) } as DOMRect;
+      }
+      return originalRect.call(this);
+    };
+    try {
+      render(
+        <ToastProvider>
+          <FireToasts messages={[{ kind: "success", text: "Guardado" }]} />
+        </ToastProvider>
+      );
+      const trigger = screen.getByRole("button", { name: "disparar" });
+      fireEvent.pointerDown(trigger);
+      fireEvent.click(trigger);
+      expect(document.querySelector(".contents")).toHaveStyle({ "--toast-reserved-height": "96px" });
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", behavior: "smooth" });
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 });
