@@ -24,6 +24,7 @@ import { CatalogScreen } from "../features/catalog/CatalogScreen";
 import { CategoriesScreen } from "../features/catalog/CategoriesScreen";
 import { OrdersScreen } from "../features/orders/OrdersScreen";
 import { OrderEditorScreen } from "../features/orders/OrderEditorScreen";
+import { OrderViewScreen } from "../features/orders/OrderViewScreen";
 import { CustomersScreen } from "../features/customers/CustomersScreen";
 import { PurchasesScreen } from "../features/inventory/PurchasesScreen";
 import { ExpensesScreen } from "../features/expenses/ExpensesScreen";
@@ -58,6 +59,9 @@ export function AppShell() {
 
   const seg = route.name === "admin" ? route.params.tab ?? "" : "";
   const sub = route.name === "admin" ? route.params.sub ?? "" : "";
+  const pointId = route.name === "admin" ? route.params.pointId ?? null : null;
+  // #668: the read-only order consultation route carries the order id.
+  const routeOrderId = route.name === "admin" ? route.params.orderId ?? null : null;
   const storeSettingsRoute = seg === "tienda" && sub === "configuracion";
   // The productos parent renders the list by default and resolves to a child
   // tab when a sub-route is present (/productos/categorias). Legacy
@@ -77,7 +81,7 @@ export function AppShell() {
   // The document owns scrolling; a new route starts at its content heading.
   useEffect(() => {
     if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
-  }, [seg, sub, activeStore?.id]);
+  }, [seg, sub, pointId, activeStore?.id]);
 
   // Sticky content follows the actual mobile header height, including safe area
   // and larger theme fonts; no second scroll region or guessed pixel offset.
@@ -199,12 +203,15 @@ export function AppShell() {
       break;
     case "ventas_puntos":
       // key: switching stores must never carry one store's points into another.
-      screen = <PointsOfSaleScreen key={activeStore?.id ?? "store"} />;
+      screen = <PointsOfSaleScreen key={activeStore?.id ?? "store"} openPointId={pointId} />;
       break;
     case "pedidos":
       // key={sub}: back/forward between two editors must remount the form, or
       // the frozen useState draft of order A would edit/save over order B.
-      screen = sub ? <OrderEditorScreen key={sub} /> : <OrdersScreen />;
+      // #668: sub "ver" is the read-only consultation of the order in params.
+      screen = sub === "ver" && routeOrderId
+        ? <OrderViewScreen key={`ver-${routeOrderId}`} orderId={routeOrderId} />
+        : sub ? <OrderEditorScreen key={sub} /> : <OrdersScreen />;
       break;
     case "clientes":
       screen = <CustomersScreen />;
@@ -269,7 +276,11 @@ export function AppShell() {
           </div>
         </header>
 
-        <main className="flex-1 min-w-0 pb-8">{screen}</main>
+        {/* #582: the bar publishes its REAL height (icon + label + safe
+            area) as --bottom-nav-height; content reserves exactly that, so
+            the last row/button of any list stays fully readable and
+            tappable above the bar. Desktop has no bar — plain rhythm. */}
+        <main className="flex-1 min-w-0 pb-[var(--bottom-nav-height,4.75rem)] md:pb-8">{screen}</main>
 
         {/* Version + release notes at the panel footer (#179) */}
         <VersionFooter />

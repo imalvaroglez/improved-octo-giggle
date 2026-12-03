@@ -50,7 +50,13 @@ export function OrderEditorScreen() {
               else navigate("/pedidos");
             }}
           >
-            {returnTo === "/productos" ? "← Productos" : returnTo === "/" ? "← Inicio" : "← Pedidos"}
+            {returnTo === "/productos"
+                ? "← Productos"
+                : returnTo === "/"
+                  ? "← Inicio"
+                  : returnTo?.endsWith("/ver")
+                    ? "← Consulta del pedido"
+                    : "← Pedidos"}
           </Button>
         )}
       />

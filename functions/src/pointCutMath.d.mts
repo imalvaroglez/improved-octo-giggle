@@ -39,5 +39,6 @@ export declare function planCortePort(
   }>,
   lines: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>,
   writeOffs: Array<{ productId: string; variantId?: string; markedPriceCents?: number; qty: number; reason?: string }>,
-  commissionRate: number
+  commissionRate: number,
+  effectiveDate?: string
 ): CortePlanPort;

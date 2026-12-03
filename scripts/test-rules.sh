@@ -24,13 +24,13 @@ FIRESTORE_FILES=(
   src/app/firebase/financialRules.emulator.test.ts
   src/app/firebase/closeAdjustments.emulator.test.ts
   src/app/firebase/staleWrites.emulator.test.ts
+  src/app/firebase/deliveryEvidence.emulator.test.ts
   src/app/firebase/rankingConfirmations.emulator.test.ts
   src/app/firebase/supplierLinks.emulator.test.ts
   src/app/firebase/storefrontSave.emulator.test.ts
   src/app/firebase/priceEvents.emulator.test.ts
   src/app/firebase/profitDistribution.emulator.test.ts
   src/app/firebase/installmentsMarkerRules.emulator.test.ts
-  src/app/firebase/pointsOfSale.emulator.test.ts
   src/app/firebase/convertedOrderLocks.emulator.test.ts
 )
 # #380: the saldo-a-favor suites drive the TRUSTED applyCredit/releaseCredit
@@ -43,9 +43,11 @@ CALLABLE_FILES=(
   src/app/firebase/deleteStoreRetention.emulator.test.ts
   src/app/firebase/pointConversion.emulator.test.ts
   src/app/firebase/pointCut.emulator.test.ts
+  src/app/firebase/pointsOfSale.emulator.test.ts
   src/app/firebase/pointStock.emulator.test.ts
   src/app/firebase/pointExhibitors.emulator.test.ts
   src/app/firebase/incidentsNoChange.emulator.test.ts
+  src/app/firebase/platformVerifiedEmail.emulator.test.ts
 )
 # Storage suites (#176): the emulator loads each file's rules explicitly, so
 # they do NOT use firebase.emulator.json's storage.rules.emulator swap.
