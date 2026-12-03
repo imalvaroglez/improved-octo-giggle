@@ -2,7 +2,7 @@
 // profiles. Pure display/planning math: real charges always come from
 // consuming the linked supplies (#184), never from these numbers.
 import type { LooseExpense, Order, StorePackaging } from "../types";
-import { expenseAmountCents } from "./expenses";
+import { supplyAverageUnitCostCents } from "./expenses";
 
 /** Commercial estimate rounded to cents. Real consumption still distributes
  * each remaining cent through supplyChargeCents, preserving the exact outlay. */
@@ -10,7 +10,7 @@ export function supplyEstimateCents(expense: LooseExpense): number | null {
   const quantity = expense.supply?.quantityInitial;
   if (!Number.isSafeInteger(quantity) || (quantity ?? 0) <= 0) return null;
   try {
-    const average = Math.round(expenseAmountCents(expense) / quantity!);
+    const average = supplyAverageUnitCostCents(expense);
     return Number.isSafeInteger(average) ? average : null;
   } catch {
     return null;

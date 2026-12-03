@@ -79,6 +79,13 @@ export function supplyUnitCostCents(expense: LooseExpense): number {
   return Math.floor(total / quantity);
 }
 
+/** Rounded average for planning/display only; charges still use exact
+ * floor-plus-remainder allocation. */
+export function supplyAverageUnitCostCents(expense: LooseExpense): number {
+  const quantity = Math.max(1, Math.round(expense.supply?.quantityInitial ?? 1));
+  return Math.round(expenseAmountCents(expense) / quantity);
+}
+
 /** Remainder cents not covered by unit × initial (spread over first units). */
 export function supplyRemainderCents(expense: LooseExpense): number {
   const total = expenseAmountCents(expense);

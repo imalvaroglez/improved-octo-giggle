@@ -71,7 +71,7 @@ describe("PackagingScreen (#253)", () => {
     window.history.replaceState({}, "", "/productos/empaques?categoria=store_olivia__anillos");
     render(<ToastProvider><PackagingScreen /></ToastProvider>);
 
-    fireEvent.click(screen.getByRole("button", { name: "Usar suministro" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Usar suministro" })[0]);
     fireEvent.change(screen.getByLabelText("Suministro"), { target: { value: "exp_bolsas" } });
     expect(screen.getByText((_, element) => element?.tagName === "P" && /600 disponibles · compra \$341\.00 · aprox\. \$0\.57\/u/.test(element.textContent ?? ""))).toBeTruthy();
     fireEvent.click(screen.getByLabelText("Por pieza · Regular"));
@@ -80,6 +80,7 @@ describe("PackagingScreen (#253)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Agregar a empaques" }));
     fireEvent.click(screen.getByRole("button", { name: "Guardar empaques" }));
     await screen.findByText("Empaques guardados.");
+    expect(screen.getByText("Sin cambios").closest("button")).toBeDisabled();
 
     const saved = mocks.savePackaging.mock.calls[0][0] as {
       materials: Array<{ id: string; name: string; estimatedCost: number; supplyExpenseId: string }>;
@@ -98,6 +99,39 @@ describe("PackagingScreen (#253)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Volver a Estrategia de precios" }));
     expect(window.location.pathname).toBe("/productos/estrategia");
     expect(window.location.search).toBe("?categoria=store_olivia__anillos&revisar=empaques");
+  });
+
+  it("muestra el regreso a estrategia desde que llega con categoría, y una matriz compacta por nivel", () => {
+    const store = olivia();
+    store.priceTiers = [
+      { id: "t_retail", label: "Regular", order: 1 },
+      { id: "t_girly", label: "Girly", order: 2 },
+      { id: "t_iconic", label: "Iconic", order: 3 },
+    ];
+    mocks.state!.stores[0] = store;
+    mocks.state!.expenses.push(supplyExpense({}));
+    window.history.replaceState({}, "", "/productos/empaques?categoria=store_olivia__anillos");
+    render(<ToastProvider><PackagingScreen /></ToastProvider>);
+
+    expect(screen.getByRole("button", { name: "Volver a Estrategia de precios" })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "Usar suministro" })[0]);
+    fireEvent.change(screen.getByLabelText("Suministro"), { target: { value: "exp_bolsas" } });
+    const dialog = screen.getByRole("dialog", { name: "Usar suministro" });
+    expect(dialog.textContent).toContain("Nivel");
+    expect([...dialog.querySelectorAll("div")].some((node) => node.className.includes("grid-cols-[minmax(4.25rem"))).toBe(true);
+    for (const level of ["Regular", "Girly", "Iconic"]) {
+      expect(screen.getByLabelText(`Por pieza · ${level}`)).toBeTruthy();
+      expect(screen.getByLabelText(`Por pedido · ${level}`)).toBeTruthy();
+    }
+    expect(screen.getByRole("button", { name: "Agregar a empaques" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancelar" })).toBeTruthy();
+  });
+
+  it("pone Usar suministro junto al estado vacío de materiales", () => {
+    mocks.state!.expenses.push(supplyExpense({}));
+    render(<ToastProvider><PackagingScreen /></ToastProvider>);
+    const emptyState = screen.getByText(/Elige un suministro ya registrado/).parentElement!;
+    expect(emptyState.querySelector('button')).toHaveTextContent("Usar suministro");
   });
 
   it("reutiliza el material ya vinculado al suministro y conserva su perfil", async () => {

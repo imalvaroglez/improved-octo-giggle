@@ -38,10 +38,10 @@ export function PackagingScreen() {
   const { state, activeStore, savePackaging } = useStore();
   const toast = useToast();
   const [draft, setDraft] = useState<StorePackaging>(() => clonePackaging(activeStore?.packaging));
+  const [savedPackaging, setSavedPackaging] = useState<StorePackaging>(() => clonePackaging(activeStore?.packaging));
   const [busy, setBusy] = useState(false);
   const [materialDialog, setMaterialDialog] = useState<PackagingMaterial | "new" | null>(null);
   const [supplySetup, setSupplySetup] = useState<{ material?: PackagingMaterial } | null>(null);
-  const [savedChanges, setSavedChanges] = useState(false);
 
   const tiers = useMemo(() => tiersForStore(activeStore), [activeStore]);
   const supplies = useMemo(
@@ -56,19 +56,22 @@ export function PackagingScreen() {
     [state.expenses, activeStore?.id]
   );
   const materialName = (id: string) => draft.materials.find((m) => m.id === id)?.name ?? "—";
-  const dirty = JSON.stringify(draft) !== JSON.stringify(activeStore?.packaging ?? emptyPackaging());
+  const dirty = JSON.stringify(draft) !== JSON.stringify(savedPackaging);
   const returnCategoryId = new URLSearchParams(window.location.search).get("categoria");
   const hasAvailableSupplies = supplies.some((expense) => supplyAvailableQuantity(expense) > 0);
 
   // Review F5: a remote edit (another device) refreshes the draft while this
   // one has no local changes; a dirty draft is never clobbered.
   useEffect(() => {
-    if (!dirty) setDraft(clonePackaging(activeStore?.packaging));
+    if (!dirty) {
+      const latest = clonePackaging(activeStore?.packaging);
+      setDraft(latest);
+      setSavedPackaging(latest);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(activeStore?.packaging ?? null), dirty]);
 
   function patchDraft(mutate: (packaging: StorePackaging) => void) {
-    setSavedChanges(false);
     setDraft((current) => {
       const next = clonePackaging(current);
       mutate(next);
@@ -118,8 +121,9 @@ export function PackagingScreen() {
     setBusy(true);
     try {
       await savePackaging(clean);
+      setDraft(clean);
+      setSavedPackaging(clonePackaging(clean));
       toast.success("Empaques guardados.");
-      setSavedChanges(true);
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : "No se pudieron guardar los empaques.");
     } finally {
@@ -176,11 +180,16 @@ export function PackagingScreen() {
             </div>
           </div>
           {draft.materials.length === 0 ? (
-            <p className="text-sm text-on-surface-soft">
-              {supplies.some((expense) => supplyAvailableQuantity(expense) > 0)
-                ? "Elige un suministro ya registrado para no volver a capturar su nombre ni su costo."
-                : "Bolsa transparente, cartoncito, moño… puedes crear un material de planeación y vincular un suministro cuando lo registres en Gastos."}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-on-surface-soft">
+                {supplies.some((expense) => supplyAvailableQuantity(expense) > 0)
+                  ? "Elige un suministro ya registrado para no volver a capturar su nombre ni su costo."
+                  : "Bolsa transparente, cartoncito, moño… puedes crear un material de planeación y vincular un suministro cuando lo registres en Gastos."}
+              </p>
+              {hasAvailableSupplies
+                ? <Button size="sm" onClick={() => setSupplySetup({})}>Usar suministro</Button>
+                : <Button size="sm" variant="secondary" onClick={() => navigate("/productos/gastos")}>Registrar compra en Gastos</Button>}
+            </div>
           ) : (
             <ul className="space-y-2">
               {draft.materials.map((material) => {
@@ -296,7 +305,7 @@ export function PackagingScreen() {
           <Button full disabled={!dirty || busy} onClick={() => void save()}>
             {busy ? "Guardando…" : dirty ? "Guardar empaques" : "Sin cambios"}
           </Button>
-          {returnCategoryId && savedChanges && (
+          {returnCategoryId && (
             <Button
               full
               variant="secondary"
@@ -498,6 +507,7 @@ function SupplySetupDialog({
     <Dialog
       open
       title={initialMaterial ? "Vincular suministro" : "Usar suministro"}
+      wide
       onClose={onClose}
       footer={(
         <>
@@ -574,26 +584,30 @@ function SupplySetupDialog({
                   {targetMaterial ? `Material: ${targetMaterial.name}` : `Material: ${nameForNewMaterial || "Escribe su nombre"}`}
                 </p>
                 <p className="text-xs text-on-surface-soft">Selecciona los usos que apliquen. Los niveles no elegidos quedan sin configurar.</p>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {tiers.map((tier) => (
-                    <Card key={tier.id} className="space-y-2 p-3">
-                      <h3 className="font-semibold text-ink">{tier.label}</h3>
+                <div>
+                  <div>
+                    <div className="grid grid-cols-[minmax(4.25rem,0.7fr)_repeat(2,minmax(0,1fr))] gap-x-1 sm:gap-x-3 border-b border-edge px-2 pb-2 text-xs font-semibold text-on-surface-soft">
+                      <span>Nivel</span><span>Por pieza</span><span>Por pedido</span>
+                    </div>
+                    {tiers.map((tier) => (
+                      <div key={tier.id} className="grid grid-cols-[minmax(4.25rem,0.7fr)_repeat(2,minmax(0,1fr))] items-start gap-x-1 sm:gap-x-3 border-b border-edge px-2 py-1.5 last:border-b-0">
+                        <h3 className="py-2 text-sm font-semibold text-ink">{tier.label}</h3>
                       {(["perPiece", "perOrder"] as const).map((group) => {
                         const key = usageKey(tier.id, group);
                         const current = existingUsage(tier.id, group);
                         const checked = !!current || !!selectedUsage[key];
                         const label = `${group === "perPiece" ? "Por pieza" : "Por pedido"} · ${tier.label}`;
                         return (
-                          <div key={group} className="space-y-1">
+                          <div key={group} className="min-w-0">
                             <CheckboxField
                               label={label}
                               checked={checked}
                               disabled={!!current}
                               onChange={(value) => setSelectedUsage((prev) => ({ ...prev, [key]: value }))}
-                              hint={current ? `Ya configurado: ${current.units} unidad(es)` : undefined}
+                              caption={current ? `Configurado: ${current.units}` : undefined}
                             />
                             {checked && !current && (
-                              <div className="w-28 pl-6">
+                              <div className="w-24 pl-6">
                                 <TextField
                                   label={`Unidades · ${tier.label} · ${group === "perPiece" ? "pieza" : "pedido"}`}
                                   inputMode="numeric"
@@ -604,9 +618,10 @@ function SupplySetupDialog({
                             )}
                           </div>
                         );
-                      })}
-                    </Card>
-                  ))}
+                        })}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}
