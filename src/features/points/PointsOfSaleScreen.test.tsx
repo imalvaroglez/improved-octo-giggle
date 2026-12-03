@@ -3410,10 +3410,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       expect(mocks.registerPointCut).not.toHaveBeenCalled();
     });
 
-    it("si otra sesión se lleva TODA la selección con el diálogo abierto, la confirmación lleva su intención y el servidor explica el rechazo", async () => {
-      mocks.registerPointCut.mockRejectedValueOnce(
-        rechazoDelServidor("No hay suficientes piezas a ese precio para vender 2: faltan 2.")
-      );
+    it("si otra sesión se lleva TODA la selección con el diálogo abierto, muestra el faltante y bloquea el corte", async () => {
       mount();
       fireEvent.click(screen.getByText("Centro"));
       marcarAmbas();
@@ -3429,17 +3426,15 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       state.pointEntries = [...perfume(3), ...broche().map((piece) => ({ ...piece, consumedQty: piece.quantity }))];
       repintar();
 
-      // La confirmación nunca viaja sin intención: el servidor recibe la del intento y dice el rechazo en su lengua.
-      fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
-      expect(await within(dialogo).findByRole("alert")).toHaveTextContent("No hay suficientes piezas a ese precio para vender 2: faltan 2.");
+      // El detalle vivo ya sabe que no hay piezas: explica el faltante y evita un rechazo genérico del servidor.
+      expect(within(dialogo).getByRole("alert")).toHaveTextContent("No hay suficientes piezas a ese precio para vender 2: faltan 2.");
+      expect(within(dialogo).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
       expect(within(dialogo).queryByText(/identificador de intento/i)).toBeNull();
-      expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
-      expect(mocks.registerPointCut.mock.calls[0][0].intentId).toMatch(/^[0-9a-z-]{10,}$/);
+      expect(mocks.registerPointCut).not.toHaveBeenCalled();
 
       // Al volver no queda selección: no hay nada que confirmar hasta capturar de nuevo.
       fireEvent.click(within(dialogo).getByRole("button", { name: "Volver a selección" }));
       expect(screen.queryByRole("button", { name: "Registrar corte" })).toBeNull();
-      const primeraIntencion = mocks.registerPointCut.mock.calls[0][0].intentId;
 
       // Vuelven las piezas y captura OTRA venta: empieza de cero — otra intención, la fecha de hoy,
       // la comisión del punto y sin observaciones ajenas.
@@ -3453,16 +3448,14 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       mocks.registerPointCut.mockResolvedValueOnce({ registered: true, totals: { netCents: 4000 } });
       fireEvent.click(within(nueva).getByRole("button", { name: "Confirmar corte" }));
       await screen.findByText(/Corte registrado/i);
-      const segunda = mocks.registerPointCut.mock.calls[1][0];
+      const segunda = mocks.registerPointCut.mock.calls[0][0];
       expect(segunda.intentId).toMatch(/^[0-9a-z-]{10,}$/);
-      expect(segunda.intentId).not.toBe(primeraIntencion);
       expect(segunda.effectiveDate).toBe(todayIso());
       expect(segunda.commissionRate).toBe(0.2);
       expect(segunda.observations).toBe("Cierre del día");
     });
 
-    it("retiro: si la selección se va entera con el diálogo abierto, la confirmación lleva su intención", async () => {
-      mocks.withdrawFromPoint.mockRejectedValueOnce(rechazoDelServidor("No hay suficientes piezas en el punto para retirar 2."));
+    it("retiro: si la selección se va entera con el diálogo abierto, conserva la cantidad y bloquea confirmar", async () => {
       mount();
       fireEvent.click(screen.getByText("Centro"));
       marcarAmbas();
@@ -3472,10 +3465,9 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       const dialogo = screen.getByRole("dialog", { name: "Retirar al almacén" });
       state.pointEntries = [...perfume(3), ...broche().map((piece) => ({ ...piece, consumedQty: piece.quantity }))];
       repintar();
-      fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar retiro" }));
-      expect(await within(dialogo).findByRole("alert")).toHaveTextContent("No hay suficientes piezas en el punto para retirar 2.");
-      expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(1);
-      expect(mocks.withdrawFromPoint.mock.calls[0][0].intentId).toMatch(/^[0-9a-z-]{10,}$/);
+      expect(within(dialogo).getByRole("alert")).toHaveTextContent("Se conservó la cantidad capturada");
+      expect(within(dialogo).getByRole("button", { name: "Confirmar retiro" })).toBeDisabled();
+      expect(mocks.withdrawFromPoint).not.toHaveBeenCalled();
     });
 
     it("si la fila vuelve con piezas nuevas, regresa sin marcar y sin el reparto viejo", async () => {
@@ -3505,10 +3497,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       await waitFor(() => expect(screen.getByRole("button", { name: "Registrar corte" })).toBeEnabled());
     });
 
-    it("con el diálogo abierto, la fila agotada sólo choca con el servidor; después ya no se ofrece", async () => {
-      mocks.registerPointCut.mockRejectedValueOnce(
-        rechazoDelServidor("No hay suficientes piezas a ese precio para vender 2: faltan 2. No hay suficientes piezas a ese precio para vender 1: faltan 1.")
-      );
+    it("con el diálogo abierto, la disponibilidad agotada se explica antes de confirmar; después ya no se ofrece", async () => {
       mount();
       fireEvent.click(screen.getByText("Centro"));
       marcarAmbas();
@@ -3524,10 +3513,10 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       state.pointEntries = [...broche(), ...perfume(3)];
       fireEvent.change(within(dialogo).getByLabelText("Observaciones"), { target: { value: "Cierre del día" } });
 
-      // Lo único que puede viajar es lo que ella ya estaba revisando; el servidor lo rechaza sin escribir nada.
-      fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
-      expect(await within(dialogo).findByRole("alert")).toHaveTextContent("No hay suficientes piezas a ese precio para vender 2: faltan 2.");
-      expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
+      // El dialogo recalcula contra la existencia actual; conserva la captura y evita el envío inválido.
+      expect(within(dialogo).getByRole("alert")).toHaveTextContent("No hay suficientes piezas a ese precio para vender 2: faltan 2.");
+      expect(within(dialogo).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
+      expect(mocks.registerPointCut).not.toHaveBeenCalled();
 
       // Al volver, Perfume ya salió con aviso: lo que sigue es sólo Broche.
       fireEvent.click(within(dialogo).getByRole("button", { name: "Volver a selección" }));
@@ -3539,7 +3528,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       expect(within(dialogo).queryByText(/Perfume/)).toBeNull();
       fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
       await screen.findByText(/Corte registrado/i);
-      expect(mocks.registerPointCut.mock.calls[1][0].lines).toEqual([{ productId: "p2", variantId: "v_rose", markedPriceCents: 5000, soldQty: 1 }]);
+      expect(mocks.registerPointCut.mock.calls[0][0].lines).toEqual([{ productId: "p2", variantId: "v_rose", markedPriceCents: 5000, soldQty: 1 }]);
     });
   });
 
@@ -3614,7 +3603,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       expect(motivo).toHaveTextContent("Cambió el inventario del corte. Vuelve a la selección y revisa las piezas antes de confirmar.");
       expect(within(reabierto).getByText("3 × $100.00")).toBeInTheDocument();
       expect(within(reabierto).getByLabelText("Comisión (%)")).toHaveValue("25");
-      expect(within(reabierto).getByRole("button", { name: "Confirmar corte" })).toBeEnabled();
+      expect(within(reabierto).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
 
       // Rechazo declarado: no se escribió nada. La captura sigue en la selección para corregirla.
       fireEvent.click(within(reabierto).getByRole("button", { name: "Volver a selección" }));
@@ -4028,6 +4017,40 @@ describe("#598: las acciones del corte y del retiro quedan siempre al alcance", 
     expect(pie).toContainElement(motivo);
     expect(cuerpo).not.toContainElement(motivo);
     expect(within(dialogo).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
+  });
+
+  it("actualiza el corte abierto al cambiar el precio y la disponibilidad, conserva la captura y bloquea confirmar", () => {
+    mount();
+    fireEvent.click(screen.getByText("Norte"));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    const dialogo = screen.getByRole("dialog", { name: "Registrar corte" });
+    const confirm = within(dialogo).getByRole("button", { name: "Confirmar corte" });
+    expect(confirm).toBeEnabled();
+    state.pointEntries = state.pointEntries.map((entry) => ({ ...entry, markedPriceCents: 0, consumedQty: 5 }));
+    mocks.state = state;
+    fireEvent(window, new PopStateEvent("popstate"));
+    const updatedDialog = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(updatedDialog).getByText("Quedan 0 piezas en el punto.")).toBeInTheDocument();
+    expect(within(updatedDialog).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
+    expect(within(updatedDialog).getByText("1 × $100.00")).toBeInTheDocument();
+    expect(within(updatedDialog).queryByText("Venta bruta")).toBeNull();
+  });
+
+  it("actualiza el retiro abierto cuando otra sesión consume la existencia y conserva la cantidad capturada", () => {
+    mount();
+    fireEvent.click(screen.getByText("Norte"));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` }));
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    const dialogo = screen.getByRole("dialog", { name: "Retirar al almacén" });
+    expect(within(dialogo).getByRole("button", { name: "Confirmar retiro" })).toBeEnabled();
+    state.pointEntries = state.pointEntries.map((entry) => ({ ...entry, consumedQty: 5 }));
+    mocks.state = state;
+    fireEvent(window, new PopStateEvent("popstate"));
+    const updatedDialog = screen.getByRole("dialog", { name: "Retirar al almacén" });
+    expect(within(updatedDialog).getByText("Punto 0 → 0")).toBeInTheDocument();
+    expect(within(updatedDialog).getByRole("button", { name: "Confirmar retiro" })).toBeDisabled();
+    expect(within(updatedDialog).getByText(/Se conservó la cantidad capturada/i)).toBeInTheDocument();
   });
 
   it("el diálogo del retiro fija sus acciones igual y su rechazo se lee junto a «Confirmar retiro»", async () => {

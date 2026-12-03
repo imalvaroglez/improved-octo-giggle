@@ -110,6 +110,17 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     }
   });
 
+  it("una pieza sin precio bloquea el corte y se puede excluir desmarcando su fila", () => {
+    mountInventory({ entries: [entryOf("e-sample", { productName: "Muestra", quantity: 1, markedPriceCents: 0 })] });
+    const row = selectRow("Muestra");
+    fireEvent.click(row);
+    expect(screen.getByRole("button", { name: "Registrar corte" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retirar al almacén" })).toBeEnabled();
+    fireEvent.click(row);
+    expect(screen.queryByText(/no tiene precio de venta/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Registrar corte" })).toBeNull();
+  });
+
   it("la búsqueda esconde filas pero conserva la selección oculta (y su cantidad)", () => {
     const entries = [
       entryOf("e1", { variantId: "v-cafe", variantColor: "Café", quantity: 2 }),

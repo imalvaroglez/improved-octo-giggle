@@ -490,7 +490,7 @@ export function PointInventory({
       const next = { ...prev };
       for (const row of selectableVisible) {
         if (Object.prototype.hasOwnProperty.call(qty, row.key)) continue;
-        if (row.distinctPrices.length === 1) next[row.key] = { [String(row.distinctPrices[0]!)]: "1" };
+        if (row.distinctPrices.length === 1 && row.distinctPrices[0]! > 0) next[row.key] = { [String(row.distinctPrices[0]!)]: "1" };
       }
       return next;
     });
@@ -498,7 +498,7 @@ export function PointInventory({
       const next = { ...prev };
       for (const row of selectableVisible) {
         if (Object.prototype.hasOwnProperty.call(qty, row.key)) continue;
-        if (row.distinctPrices.length === 1) next[row.key] = true;
+        if (row.distinctPrices.length === 1 && row.distinctPrices[0]! > 0) next[row.key] = true;
       }
       return next;
     });
@@ -535,6 +535,10 @@ export function PointInventory({
   const canAct = !busy && selection.problems.length === 0 && selection.units > 0;
   const canCut = !busy && selection.problems.length === 0 && !badLoss && selection.unpricedUnits === 0 && (selection.units > 0 || writeOffs.length > 0);
   const canWithdraw = canAct && !activeLosses.length;
+  const selectedWithoutPrice = Object.keys(qty).flatMap((key) => {
+    const row = rowsByKey.get(key);
+    return row && Number(qty[key]) > 0 && !row.distinctPrices.some((price) => price > 0) ? [row.label] : [];
+  });
 
   function clearSelection() {
     onSelectionCleared?.();
@@ -911,6 +915,10 @@ export function PointInventory({
             {pendingAttempt && <div className="mt-2">{pendingAttempt}</div>}
             {selection.problems.length > 0 ? (
               <p role="alert" className="mt-1 text-xs text-danger">{selection.problems.join(" ")}</p>
+            ) : selection.unpricedUnits > 0 && selectedWithoutPrice.length > 0 ? (
+              <p role="status" className="mt-1 text-xs text-on-surface-soft">
+                {selectedWithoutPrice.join(", ")}: no tiene precio de venta. Desmarca la fila o cambia su cantidad a 0 para excluirla del corte.
+              </p>
             ) : selection.unpricedUnits > 0 ? (
               <p className="mt-1 text-xs text-on-surface-soft">
                 {splitNeededRows.length === 1

@@ -420,39 +420,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const cutLines = useMemo(() => (selection?.lines ?? []).map(({ quantity, ...line }) => ({
     ...line, soldQty: quantity,
   })), [selection]);
-  const cutPlan = useMemo(() => cutOpen
-    ? planCorte(confirmEntries, cutLines, selection?.writeOffs ?? [], effectiveCommission, cutDate)
-    : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, confirmEntries, effectiveCommission]);
-
   // The point's price level drives every suggested label price (#569: the
   // stocking dialog resolves each variant's own/shared price with it).
   const tierId = openPoint?.priceTierId ?? activeStore?.defaultTierId ?? "t_retail";
-
-  const withdrawal = useMemo(() => (withdrawing ? selection?.dimensions ?? [] : []).map((dimension) => {
-    const entries = confirmEntries.filter((entry) =>
-      entry.productId === dimension.productId && entry.variantId === dimension.variantId);
-    const { allocations, shortUnits } = consumeFromEntries(entries, dimension.quantity);
-    const available = entries.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
-    const product = state.products.find((item) => item.id === dimension.productId && item.storeId === storeId);
-    const warehouse = dimension.variantId
-      ? product?.variants?.find((variant) => variant.id === dimension.variantId)?.quantityOnHand
-      : product?.quantityOnHand;
-    return { dimension, entries, allocations, shortUnits, available, warehouse };
-  }), [withdrawing, selection, confirmEntries, state.products, storeId]);
-  // #605 (H2): the retiro is ONE Firestore transaction — one write per
-  // distinct product doc, one per consumed entry, the operation doc. What
-  // the engine would abort mid-flight is refused here, in Spanish, with the
-  // way out (the server enforces the same figure; see firestoreBudget.mjs).
-  const withdrawTooLargeToCommit = useMemo(() => {
-    if (!withdrawing) return false;
-    const products = new Set<string>();
-    const touchedEntries = new Set<string>();
-    for (const row of withdrawal) {
-      products.add(row.dimension.productId);
-      for (const allocation of row.allocations) touchedEntries.add(allocation.entryId);
-    }
-    return withdrawTooLarge(products.size, touchedEntries.size);
-  }, [withdrawing, withdrawal]);
 
   const pointOperations = useMemo(
     () =>
@@ -892,6 +862,39 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // dialog's date, rate and observations belong to the attempt too.
   const [cutAttempt, setCutAttempt] = useState<OperationAttempt | null>(null);
   const [withdrawAttempt, setWithdrawAttempt] = useState<OperationAttempt | null>(null);
+  // New confirmations follow live Firestore projections while the dialog is
+  // open. Only an attempt with an unknown outcome keeps its original snapshot
+  // so retrying the same intent remains idempotent.
+  const cutValidationEntries = cutAttempt?.snapshot ? confirmEntries : pointEntries;
+  const cutPlan = useMemo(() => cutOpen
+    ? planCorte(cutValidationEntries, cutLines, selection?.writeOffs ?? [], effectiveCommission, cutDate)
+    : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, cutValidationEntries, effectiveCommission]);
+  const withdrawal = useMemo(() => (withdrawing ? selection?.dimensions ?? [] : []).map((dimension) => {
+    const withdrawalEntries = withdrawAttempt?.snapshot ? confirmEntries : pointEntries;
+    const entries = withdrawalEntries.filter((entry) =>
+      entry.productId === dimension.productId && entry.variantId === dimension.variantId);
+    const { allocations, shortUnits } = consumeFromEntries(entries, dimension.quantity);
+    const available = entries.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
+    const product = state.products.find((item) => item.id === dimension.productId && item.storeId === storeId);
+    const warehouse = dimension.variantId
+      ? product?.variants?.find((variant) => variant.id === dimension.variantId)?.quantityOnHand
+      : product?.quantityOnHand;
+    return { dimension, entries, allocations, shortUnits, available, warehouse };
+  }), [withdrawing, selection, confirmEntries, withdrawAttempt?.snapshot, pointEntries, state.products, storeId]);
+  // #605 (H2): the retiro is ONE Firestore transaction — one write per
+  // distinct product doc, one per consumed entry, the operation doc. What
+  // the engine would abort mid-flight is refused here, in Spanish, with the
+  // way out (the server enforces the same figure; see firestoreBudget.mjs).
+  const withdrawTooLargeToCommit = useMemo(() => {
+    if (!withdrawing) return false;
+    const products = new Set<string>();
+    const touchedEntries = new Set<string>();
+    for (const row of withdrawal) {
+      products.add(row.dimension.productId);
+      for (const allocation of row.allocations) touchedEntries.add(allocation.entryId);
+    }
+    return withdrawTooLarge(products.size, touchedEntries.size);
+  }, [withdrawing, withdrawal]);
   // An attempt belongs to the point being served. This state is declared after
   // the early return of «bajo pedido» stores, so it resets in its own effect.
   // #605 (H1): an attempt whose outcome is unknown survives even switching
@@ -2242,7 +2245,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   {cutError}
                 </p>
               )}
-              {cutPlan && cutPlan.errors.length > 0 && (
+              {!cutError && cutPlan && cutPlan.errors.length > 0 && (
                 <p role="alert" className="text-sm text-danger">
                   {cutPlan.errors.join(" ")}
                 </p>
@@ -2304,7 +2307,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           )}
           <ul className="space-y-1">
             {cutLines.map((line) => {
-              const entry = confirmEntries.find((item) => item.productId === line.productId && item.variantId === line.variantId);
+              const entry = cutValidationEntries.find((item) => item.productId === line.productId && item.variantId === line.variantId);
               return (
                 <li key={JSON.stringify(line)} className="flex flex-wrap justify-between gap-x-3">
                   <span>
@@ -2321,7 +2324,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           {selection?.writeOffs?.map((loss, index) => {
             // Each baja names its piece: two losses with the same motive must
             // still be told apart at the last step.
-            const lossEntry = confirmEntries.find(
+            const lossEntry = cutValidationEntries.find(
               (item) => item.productId === loss.productId && item.variantId === loss.variantId
             );
             return (
@@ -2364,6 +2367,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <>
               {/* #598: two columns read well on a phone and halve the height;
                   the type stays the dialog's own. */}
+              {cutPlan.errors.length === 0 && (
               <div className="grid grid-cols-2 gap-x-3 gap-y-2 sm:gap-2">
                 <StatRow label="Venta bruta">
                   <Money exact amount={pesos(cutPlan.totals.grossSaleCents)} />
@@ -2406,6 +2410,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   </StatRow>
                 )}
               </div>
+              )}
               <p>Quedan {cutPlan.totals.remainingUnits} piezas en el punto.</p>
             </>
           )}
@@ -2474,6 +2479,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               Este retiro toca demasiadas entregas y productos distintos para una sola operación. Retíralo en partes más pequeñas.
             </p>
           )}
+          {withdrawal.some((row) => row.shortUnits > 0) && (
+            <p role="alert" className="text-sm text-danger">
+              Cambió la disponibilidad. Se conservó la cantidad capturada; vuelve a la selección y ajústala antes de confirmar el retiro.
+            </p>
+          )}
           <ul className="space-y-2">
             {withdrawal.map(({ dimension, entries, allocations, available, warehouse }) => (
               <li key={JSON.stringify(dimension)} className="border-b border-rule pb-2">
@@ -2482,7 +2492,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   {entries[0]?.variantColor ? ` · ${entries[0].variantColor}` : ""} × {dimension.quantity}
                 </p>
                 <p>
-                  Punto {available} → {available - dimension.quantity}
+                  Punto {available} → {Math.max(0, available - dimension.quantity)}
                 </p>
                 {warehouse !== undefined && (
                   <p>
