@@ -5,8 +5,10 @@ set -euo pipefail
 
 # Install the same functions dependencies in CI and local runs.
 npm --prefix functions ci --silent
-# Session 1: the app suite WITHOUT the Functions emulator.
-firebase emulators:exec --project store-os-dev --config firebase.emulator.json --only auth,firestore,storage \
+# Session 1: browser flows can invoke trusted callables (for example,
+# refunding a cancelled order), so keep Functions local during the app suite.
+# Session 2 still isolates the callable-specific API tests.
+firebase emulators:exec --project store-os-dev --config firebase.emulator.json --only auth,firestore,storage,functions \
   'playwright test --config=playwright.firebase.config.ts --grep-invert @functions'
 # Session 2: the callable suite with the Functions emulator. Global setup wipes
 # Auth+Firestore between sessions, so this suite seeds its own state.
