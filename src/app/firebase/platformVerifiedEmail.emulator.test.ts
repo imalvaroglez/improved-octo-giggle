@@ -46,12 +46,13 @@ const FAMILIES: Array<{ label: string; call: string; data: Record<string, unknow
     data: {
       storeId: STORE, pointId: POINT, intentId: "i-610-c", effectiveDate: "2026-11-01", commissionRate: 0.2,
       lines: [{ productId: "p1", markedPriceCents: 1000, soldQty: 1 }], writeOffs: [],
+      expectedSaleAllocations: [], expectedWriteOffAllocations: [],
     },
   },
   {
     label: "withdrawFromPoint",
     call: "withdrawFromPoint",
-    data: { storeId: STORE, pointId: POINT, intentId: "i-610-d", lines: [{ productId: "p1", qty: 1 }] },
+    data: { storeId: STORE, pointId: POINT, intentId: "i-610-d", lines: [{ productId: "p1", qty: 1 }], expectedAllocations: [] },
   },
   {
     label: "deliverPointExhibitors",
@@ -162,6 +163,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#610 callables de confian
       const error = await httpsCallable(getFunctions(owner, "us-east1"), "registerPointCut")({
         storeId: STORE, pointId: POINT, intentId: "i-610-owner", effectiveDate: "2026-11-01", commissionRate: 0.2,
         lines: [{ productId: "p1", markedPriceCents: 1000, soldQty: 1 }], writeOffs: [],
+        expectedSaleAllocations: [], expectedWriteOffAllocations: [],
       }).then(
         () => null,
         (e: { code?: string }) => e

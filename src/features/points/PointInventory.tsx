@@ -375,7 +375,7 @@ export function PointInventory({
   }
 
   function setPriceQty(key: string, priceCents: number, value: string) {
-    if (comparisonGrossCents === null && ranOutRows.includes(key) && selection.grossCents !== null) {
+    if (comparisonGrossCents === null && selection.grossCents !== null) {
       setComparisonGrossCents(selection.grossCents);
     }
     setByPrice((prev) => ({ ...prev, [key]: { ...(prev[key] ?? {}), [String(priceCents)]: value } }));
@@ -390,7 +390,7 @@ export function PointInventory({
   /** #598: the operator drops a captured price from the row. Its pieces stay
    * in the capture without a price — waiting for hers, never a default one. */
   function removePriceQty(key: string, priceCents: number) {
-    if (comparisonGrossCents === null && ranOutRows.includes(key) && selection.grossCents !== null) {
+    if (comparisonGrossCents === null && selection.grossCents !== null) {
       setComparisonGrossCents(selection.grossCents);
     }
     setByPrice((prev) => {

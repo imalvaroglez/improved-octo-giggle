@@ -1185,6 +1185,17 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     fireEvent.click(screen.getByText("Mostrador centro"));
     expect(await screen.findByText(/No llegó la respuesta del último corte/i)).toBeInTheDocument();
 
+    // Al volver al punto, revisar recupera la captura original aunque la ficha
+    // haya limpiado el estado de selección al salir.
+    fireEvent.click(screen.getByRole("button", { name: "Revisar ese corte" }));
+    const revisado = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(revisado).getByText("2 × $100.00")).toBeInTheDocument();
+    expect(within(revisado).getByRole("button", { name: "Confirmar corte" })).toBeEnabled();
+    mocks.registerPointCut.mockResolvedValueOnce({ registered: false, alreadyRegistered: true, totals: { netCents: 15000 } });
+    fireEvent.click(within(revisado).getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/ya estaba registrado/i);
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).toBe(mocks.registerPointCut.mock.calls[0][0].intentId);
+
     fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
     fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
@@ -3771,7 +3782,7 @@ describe("#597: «Vendidas» marca en Cortes cada corte que vendió esa variedad
   it("actuar sobre un corte retira SU marca; salir de la pestaña retira las demás", async () => {
     await seguirElVinculo();
 
-    fireEvent.click(within(cutRow("corte_mixto")).getByRole("button", { name: "Corregir corte" }));
+    fireEvent.click(within(cutRow("corte_mixto")).getByRole("button", { name: /Corregir corte/ }));
     expect(marked("corte_mixto")).toBe(false);
     expect(caption("corte_mixto")).toBeNull();
     expect(marked("corte_viejo")).toBe(true);
@@ -4091,10 +4102,10 @@ describe("#620 r2 — cortes navegables: orden por fecha efectiva, búsqueda y c
     mount();
     openCortes();
     // Búsqueda por pieza.
-    fireEvent.change(screen.getByLabelText(/Buscar/i), { target: { value: "perfume" } });
-    expect(screen.getByText(/Perfume/)).toBeTruthy();
-    expect(screen.queryByText(/Cartera de piel/)).toBeNull();
-    fireEvent.change(screen.getByLabelText(/Buscar/i), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Buscar por fecha, pieza o estado"), { target: { value: "perfume" } });
+    expect(document.getElementById("cut-row-c_perfume")).toBeTruthy();
+    expect(document.getElementById("cut-row-c_cartera")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Buscar por fecha, pieza o estado"), { target: { value: "" } });
     // Filtro por estado: sólo pendientes de cobro (dos filas neto; el cobrado sale).
     fireEvent.change(screen.getByLabelText(/Estado del corte/i), { target: { value: "pendiente_de_cobro" } });
     expect(screen.getAllByText(/neto/).length).toBe(2);

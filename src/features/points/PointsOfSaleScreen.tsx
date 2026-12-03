@@ -132,6 +132,10 @@ const LIST_SEARCH_ID = "points-list-search";
 type OperationAttempt = {
   intentId: string;
   snapshot: PointEntry[] | null;
+  selection?: PointSelection;
+  cutDate?: string;
+  commissionPct?: string;
+  observations?: string;
   previousOperation?: { id: string; units: number };
   reconciliationRequired?: true;
   /** #598: the selection this attempt was born from ran out of pieces by
@@ -984,12 +988,17 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
    * registered, or a stated refusal) instead of writing a second time. */
   function reviewCutAttempt() {
     if (!cutAttempt || (!cutAttempt.snapshot && !cutAttempt.reconciliationRequired)) return;
+    setSelection(cutAttempt.selection ?? null);
     setConfirmEntries(cutAttempt.snapshot ?? pointEntries);
+    if (cutAttempt.cutDate !== undefined) setCutDate(cutAttempt.cutDate);
+    if (cutAttempt.commissionPct !== undefined) setCommissionPct(cutAttempt.commissionPct);
+    if (cutAttempt.observations !== undefined) setCutObservations(cutAttempt.observations);
     setCutError(null);
     setCutOpen(true);
   }
   function reviewWithdrawAttempt() {
     if (!withdrawAttempt || (!withdrawAttempt.snapshot && !withdrawAttempt.reconciliationRequired)) return;
+    setSelection(withdrawAttempt.selection ?? null);
     setConfirmEntries(withdrawAttempt.snapshot ?? pointEntries);
     setWithdrawError(null);
     setWithdrawing(true);
@@ -1528,8 +1537,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         const fresh = cutAttempt === null || cutAttempt.detached === true;
                         setConfirmEntries(!fresh && cutAttempt?.snapshot ? cutAttempt.snapshot : pointEntries);
                         if (fresh) {
-                          setCutDate(todayIso());
-                          setCommissionPct(String((openPoint.commissionRate ?? 0.2) * 100));
+                          const nextDate = todayIso();
+                          const nextCommission = String((openPoint.commissionRate ?? 0.2) * 100);
+                          setCutDate(nextDate);
+                          setCommissionPct(nextCommission);
                           setCutObservations("");
                           // #605 (H1): a DISCARDED capture whose outcome is
                           // unknown does not mint a fresh intent — whatever
@@ -1539,8 +1550,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                           // second write. Its snapshot stays reviewable while
                           // the dialog previews the new capture.
                           setCutAttempt((attempt) => (attempt?.discarded
-                            ? { intentId: attempt.intentId, snapshot: attempt.snapshot, detached: true, discarded: true }
-                            : { intentId: uid(), snapshot: null }));
+                            ? { ...attempt, selection: selected, cutDate: nextDate, commissionPct: nextCommission, observations: "", detached: true, discarded: true }
+                            : { intentId: uid(), snapshot: null, selection: selected, cutDate: nextDate, commissionPct: nextCommission, observations: "" }));
+                        } else {
+                          setCutAttempt((attempt) => attempt ? { ...attempt, selection: selected } : { intentId: uid(), snapshot: null, selection: selected });
                         }
                         setCutError(null);
                         setCutOpen(true);
@@ -1553,8 +1566,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         // of a discarded unknown reuses its intent.
                         if (fresh) {
                           setWithdrawAttempt((attempt) => (attempt?.discarded
-                            ? { intentId: attempt.intentId, snapshot: attempt.snapshot, detached: true, discarded: true }
-                            : { intentId: uid(), snapshot: null }));
+                            ? { ...attempt, selection: selected, detached: true, discarded: true }
+                            : { intentId: uid(), snapshot: null, selection: selected }));
+                        } else {
+                          setWithdrawAttempt((attempt) => attempt ? { ...attempt, selection: selected } : { intentId: uid(), snapshot: null, selection: selected });
                         }
                         setWithdrawError(null);
                         setWithdrawing(true);
@@ -2317,21 +2332,33 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             );
           })}
           <div className="grid gap-2 sm:grid-cols-2">
-            <TextField label="Fecha efectiva" type="date" value={cutDate} onChange={(event) => setCutDate(event.target.value)} />
+            <TextField label="Fecha efectiva" type="date" value={cutDate} onChange={(event) => {
+              const value = event.target.value;
+              setCutDate(value);
+              setCutAttempt((attempt) => attempt ? { ...attempt, cutDate: value } : attempt);
+            }} />
             <TextField
               label="Comisión (%)"
               inputMode="decimal"
               error={commissionInvalid ? COMMISSION_ERROR : undefined}
               hint={commission.kind === "suggested" ? `En blanco se aplica la del punto: ${percentText(suggestedCommission)}%.` : undefined}
               value={commissionPct}
-              onChange={(event) => setCommissionPct(event.target.value)}
+              onChange={(event) => {
+                const value = event.target.value;
+                setCommissionPct(value);
+                setCutAttempt((attempt) => attempt ? { ...attempt, commissionPct: value } : attempt);
+              }}
             />
           </div>
           <TextArea
             label="Observaciones"
             maxLength={500}
             value={cutObservations}
-            onChange={(event) => setCutObservations(event.target.value)}
+            onChange={(event) => {
+              const value = event.target.value;
+              setCutObservations(value);
+              setCutAttempt((attempt) => attempt ? { ...attempt, observations: value } : attempt);
+            }}
           />
           {cutPlan && (
             <>

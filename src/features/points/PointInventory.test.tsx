@@ -377,6 +377,35 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     expect(first.onWithdraw).not.toHaveBeenCalled();
   });
 
+  it("compara el total antes y después cuando baja parcialmente una captura por precio", () => {
+    const oldPrice = entryOf("partial-215", { quantity: 2, markedPriceCents: 21500 });
+    const newPrice = entryOf("partial-220", { quantity: 3, markedPriceCents: 22000 });
+    const first = mountInventory({ entries: [oldPrice, newPrice] });
+    const label = "Cartera de piel";
+    fireEvent.click(selectRow(label));
+    fireEvent.change(rowQty(label), { target: { value: "3" } });
+    fireEvent.change(priceQty(label, "$215"), { target: { value: "2" } });
+    fireEvent.change(priceQty(label, "$220"), { target: { value: "1" } });
+    expect(screen.getByText("$650.00")).toBeTruthy();
+
+    // Otra sesión consume una de dos piezas a $215; ese precio sigue vigente,
+    // por lo que el aviso debe conservar el comparativo aunque no se agote del todo.
+    first.utils.rerender(
+      <PointInventory
+        entries={[entryOf("partial-215", { quantity: 2, consumedQty: 1, markedPriceCents: 21500 }), newPrice]}
+        operations={[]}
+        onRegisterCut={first.onRegisterCut}
+        onWithdraw={first.onWithdraw}
+        onViewCut={first.onViewCut}
+      />
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("a $215 sólo hay 1 pieza");
+    expect(screen.getByRole("button", { name: "Registrar corte" })).toBeDisabled();
+    fireEvent.change(priceQty(label, "$215"), { target: { value: "1" } });
+    fireEvent.change(priceQty(label, "$220"), { target: { value: "2" } });
+    expect(screen.getByText("Antes $650.00 · Ahora $655.00 · Diferencia +$5.00")).toBeTruthy();
+  });
+
   it("un precio capturado que se agotó también se corrige escribiendo 0 en su cantidad", () => {
     const precioAgotado = entryOf("e1", { quantity: 1, markedPriceCents: 21500 });
     const resto = entryOf("e2", { quantity: 3, markedPriceCents: 22000 });
