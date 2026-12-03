@@ -178,7 +178,9 @@ test("#568 entrega la última pieza desde Pedidos y la incorpora al primer surti
   const preview = page.getByRole("dialog", { name: "Vista previa del surtido inicial" });
   await preview.getByRole("checkbox", { name: /quedaron en este punto para venderse después/ }).check();
   await preview.getByRole("button", { name: /Surtir 1 pieza/ }).click();
-  await expect(page.getByText(/Surtido inicial listo/i)).toBeVisible();
+  // Verify the durable result in the already-open point inventory. The success
+  // toast is transient and can expire while emulator listeners settle.
+  await expect(page.getByText("Anillo de plata 925", { exact: true }).first()).toBeVisible({ timeout: 15000 });
 });
 
 test("order editor uses styled pickers and strict numeric fields", async ({ sharedPage: page }) => {
