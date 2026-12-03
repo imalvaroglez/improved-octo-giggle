@@ -8,8 +8,8 @@ import type { Product } from "../../types";
 // #461 — assisted conversion of already-separated fichas into one design sold
 // by exact color×size. One design at a time, confirmed by Fer: the preview
 // puts Disponible/Comprometido/Físico antes/después, claves, costos, price
-// differences and the affected public links ON THE TABLE before anything
-// moves; pending movements stop the whole conversion naming what to resolve.
+// differences, routed reservations and affected public links ON THE TABLE
+// before anything moves; unresolved purchases, returns and point stock block.
 
 type Props = { open: boolean; onClose: () => void };
 
@@ -121,7 +121,7 @@ export function ProductConversionSheet({ open, onClose }: Props) {
                 label="Agregar ficha origen"
                 value=""
                 onChange={addOrigin}
-                hint="Ficha simple sin pendientes; se asociará a una combinación exacta."
+                hint="Las reservas se conservarán si tienen una combinación exacta; compras y devoluciones pendientes bloquean."
                 options={[
                   { value: "", label: originCandidates.filter((p) => !chosenIds.has(p.id)).length ? "Elegir ficha…" : "Sin más fichas elegibles" },
                   ...originCandidates.filter((p) => !chosenIds.has(p.id)).map((p) => ({ value: p.id, label: `${p.name} · Físico ${p.quantityOnHand ?? "?"}` })),
@@ -228,6 +228,19 @@ export function ProductConversionSheet({ open, onClose }: Props) {
                 {preview.unassignedInMain > 0 && <> · incluye {preview.unassignedInMain} pieza{preview.unassignedInMain === 1 ? "" : "s"} que el diseño ya tiene sin talla (no cambian)</>}
               </p>
             )}
+            {preview && preview.reservationRoutes.length > 0 && (
+              <div className="rounded-xl border border-edge p-3 text-sm">
+                <p className="font-semibold">Pedidos que conservarán sus reservas</p>
+                <ul className="mt-1 space-y-1 text-on-surface-soft">
+                  {preview.reservationRoutes.map((route) => (
+                    <li key={`${route.orderId}:${route.productId}`}>
+                      Pedido {route.orderId.slice(0, 6)} · {route.quantity} {route.quantity === 1 ? "pieza" : "piezas"} → {route.color} · {route.size}
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-xs text-on-surface-soft">Solo las piezas pendientes se vincularán a esta combinación. Las entregas y piezas ya entregadas conservarán la ficha original.</p>
+              </div>
+            )}
             {preview && preview.blockers.length > 0 && (
               <div className="rounded-xl border border-danger/40 bg-danger/5 p-3">
                 <p className="text-sm font-semibold text-danger">Resuelve esto antes de unificar</p>
@@ -240,7 +253,7 @@ export function ProductConversionSheet({ open, onClose }: Props) {
               <div className="rounded-xl border border-edge p-3 text-sm">
                 <p className="font-semibold">Efecto en los enlaces públicos</p>
                 <p className="text-on-surface-soft mt-1">
-                  Al confirmar, {preview.rows.length === 1 ? "el enlace público de la ficha de origen dejará de abrir su ficha" : `los ${preview.rows.length} enlaces públicos de las fichas de origen dejarán de abrir sus fichas`} y el diseño unificado queda publicado con sus combinaciones. Los pedidos y compras anteriores conservan su referencia original.
+                  Al confirmar, {preview.rows.length === 1 ? "el enlace público de la ficha de origen dejará de abrir su ficha" : `los ${preview.rows.length} enlaces públicos de las fichas de origen dejarán de abrir sus fichas`} y el diseño unificado queda publicado con sus combinaciones. Los renglones de pedidos con reservas conservarán el ID de origen y se vincularán a la combinación; los demás pedidos y las compras conservan su referencia original.
                 </p>
               </div>
             )}

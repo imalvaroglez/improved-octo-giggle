@@ -198,25 +198,38 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("assisted conversion of se
     expect(o1.sku).toBe("SOL-X-7");
   });
 
-  it("un pedido que sostiene piezas del origen BLOQUEA la conversión completa, sin cambios parciales", async () => {
+  it("encamina una reserva y entrega parcial a la combinación, conservando el ID de origen", async () => {
     await seed();
-    const { convertProductVariantsTx, saveOrderWithStockTx } = await import("./firestoreData");
+    const { convertProductVariantsTx, registerDeliveryTx, saveOrderWithStockTx } = await import("./firestoreData");
     const holding = {
       id: "ord-conv-hold", storeId: STORE, customerId: "c1",
-      items: [{ productId: "p-conv-o1", productName: "Anillo Sol Dorado 7", quantity: 2, unitPrice: 1350, subtotal: 2700 }],
+      items: [{ lineId: "line-1", productId: "p-conv-o1", productName: "Anillo Sol Dorado 7", quantity: 2, unitPrice: 1400, subtotal: 2800 }],
       deposit: 0, orderStatus: "confirmed", paymentStatus: "unpaid", installmentsReservedAt: "2026-11-22T00:00:00.000Z",
       createdAt: "2026-11-22T00:00:00.000Z", updatedAt: "2026-11-22T00:00:00.000Z",
     } as never as Order;
     await saveOrderWithStockTx({ uid: "conv-user" } as never, holding, null, "mut-conv-hold");
-    await expect(convertProductVariantsTx({
+    await registerDeliveryTx({
+      orderId: holding.id, storeId: STORE,
+      delivery: { id: "delivery-conv-1", orderId: holding.id, storeId: STORE, deliveredAt: "2026-11-22", recordedAt: "2026-11-22T01:00:00.000Z", by: "conv-user", lines: [{ productId: "p-conv-o1", quantity: 1 }] },
+    });
+    const result = await convertProductVariantsTx({
       storeId: STORE, mainId: "p-conv-main", allStoreProducts: [seedBase.main, seedBase.o1, seedBase.o2] as never[],
       mappings: [{ productId: "p-conv-o1", color: "Dorado", size: "7" }],
       expected: { "p-conv-o1": { physical: 1, quarantine: 0 } },
-    })).rejects.toThrow(/Pedido|por entregar|resu[eé]lvelo/i);
-    // nada se movió
+    });
+
+    const savedOrder = (await getDoc(doc(holder.db, "orders/ord-conv-hold"))).data() as any;
+    const historicalItem = savedOrder.items[0];
+    const item = savedOrder.items[1];
+    const deliveryLine = savedOrder.deliveries[0].lines[0];
+    const convertedSize = result.main.variants!.find((variant) => variant.color === "Dorado")!.sizes!.find((size) => size.size === "7")!;
+    expect(historicalItem).toMatchObject({ productId: "p-conv-o1", quantity: 1, unitPrice: 1400, subtotal: 1400 });
+    expect(item).toMatchObject({ productId: "p-conv-main", convertedFromProductId: "p-conv-o1", variantId: "v_dorado", variantSizeId: convertedSize.id, quantity: 1, unitPrice: 1400, subtotal: 1400 });
+    expect(deliveryLine).toMatchObject({ productId: "p-conv-o1", quantity: 1 });
+    expect(savedOrder.revision).toBe(3);
     const shelf = await doradoShelf();
-    expect(shelf.s7).toBeUndefined();
-    expect((await readProduct("p-conv-o1")).status).toBe("published");
+    expect(shelf.s7).toMatchObject({ size: "7", quantityOnHand: 1 });
+    expect((await readProduct("p-conv-o1")).status).toBe("archived");
   });
 
   it("dictamen QA (mayor): precio distinto al unificar con un color EXISTENTE bloquea la transacción, sin cambios parciales", async () => {

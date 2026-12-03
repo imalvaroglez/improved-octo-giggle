@@ -1,7 +1,8 @@
 import type { Order, OrderIncident, PointEntry, Product, ProductVariant, Purchase, VariantSize } from "../types";
 import { effectivePurchaseStatus } from "../types";
 import { uid } from "./ids";
-import { committedBreakdownForProduct } from "./inventory";
+import { committedBreakdownForProduct, deliveredByDimension, stockDimensionKey } from "./inventory";
+import { orderAmountCents } from "./orderMoney";
 import { formatMoneyPlain } from "./money";
 import {
   combinationSku,
@@ -32,6 +33,14 @@ export type ConversionPending = {
   kind: "order" | "purchase" | "return";
   id: string;
   label: string;
+};
+
+export type ConversionReservationRoute = {
+  orderId: string;
+  productId: string;
+  quantity: number;
+  color: string;
+  size: string;
 };
 
 /** #461: what still moves each origin — pending deliveries (including
@@ -104,6 +113,8 @@ type PriceDifference = { level: string; origin?: number; main?: number };
 export type ConversionPreview = {
   rows: ConversionRow[];
   pending: ConversionPending[];
+  /** Active order holds that can be routed through an explicit source mapping. */
+  reservationRoutes: ConversionReservationRoute[];
   blockers: string[];
   canConvert: boolean;
   /** #461: the unified design's whole shelf before and after — the preview
@@ -307,12 +318,29 @@ export function buildConversionPreview(
       blockers.push(`El color ${colorName} reuniría los orígenes ${origins.map((origin) => origin.name).join(" y ")} con precios distintos. Ajusta las tarifas antes de unificar.`);
     }
   }
-  const pending = pendingMovementsForSources(
+  const allPending = pendingMovementsForSources(
     sources.filter((s) => mappings.some((m) => m.productId === s.id)),
     context.orders,
     context.purchases,
     context.incidents
   );
+  const reservationRoutes: ConversionReservationRoute[] = [];
+  const pending = allPending.filter((movement) => {
+    if (movement.kind !== "order") return true;
+    const sourceMappings = mappings.filter((mapping) => mapping.productId === movement.productId);
+    const row = committedBreakdownForProduct(context.orders, mainProduct.storeId, movement.productId)
+      .rows.find((item) => item.orderId === movement.id);
+    const mapping = sourceMappings[0];
+    if (sourceMappings.length !== 1 || !mapping?.color.trim() || !mapping.size.trim() || !row) return true;
+    reservationRoutes.push({
+      orderId: movement.id,
+      productId: movement.productId,
+      quantity: row.total,
+      color: mapping.color.trim(),
+      size: mapping.size.trim(),
+    });
+    return false;
+  });
   for (const movement of pending) {
     blockers.push(`${movement.label} — resuélvelo antes de unificar.`);
   }
@@ -338,6 +366,7 @@ export function buildConversionPreview(
   return {
     rows,
     pending,
+    reservationRoutes,
     blockers,
     canConvert: blockers.length === 0 && rows.length > 0,
     mainPhysical: {
@@ -371,6 +400,84 @@ function priceDifferences(source: Product, mainProduct: Product, existing?: Prod
 }
 
 export type ConversionResult = { main: Product; sources: Product[] };
+
+/** Routes only the still-pending part of an order line. Delivery evidence and
+ * the already-delivered part keep their original ficha and stock dimension. */
+export function routeReservationsForConversion(
+  order: Order,
+  convertedMain: Product,
+  mappings: ConversionMapping[],
+  now = new Date().toISOString(),
+): Order {
+  const mappingByProduct = new Map(mappings.map((mapping) => [mapping.productId, mapping]));
+  const routeLine = <T extends Order["items"][number]>(line: T): T => {
+    if (!line.productId) return line;
+    const mapping = mappingByProduct.get(line.productId);
+    if (!mapping) return line;
+    const variant = convertedMain.variants?.find((candidate) => candidate.color.trim().toLocaleLowerCase("es-MX") === mapping.color.trim().toLocaleLowerCase("es-MX"));
+    const size = variant?.sizes?.find((candidate) => candidate.size.trim().toLocaleLowerCase("es-MX") === mapping.size.trim().toLocaleLowerCase("es-MX"));
+    if (!variant || !size) throw new Error(`No se pudo encontrar la combinación ${mapping.color} · ${mapping.size} en el diseño unificado.`);
+    return {
+      ...line,
+      convertedFromProductId: line.convertedFromProductId ?? line.productId,
+      productId: convertedMain.id,
+      variantId: variant.id,
+      variantSizeId: size.id,
+      variantColor: variant.color,
+      ...(variant.sku ? { variantSku: variant.sku } : {}),
+      variantSize: size.size,
+      ...(size.sku ? { variantSizeSku: size.sku } : {}),
+    } as T;
+  };
+  const delivered = deliveredByDimension(order);
+  const usedLineIds = new Set(order.items.map((item) => item.lineId).filter((id): id is string => Boolean(id)));
+  const items: Order["items"] = [];
+  for (const [index, line] of order.items.entries()) {
+    if (!line.productId) {
+      items.push(line);
+      continue;
+    }
+    const key = stockDimensionKey(line.productId, line.variantId, line.variantSizeId);
+    const deliveredHere = Math.min(line.quantity, delivered.get(key) ?? 0);
+    delivered.set(key, Math.max(0, (delivered.get(key) ?? 0) - deliveredHere));
+    const pendingHere = line.quantity - deliveredHere;
+    const mapping = mappingByProduct.get(line.productId);
+    if (!mapping || pendingHere <= 0) {
+      items.push(line);
+      continue;
+    }
+    if (deliveredHere > 0) {
+      items.push({
+        ...line,
+        quantity: deliveredHere,
+        subtotal: orderAmountCents(line.unitPrice, deliveredHere) / 100,
+      });
+    }
+    const routed = routeLine({
+      ...line,
+      quantity: pendingHere,
+      subtotal: orderAmountCents(line.unitPrice, pendingHere) / 100,
+    });
+    if (deliveredHere > 0) {
+      const baseId = `${line.lineId ?? `${order.id}_L${index}`}_pending`;
+      let lineId = baseId;
+      let suffix = 2;
+      while (usedLineIds.has(lineId)) lineId = `${baseId}_${suffix++}`;
+      usedLineIds.add(lineId);
+      items.push({ ...routed, lineId });
+    } else {
+      items.push(routed);
+    }
+  }
+  const changed = items.some((item, index) => item !== order.items[index]) || items.length !== order.items.length;
+  if (!changed) return order;
+  return {
+    ...order,
+    items,
+    revision: (order.revision ?? 0) + 1,
+    updatedAt: now,
+  };
+}
 
 /** Pure application: each origin's shelf lands on its exact combination; the
  * origin retires from sale keeping identity and history, with an internal

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Order, OrderIncident, Product, PointEntry, Purchase } from "../types";
-import { applyConversion, buildConversionPreview, pendingMovementsForSources, type ConversionPreview } from "./variantConversion";
+import { applyConversion, buildConversionPreview, pendingMovementsForSources, routeReservationsForConversion, type ConversionPreview } from "./variantConversion";
+import { committedBreakdownForProduct } from "./inventory";
 
 const now = "2026-11-22T12:00:00.000Z";
 
@@ -69,6 +70,46 @@ describe("#461 conversión asistida — vista previa", () => {
       availableBefore: 3, committedBefore: 0, physicalBefore: 3, combinationAfter: 3,
     });
     expect(row.priceDifferences).toEqual([]);
+  });
+
+  it("permite encaminar una reserva activa a la combinación explícita y la muestra antes de confirmar", () => {
+    const o1 = origin("o1", { quantityOnHand: 1, prices: { t_retail: 1400 } });
+    const holding = {
+      id: "order-held", storeId: "s1", customerId: "c1", items: [{ lineId: "line-1", productId: "o1", productName: "Reloj heredado", quantity: 2, unitPrice: 1400, subtotal: 2800 }],
+      deposit: 0, orderStatus: "confirmed", paymentStatus: "unpaid", createdAt: now, updatedAt: now,
+    } as unknown as Order;
+    const preview = buildConversionPreview(main(), [o1], [{ productId: "o1", color: "Dorado", size: "7" }], { ...noPending, orders: [holding] });
+
+    expect(preview.canConvert).toBe(true);
+    expect(preview.pending).toEqual([]);
+    expect(preview.reservationRoutes).toEqual([{ orderId: "order-held", productId: "o1", quantity: 2, color: "Dorado", size: "7" }]);
+  });
+
+  it("encamina solo piezas pendientes y conserva producto e importe históricos ya entregados", () => {
+    const o1 = origin("o1", { quantityOnHand: 1, prices: { t_retail: 1400 } });
+    const mapping = { productId: "o1", color: "Dorado", size: "7" };
+    const converted = applyConversion(main(), [o1], [mapping], now).main;
+    const holding = {
+      id: "order-held", storeId: "s1", customerId: "c1", items: [{ lineId: "line-1", productId: "o1", productName: "Reloj heredado", quantity: 2, unitPrice: 1400, subtotal: 2800 }],
+      deliveries: [{ id: "delivery-1", orderId: "order-held", storeId: "s1", deliveredAt: "2026-11-23", recordedAt: now, by: "u1", lines: [{ productId: "o1", quantity: 1 }] }],
+      deposit: 0, orderStatus: "confirmed", paymentStatus: "unpaid", createdAt: now, updatedAt: now,
+    } as unknown as Order;
+
+    const routed = routeReservationsForConversion(holding, converted, [mapping]);
+    const targetSize = converted.variants!.find((variant) => variant.color === "Dorado")!.sizes!.find((size) => size.size === "7")!;
+
+    expect(routed.items).toHaveLength(2);
+    expect(routed.items[0]).toMatchObject({
+      productId: "o1", productName: "Reloj heredado", quantity: 1, unitPrice: 1400, subtotal: 1400,
+    });
+    expect(routed.items[1]).toMatchObject({
+      productId: "p_main", convertedFromProductId: "o1", productName: "Reloj heredado",
+      variantId: converted.variants!.find((variant) => variant.color === "Dorado")!.id,
+      variantSizeId: targetSize.id, variantColor: "Dorado", variantSize: "7", quantity: 1, unitPrice: 1400, subtotal: 1400,
+    });
+    expect(routed.deliveries?.[0].lines[0]).toMatchObject({ productId: "o1", quantity: 1 });
+    expect(committedBreakdownForProduct([routed], "s1", "p_main").total).toBe(1);
+    expect(committedBreakdownForProduct([routed], "s1", "o1").total).toBe(0);
   });
 
   // ── Dictamen QA 23-nov ──
@@ -148,17 +189,17 @@ describe("#461 conversión asistida — vista previa", () => {
     expect(preview.mainPhysical).toEqual({ before: 9, after: 9 }); // 2 del diseño + 3 + 4
   });
 
-  it("el comprometido vivo se muestra Y bloquea (con su referencia)", () => {
-    const o1 = origin("o1", { quantityOnHand: 3 });
+  it("el comprometido vivo se muestra y se encamina con su referencia", () => {
+    const o1 = origin("o1", { quantityOnHand: 3, prices: { t_retail: 1400 } });
     const holding = { id: "ord9", storeId: "s1", status: "confirmed", items: [{ productId: "o1", productName: "X", quantity: 2, unitPrice: 100, subtotal: 200 }] } as never as Order;
     const preview = buildConversionPreview(main(), [o1], [{ productId: "o1", color: "Dorado", size: "7" }], { ...noPending, orders: [holding] });
-    expect(preview.canConvert).toBe(false);
+    expect(preview.canConvert).toBe(true);
     expect(preview.rows[0].committedBefore).toBe(2);
     // El estante del origen ya es neto de sus reservas: disponible = estante; físico = estante + comprometido.
     expect(preview.rows[0].availableBefore).toBe(3);
     expect(preview.rows[0].physicalBefore).toBe(5);
-    expect(preview.pending.length).toBe(1);
-    expect(preview.pending[0].id).toBe("ord9");
+    expect(preview.pending).toEqual([]);
+    expect(preview.reservationRoutes).toEqual([{ orderId: "ord9", productId: "o1", quantity: 2, color: "Dorado", size: "7" }]);
   });
 
   it("correspondencia inequívoca: dos orígenes a la MISMA combinación bloquean", () => {

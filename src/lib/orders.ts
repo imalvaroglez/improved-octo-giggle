@@ -31,6 +31,7 @@ export function orderItems(order: Partial<Order> & Record<string, unknown>): Ord
         ...(item.priceSource === "automatic" || item.priceSource === "manual" ? { priceSource: item.priceSource } : {}),
         ...(typeof category?.id === "string" && category.id && typeof category.name === "string" && category.name ? { categorySnapshot: { id: category.id, name: category.name } } : {}),
         ...(typeof item.productId === "string" && item.productId ? { productId: item.productId } : {}),
+        ...(typeof item.convertedFromProductId === "string" && item.convertedFromProductId ? { convertedFromProductId: item.convertedFromProductId } : {}),
         // #124: the exact color survives every read model (snapshots keep
         // tickets/history readable even if the variety later changes).
         ...(typeof item.variantId === "string" && item.variantId ? { variantId: item.variantId } : {}),

@@ -352,6 +352,9 @@ export type OrderItem = {
   /** OLI-012: frozen category at capture time, powers grouping and the ticket. */
   categorySnapshot?: { id: string; name: string };
   productId?: string;
+  /** #461: source ficha ID retained when an active reservation is routed to
+   * its exact combination during conversion. */
+  convertedFromProductId?: string;
   // #124: the exact color this line sold/reserves. Snapshots keep tickets
   // and history readable even if the variety is later edited or removed.
   variantId?: string;

@@ -44,7 +44,7 @@ import {
 } from "../../lib/variants";
 import { mergeProductOperational } from "../../lib/productMerge";
 import { purchaseExpenseAdjustment, purchaseInventoryUpdates } from "../../lib/purchases";
-import { applyConversion, buildConversionPreview, type ConversionMapping, type ConversionResult } from "../../lib/variantConversion";
+import { applyConversion, buildConversionPreview, routeReservationsForConversion, type ConversionMapping, type ConversionResult } from "../../lib/variantConversion";
 import { linkDocId, normalizeSupplierCode, type SupplierProductLink } from "../../lib/supplierLinks";
 import { variantEffectivePrice } from "../../lib/variantPrice";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
@@ -2833,8 +2833,9 @@ export class ConversionBlockedError extends Error {
  * in the main design and retires the origins from sale (archived + fusion
  * note). Blockers and freshness are re-verified against the FRESH store data
  * inside the transaction — a stale preview can never move pieces. Reads: main
- * + origins + the store's orders/purchases (incidents ride inside orders);
- * writes: those product docs only. The public side (origin links withdrawn,
+ * + origins + candidate orders + purchases (incidents ride inside orders);
+ * writes: the unified ficha, retired origins and affected order reservations.
+ * The public side (origin links withdrawn,
  * unified ficha republished) is finished by convertProductVariants —
  * idempotently, so a retry after a failed publish never re-moves stock.
  */
@@ -2889,23 +2890,48 @@ export async function convertProductVariantsTx(params: {
         if (current.storeId === params.storeId) freshPointEntries.push(current);
       }
     }
-    // Blockers on FRESH store data — committed pieces, unreceived purchases
-    // and open incidents (they live inside the order docs). Plain reads run
-    // INSIDE the closure so every transaction retry re-runs them; this SDK's
-    // transactions cannot query, and the concurrent movements that matter all
-    // write the origin docs read above (freshness check) — Firestore retries
-    // the whole closure on that contention.
+    // Find candidate reservations with a store query, then re-read each
+    // affected order in the transaction before routing it. Purchases and
+    // incidents remain blockers; order reservations have an explicit mapping.
     const ordersSnap = await getDocs(query(collection(db, "orders"), where("storeId", "==", params.storeId)));
     const purchasesSnap = await getDocs(query(collection(db, "purchases"), where("storeId", "==", params.storeId)));
-    const orders = ordersSnap.docs.map((d) => ({ ...d.data(), id: d.id })) as Order[];
-    const incidents = orders.flatMap((order) => order.incidents ?? []);
+    let orders = ordersSnap.docs.map((d) => ({ ...d.data(), id: d.id })) as Order[];
     const purchases = purchasesSnap.docs.map((d) => ({ ...d.data(), id: d.id })) as Purchase[];
+    const initialPreview = buildConversionPreview(freshMain, freshSources, params.mappings, {
+      orders, purchases, incidents: orders.flatMap((order) => order.incidents ?? []), products: freshStoreProducts, pointEntries: freshPointEntries,
+    });
+    const routeOrderIds = [...new Set(initialPreview.reservationRoutes.map((route) => route.orderId))];
+    const freshRoutedOrders = new Map<string, Order>();
+    for (const orderId of routeOrderIds) {
+      const orderSnap = await tx.get(doc(db, "orders", orderId));
+      if (!orderSnap.exists()) throw new ConversionStaleError("Un pedido con piezas comprometidas cambió desde la vista previa; vuelve a abrir la conversión.");
+      freshRoutedOrders.set(orderId, migrateOrder({ ...orderSnap.data(), id: orderId }));
+    }
+    orders = orders.map((order) => freshRoutedOrders.get(order.id) ?? order);
     const preview = buildConversionPreview(freshMain, freshSources, params.mappings, {
-      orders, purchases, incidents, products: freshStoreProducts, pointEntries: freshPointEntries,
+      orders, purchases, incidents: orders.flatMap((order) => order.incidents ?? []), products: freshStoreProducts, pointEntries: freshPointEntries,
     });
     if (!preview.canConvert) throw new ConversionBlockedError(preview.blockers);
 
     const result = applyConversion(freshMain, freshSources, params.mappings);
+    const routedOrderIds = new Set(preview.reservationRoutes.map((route) => route.orderId));
+    if (routedOrderIds.size + result.sources.length + 1 > 500) {
+      throw new ConversionBlockedError([
+        "La conversión excede el límite técnico de 500 documentos por operación debido a sus pedidos activos. Divide el trabajo con una ruta segura antes de continuar.",
+      ]);
+    }
+    for (const orderId of routedOrderIds) {
+      const order = freshRoutedOrders.get(orderId);
+      if (!order) throw new ConversionStaleError("Un pedido con piezas comprometidas cambió desde la vista previa; vuelve a abrir la conversión.");
+      const routed = routeReservationsForConversion(order, result.main, params.mappings);
+      const { id, ...data } = routed;
+      tx.update(doc(db, "orders", id), stripUndefined({
+        items: data.items,
+        ...(data.deliveries ? { deliveries: data.deliveries } : {}),
+        revision: data.revision,
+        updatedAt: data.updatedAt,
+      }) as Record<string, unknown>);
+    }
     const { id: mainId, ...mainData } = result.main;
     tx.set(doc(db, "products", mainId), stripUndefined(mainData) as Record<string, unknown>, { merge: true });
     for (const source of result.sources) {
