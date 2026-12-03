@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useReducer,
   useRef,
   useState,
@@ -600,7 +601,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // (two bounded reads, no listener) and reset when the active store changes.
   const [financial, setFinancial] = useState<{ status: "idle" | "loading" | "ready" | "error"; activatedAt?: string; cardPayments: CardPayment[] }>({ status: "idle", cardPayments: [] });
   const financialLoadGeneration = useRef(0);
-  useEffect(() => {
+  useLayoutEffect(() => {
     financialLoadGeneration.current += 1;
     setFinancial({ status: "idle", cardPayments: [] });
   }, [state.activeStoreId]);
