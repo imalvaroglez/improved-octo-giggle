@@ -26,7 +26,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [reservedHeight, setReservedHeight] = useState(0);
   const hostRef = useRef<HTMLDivElement>(null);
-  const recentInteractions = useRef<HTMLElement[]>([]);
   const nextId = useRef(1);
   const timers = useRef<Set<number>>(new Set());
 
@@ -70,37 +69,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     return () => observer.disconnect();
   }, [toasts.length]);
 
-  useLayoutEffect(() => {
-    if (!reservedHeight) return;
-    const host = hostRef.current;
-    if (!host) return;
-    const hostRect = host.getBoundingClientRect();
-    const target = recentInteractions.current.find((candidate) => {
-      if (!candidate.isConnected || host.contains(candidate)) return false;
-      const rect = candidate.getBoundingClientRect();
-      return rect.bottom > hostRect.top && rect.top < hostRect.bottom;
-    });
-    if (target) {
-      target.scrollIntoView({ block: "center", behavior: "smooth" });
-    }
-    recentInteractions.current = [];
-  }, [reservedHeight]);
-
-  useEffect(() => {
-    const remember = (event: Event) => {
-      const target = event.target;
-      if (target instanceof HTMLElement) {
-        recentInteractions.current = [target, ...recentInteractions.current.filter((item) => item !== target)].slice(0, 8);
-      }
-    };
-    document.addEventListener("pointerdown", remember, true);
-    document.addEventListener("focusin", remember, true);
-    return () => {
-      document.removeEventListener("pointerdown", remember, true);
-      document.removeEventListener("focusin", remember, true);
-    };
-  }, []);
-
   const api = useMemo<ToastApi>(
     () => ({
       success: (m, o) => push("success", m, o),
@@ -115,11 +83,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div className="contents" style={{ "--toast-reserved-height": `${reservedHeight}px` } as CSSProperties}>
         {children}
       </div>
-      {/* #664: the stack lives in the band the shell already reserves BELOW
-          content and ABOVE the fixed nav (--bottom-nav-height includes the
-          safe area) — an aviso informs, never covers the operator's actions
-          or the navigation. Desktop keeps the bottom-end corner. */}
-      <div ref={hostRef} style={{ display: toasts.length ? "flex" : "none" }} className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] z-60 flex-col items-center gap-2 p-4 md:items-end md:bottom-0 pointer-events-none">
+      {/* #664: main reserves this measured lane so a new toast does not move
+          the operator's focused control. It sits above the app modal layers. */}
+      <div ref={hostRef} style={{ display: toasts.length ? "flex" : "none" }} className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] z-70 flex-col items-center gap-2 p-4 md:items-end md:bottom-0 pointer-events-none">
         {toasts.map((t) => (
           <Toast key={t.id} item={t} onClose={() => remove(t.id)} />
         ))}

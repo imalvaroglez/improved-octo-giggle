@@ -31,6 +31,7 @@ describe("Toast colocación (#664)", () => {
     expect(host).toBeTruthy();
     expect(host.className).toContain("bottom-[var(--bottom-nav-height,4.75rem)]");
     expect(host.className).toContain("md:bottom-0");
+    expect(host.className).toContain("z-70");
   });
 
   it("varios avisos se apilan sin dejar de announced ni perder texto/semántica", () => {
@@ -66,7 +67,7 @@ describe("Toast colocación (#664)", () => {
     expect(screen.getByRole("status").className).toContain("pointer-events-auto");
   });
 
-  it("reserva la altura medida de la pila y desplaza la acción enfocada si la pila la cubre", () => {
+  it("reserva el espacio de la pila sin mover el foco ni desplazar la página", () => {
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
     const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
     const scrollIntoView = vi.fn();
@@ -90,10 +91,12 @@ describe("Toast colocación (#664)", () => {
         </ToastProvider>
       );
       const trigger = screen.getByRole("button", { name: "disparar" });
+      trigger.focus();
       fireEvent.pointerDown(trigger);
       fireEvent.click(trigger);
       expect(document.querySelector(".contents")).toHaveStyle({ "--toast-reserved-height": "96px" });
-      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", behavior: "smooth" });
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(trigger).toHaveFocus();
     } finally {
       HTMLElement.prototype.getBoundingClientRect = originalRect;
       HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
