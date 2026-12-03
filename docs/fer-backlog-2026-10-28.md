@@ -212,14 +212,7 @@ los flujos afectados; no se afirmó que continúen fallando hoy.
 
 ## Límites y forma de trabajo
 
-- Álvaro y Codex definen alcance, reglas y diseño; Claude Code implementa;
-  Codex supervisa y revisa. Cada entrega lleva criterios, casos de ejemplo,
-  pruebas proporcionales y revisión del diseño/aislamiento multitienda.
-- Un cambio, una rama desde main, un draft PR. La spec de implementación viaja
-  con el código. Esta minuta es descubrimiento, no una spec de feature aprobada.
-- Typecheck, tests y build en verde antes del PR; e2e y Preview local de
-  producción cuando corresponda. El humano revisa y hace merge; el agente no
-  despliega producción ni opera datos productivos.
+- Este documento registra descubrimiento. Las issues aprobadas contienen los criterios de implementación. El proceso vigente vive en [LOOPS.md](../LOOPS.md).
 - Cero costos, español de México, mobile-first y sistema de diseño propio.
   Antes de cada implementación, estimar lecturas/escrituras, almacenamiento,
   descargas y cualquier servicio externo; confirmar que cabe en los límites.
