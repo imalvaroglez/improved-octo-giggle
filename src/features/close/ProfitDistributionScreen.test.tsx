@@ -227,7 +227,7 @@ describe("#632 r2 — liquidez y obligaciones visibles en el reparto", () => {
 
     render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
 
-    expect(await screen.findByText(/Obligación de tarjeta pendiente/)).toBeTruthy();
+    expect((await screen.findAllByText(/Obligación de tarjeta pendiente/)).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("$700.00")).toBeTruthy();
     expect(screen.getByText(/Para repartir se sugiere hasta/)).toBeTruthy();
     expect(screen.getByText("$300.00")).toBeTruthy();
@@ -251,5 +251,27 @@ describe("#632 r2 — liquidez y obligaciones visibles en el reparto", () => {
         element?.tagName === "P" && !!element.textContent?.includes("Supera el efectivo libre sugerido por") && !!element.textContent?.includes("$600.00")).length
       ).toBeGreaterThan(0));
     expect(screen.getByRole("button", { name: "Autorizar" })).toBeTruthy();
+  });
+
+  it("no presenta caja libre cuando falla la lectura de obligaciones o repartos comprometidos", async () => {
+    mocks.financial = { status: "ready", activatedAt: "2026-11-01T00:00:00.000Z", cardPayments: [] };
+    mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }] as never;
+    mocks.state.purchases = [{ id: "p1", storeId: "s1", date: "2026-11-03", lines: [], subtotal: 0, totalConfirmed: 700, paymentMethod: "credit_card", createdAt: "", updatedAt: "" } as never];
+    mocks.loadCloseReconciliations.mockRejectedValueOnce(new Error("offline"));
+    mocks.loadStoreProfitDistributions.mockRejectedValueOnce(new Error("offline"));
+
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no se pudo verificar la disponibilidad/i);
+    expect(screen.queryByText(/para repartir se sugiere hasta/i)).toBeNull();
+  });
+
+  it("no permite autorizar otro reparto si no se pudo leer el historial ya autorizado", async () => {
+    mocks.loadProfitDistributions.mockRejectedValueOnce(new Error("offline"));
+
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no se pudo cargar el historial de repartos/i);
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
   });
 });

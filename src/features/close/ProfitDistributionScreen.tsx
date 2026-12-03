@@ -46,6 +46,11 @@ const hasSubCentFraction = (text: string): boolean => {
 const money = (value: number) =>
   `${value < 0 ? "−" : ""}$${(Math.abs(value) / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+type StoreLiquidityEvidence =
+  | { status: "loading" }
+  | { status: "error" }
+  | { status: "ready"; storeId: string; reconciliations: CloseReconciliationDoc[]; distributions: Array<ProfitDistributionDoc & { id: string }> };
+
 const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 
 function periodLabel(period: string): string {
@@ -57,11 +62,15 @@ export function ProfitDistributionScreen() {
   const { state, payments, financial, loadFinancialPosition, activeStore, draftOwnerId } = useStore();
   const [closes, setCloses] = useState<Array<CloseSnapshotDoc & { id: string }>>([]);
   const [distributions, setDistributions] = useState<Array<ProfitDistributionDoc & { id: string }>>([]);
+  const [distributionLoad, setDistributionLoad] = useState<{ period: string; status: "loading" | "ready" | "error" }>({ period: "", status: "loading" });
+  const [distributionAttempt, setDistributionAttempt] = useState(0);
   const [period, setPeriod] = useState<string>("");
   const [amountText, setAmountText] = useState("");
   const [authorizing, setAuthorizing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [liquidityEvidence, setLiquidityEvidence] = useState<StoreLiquidityEvidence>({ status: "loading" });
+  const [liquidityAttempt, setLiquidityAttempt] = useState(0);
   // #459 r5: authorizing money is a two-step action — the button only opens
   // the review; nothing writes without the explicit «Autorizar» confirmation
   // (AGENTS: seguridad antes que velocidad).
@@ -91,17 +100,20 @@ export function ProfitDistributionScreen() {
   useEffect(() => {
     let alive = true;
     if (!activeStore || !period) return;
+    setDistributionLoad({ period, status: "loading" });
     loadProfitDistributions(activeStore.id, period)
-      .then((list) => { if (alive) setDistributions(list); })
-      .catch(() => { if (alive) setDistributions([]); });
+      .then((list) => {
+        if (!alive) return;
+        setDistributions(list);
+        setDistributionLoad({ period, status: "ready" });
+      })
+      .catch(() => { if (alive) setDistributionLoad({ period, status: "error" }); });
     return () => { alive = false; };
-  }, [activeStore?.id, period]);
+  }, [activeStore?.id, period, distributionAttempt]);
 
   // #632 r2: the SAME liquidity view Inicio shows — committed funds and card
   // obligations must be visible HERE, where the money is authorized, not only
   // on the position card. Read-once loads; no listeners.
-  const [storeDistributions, setStoreDistributions] = useState<Array<ProfitDistributionDoc & { id: string }>>([]);
-  const [reconciliations, setReconciliations] = useState<CloseReconciliationDoc[]>([]);
   useEffect(() => {
     if (activeStore && financial.status === "idle") void loadFinancialPosition();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -109,22 +121,24 @@ export function ProfitDistributionScreen() {
   useEffect(() => {
     let alive = true;
     if (!activeStore) return;
-    loadStoreProfitDistributions(activeStore.id)
-      .then((docs) => { if (alive) setStoreDistributions(docs); })
-      .catch(() => { if (alive) setStoreDistributions([]); });
-    loadCloseReconciliations(activeStore.id)
-      .then((docs) => { if (alive) setReconciliations(docs); })
-      .catch(() => { if (alive) setReconciliations([]); });
+    const storeId = activeStore.id;
+    setLiquidityEvidence({ status: "loading" });
+    Promise.all([loadStoreProfitDistributions(storeId), loadCloseReconciliations(storeId)])
+      .then(([distributions, reconciliations]) => {
+        if (alive) setLiquidityEvidence({ status: "ready", storeId, distributions, reconciliations });
+      })
+      .catch(() => { if (alive) setLiquidityEvidence({ status: "error" }); });
     return () => { alive = false; };
-  }, [activeStore?.id]);
+  }, [activeStore?.id, liquidityAttempt]);
 
   const close = useMemo(() => closes.find((c) => c.period === period) ?? null, [closes, period]);
   const isOwner = !!activeStore?.ownerUid && activeStore.ownerUid === draftOwnerId;
 
   const lossBefore = useMemo(() => accumulatedLossBefore(closes, period || "~"), [closes, period]);
+  const periodDistributionsReady = distributionLoad.status === "ready" && distributionLoad.period === period;
   const alreadyAuthorized = useMemo(
-    () => distributions.reduce((sum, d) => sum + d.authorizedAmountCents, 0),
-    [distributions]
+    () => periodDistributionsReady ? distributions.reduce((sum, d) => sum + d.authorizedAmountCents, 0) : 0,
+    [distributions, periodDistributionsReady]
   );
 
   const proposal = useMemo(() => {
@@ -138,7 +152,8 @@ export function ProfitDistributionScreen() {
 
   // #632 r2: liquidity/obligations derived from the SAME evidence as Inicio.
   const liquidity = useMemo(() => {
-    if (!activeStore || financial.status !== "ready" || !financial.activatedAt) return null;
+    if (!activeStore || financial.status !== "ready" || !financial.activatedAt || liquidityEvidence.status !== "ready" || liquidityEvidence.storeId !== activeStore.id) return null;
+    const { distributions: storeDistributions, reconciliations } = liquidityEvidence;
     const storePurchases = state.purchases.filter((purchase) => purchase.storeId === activeStore.id);
     const storeExpenses = state.expenses.filter((expense) => expense.storeId === activeStore.id);
     const position = positionOfStore({
@@ -162,8 +177,12 @@ export function ProfitDistributionScreen() {
       cardPayments: financial.cardPayments.filter((payment) => onOrAfterActivation(payment.date)).map((payment) => ({ date: payment.date, cents: payment.amountCents })),
       personalCharges: reconciliations.flatMap((doc_) => (doc_.personalCardCharges ?? []).filter((charge) => onOrAfterActivation(charge.date)).map((charge) => ({ date: charge.date, cents: charge.amountCents }))),
       statementConfirmations: reconciliations
-        .filter((doc_) => typeof doc_.cardStatement?.businessCents === "number")
-        .map((doc_) => ({ period: doc_.period, businessCents: doc_.cardStatement!.businessCents })),
+        .filter((doc_) => typeof doc_.cardStatement?.businessCents === "number" || typeof doc_.cardStatement?.sharedCents === "number")
+        .map((doc_) => ({
+          period: doc_.period,
+          ...(typeof doc_.cardStatement?.businessCents === "number" ? { businessCents: doc_.cardStatement.businessCents } : {}),
+          ...(typeof doc_.cardStatement?.sharedCents === "number" ? { sharedCents: doc_.cardStatement.sharedCents } : {}),
+        })),
     });
     const paidCentsByDistribution: Record<string, number> = {};
     for (const doc_ of reconciliations) {
@@ -184,7 +203,7 @@ export function ProfitDistributionScreen() {
       }),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeStore?.id, financial.status, financial.activatedAt, financial.cardPayments, state.purchases, state.expenses, state.pointOperations, payments, reconciliations, storeDistributions]);
+  }, [activeStore?.id, financial.status, financial.activatedAt, financial.cardPayments, state.purchases, state.expenses, state.pointOperations, payments, liquidityEvidence]);
   const suggestedMax = liquidity?.view.suggestedMaxDistributionCents ?? null;
   const excessOverSuggested = review && suggestedMax !== null && review.amountCents > suggestedMax ? review.amountCents - suggestedMax : 0;
 
@@ -207,7 +226,7 @@ export function ProfitDistributionScreen() {
   }
 
   const baseCents = proposal?.baseCents ?? 0;
-  const maxPending = Math.max(0, baseCents - alreadyAuthorized);
+  const maxPending = periodDistributionsReady ? Math.max(0, baseCents - alreadyAuthorized) : 0;
   const proposalSplit = proposal?.split;
 
 
@@ -279,6 +298,13 @@ export function ProfitDistributionScreen() {
                 </ul>
               )}
             </div>
+          ) : liquidityEvidence.status === "error" ? (
+            <div role="alert" className="mt-2 flex flex-wrap items-center gap-2">
+              <p className="text-xs text-danger">No se pudo verificar la disponibilidad para repartir.</p>
+              <Button variant="ghost" size="sm" onClick={() => setLiquidityAttempt((attempt) => attempt + 1)}>Reintentar</Button>
+            </div>
+          ) : liquidityEvidence.status === "loading" ? (
+            <p role="status" className="mt-2 text-xs text-on-surface-soft">Cargando obligaciones y repartos comprometidos…</p>
           ) : (
             <p className="mt-2 text-xs text-on-surface-soft">
               Liquidez y obligaciones: no confirmadas — este máximo NO es efectivo para retirar sin conciliación de caja (#279).
@@ -296,9 +322,20 @@ export function ProfitDistributionScreen() {
                   inputMode="decimal"
                   value={amountText}
                   onChange={(event) => setAmountText(event.target.value)}
-                  hint={`Hasta ${money(maxPending)} por resultados`}
+                  disabled={!periodDistributionsReady}
+                  hint={periodDistributionsReady ? `Hasta ${money(maxPending)} por resultados` : "Espera a cargar el historial de repartos."}
                 />
               </div>
+              {!periodDistributionsReady && (
+                <div role={distributionLoad.status === "error" ? "alert" : "status"} className="mt-2 flex flex-wrap items-center gap-2">
+                  <p className={distributionLoad.status === "error" ? "text-xs text-danger" : "text-xs text-on-surface-soft"}>
+                    {distributionLoad.status === "error" ? "No se pudo cargar el historial de repartos; no se puede calcular lo que sigue pendiente." : "Cargando el historial de repartos…"}
+                  </p>
+                  {distributionLoad.status === "error" && (
+                    <Button variant="ghost" size="sm" onClick={() => setDistributionAttempt((attempt) => attempt + 1)}>Reintentar</Button>
+                  )}
+                </div>
+              )}
               {proposalSplit && cents(amountText) > 0 && (
                 <div className="mt-3 space-y-1">
                   <p className="text-xs font-semibold text-on-surface-soft">Distribución propuesta sobre lo autorizado</p>
@@ -325,7 +362,7 @@ export function ProfitDistributionScreen() {
               )}
               <Button
                 className="mt-3"
-                disabled={authorizing || hasSubCentFraction(amountText) || cents(amountText) <= 0 || cents(amountText) > maxPending || !close}
+                disabled={authorizing || !periodDistributionsReady || hasSubCentFraction(amountText) || cents(amountText) <= 0 || cents(amountText) > maxPending || !close}
                 onClick={() => {
                   if (!close) return;
                   const amount = cents(amountText);

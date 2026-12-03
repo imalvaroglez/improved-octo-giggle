@@ -42,7 +42,7 @@ describe("cardObligations (#632)", () => {
     expect(noviembre.unclassifiedCents).toBe(120000);
     expect(result.unclassifiedTotalCents).toBe(120000);
     expect(noviembre.pendingCents).toBe(200000);
-    expect(result.notes.some((note) => note.includes("no es deuda de la tienda ni gasto personal"))).toBe(true);
+    expect(result.notes.some((note) => note.includes("se conserva la reserva") && note.includes("no se atribuye a gastos personales"))).toBe(true);
   });
 
   it("si Fer sólo confirma el negocio identificado ($800 de un estado compartido mayor), la reserva es ese $800 confirmado", () => {
@@ -99,6 +99,20 @@ describe("distributionAvailability (#632)", () => {
 });
 
 describe("cardObligations r2 — obligación confirmada, discrepancias y orden (#632, hallazgos Testing)", () => {
+  it("separa el saldo compartido de la parte de negocio: $2,000 contiene $800 del negocio y $1,200 desconocidos", () => {
+    const resultado = cardObligations({
+      charges: [{ date: "2026-11-05", cents: 80000, kind: "purchase", paymentMethod: "credit_card" }],
+      cardPayments: [],
+      statementConfirmations: [{ period: "2026-11", businessCents: 80000, sharedCents: 200000 }],
+    });
+    const noviembre = resultado.cycles.find((cycle) => cycle.period === "2026-11")!;
+
+    expect(noviembre.pendingCents).toBe(80000);
+    expect(noviembre.sharedStatementCents).toBe(200000);
+    expect(noviembre.sharedUnclassifiedCents).toBe(120000);
+    expect(noviembre.personalCents).toBe(0);
+  });
+
   it("una confirmación agregada sin tickets crea un ciclo y reserva los $700 confirmados", () => {
     const resultado = cardObligations({
       charges: [],

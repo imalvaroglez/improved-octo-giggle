@@ -555,6 +555,29 @@ describe("#631 — conciliación de cobros por medio", () => {
     expect(saved.personalCardCharges).toEqual([expect.objectContaining({ amountCents: 45000, motive: "Compra personal" })]);
     expect(saved.priorDistributionTransfers).toEqual([expect.objectContaining({ amountCents: 150000 })]);
   });
+
+  it("guarda por separado el total del estado compartido y la parte identificada como negocio", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText("Estado de la tarjeta compartida")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("Total del estado compartido (opcional)"), { target: { value: "2000" } });
+    fireEvent.change(screen.getByLabelText("Negocio en el estado (opcional)"), { target: { value: "800" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
+    await waitFor(() => expect(mocks.saveCloseReconciliation).toHaveBeenCalledTimes(1));
+    const saved = mocks.saveCloseReconciliation.mock.calls[0][0] as {
+      cardStatement?: { sharedCents?: number; businessCents?: number };
+    };
+    expect(saved.cardStatement).toEqual({ sharedCents: 200000, businessCents: 80000 });
+  });
+
+  it("rechaza importes negativos del estado compartido antes de guardar", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText("Estado de la tarjeta compartida")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("Total del estado compartido (opcional)"), { target: { value: "-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no pueden ser negativos/i);
+    expect(mocks.saveCloseReconciliation).not.toHaveBeenCalled();
+  });
 });
 
 describe("#458 r2 — sellados y divergencia", () => {

@@ -407,6 +407,7 @@ export function MonthlyCloseScreen() {
   const [reconSaveError, setReconSaveError] = useState<string | null>(null);
   // #632: the BUSINESS total of the shared card statement Fer confirms.
   const [cardStatementText, setCardStatementText] = useState("");
+  const [sharedCardStatementText, setSharedCardStatementText] = useState("");
   // #631 r2 (revisión): the identity whose reconciliation FINISHED loading —
   // drafts never survive an identity switch, and saving is disabled until the
   // load of the CURRENT store+period resolves (no crossing contexts).
@@ -434,6 +435,7 @@ export function MonthlyCloseScreen() {
     setPersonalCharges([]);
     setPriorTransfers([]);
     setCardStatementText("");
+    setSharedCardStatementText("");
     setReconLoadedId(null);
     loadCloseReconciliation(activeStoreId, periodKey)
       .then((doc_) => {
@@ -444,6 +446,7 @@ export function MonthlyCloseScreen() {
         setPersonalCharges(doc_?.personalCardCharges ?? []);
         setPriorTransfers(doc_?.priorDistributionTransfers ?? []);
         setCardStatementText(typeof doc_?.cardStatement?.businessCents === "number" ? String(doc_.cardStatement.businessCents / 100) : "");
+        setSharedCardStatementText(typeof doc_?.cardStatement?.sharedCents === "number" ? String(doc_.cardStatement.sharedCents / 100) : "");
         setReconLoadedId(identity);
       })
       .catch(() => {
@@ -566,10 +569,16 @@ export function MonthlyCloseScreen() {
 
   async function saveReconciliation() {
     if (!activeStore || !isOwner) return;
-    setSavingRecon(true);
     setReconSaveError(null);
     const cash = parseAmount(observedCashText) ?? null;
     const transfer = parseAmount(observedTransferText) ?? null;
+    const businessStatement = parseAmount(cardStatementText);
+    const sharedStatement = parseAmount(sharedCardStatementText);
+    if ((businessStatement != null && businessStatement < 0) || (sharedStatement != null && sharedStatement < 0)) {
+      setReconSaveError("Los importes del estado de la tarjeta no pueden ser negativos.");
+      return;
+    }
+    setSavingRecon(true);
     try {
       const saved = await saveCloseReconciliation({
         id: closeReconciliationDocId(activeStore.id, periodKey),
@@ -580,7 +589,12 @@ export function MonthlyCloseScreen() {
           : {}),
         ...(personalCharges.length > 0 ? { personalCardCharges: personalCharges } : {}),
         ...(priorTransfers.length > 0 ? { priorDistributionTransfers: priorTransfers } : {}),
-        ...(parseAmount(cardStatementText) != null ? { cardStatement: { businessCents: Math.round((parseAmount(cardStatementText) ?? 0) * 100) } } : {}),
+        ...(businessStatement != null || sharedStatement != null ? {
+          cardStatement: {
+            ...(sharedStatement != null ? { sharedCents: Math.round(sharedStatement * 100) } : {}),
+            ...(businessStatement != null ? { businessCents: Math.round(businessStatement * 100) } : {}),
+          },
+        } : {}),
         sourceFingerprint: collectionsSourcesFingerprint(close),
         revision: reconciliation?.revision ?? 0,
         updatedBy: draftOwnerId ?? "",
@@ -779,9 +793,16 @@ export function MonthlyCloseScreen() {
 
                 <p className="pt-2 text-sm font-semibold text-ink">Estado de la tarjeta compartida</p>
                 <p className="text-xs text-on-surface-soft">
-                  Confirma el importe de NEGOCIO del estado del periodo. La diferencia con lo registrado y lo personal queda «sin clasificar»: no es deuda de la tienda.
+                  Captura el total compartido y la parte identificada como negocio. Lo restante sigue «sin clasificar»: no se considera deuda de la tienda ni gasto personal.
                 </p>
                 <div className="max-w-xs">
+                  <TextField
+                    label="Total del estado compartido (opcional)"
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={sharedCardStatementText}
+                    onChange={(event) => setSharedCardStatementText(event.target.value)}
+                  />
                   <TextField
                     label="Negocio en el estado (opcional)"
                     inputMode="decimal"

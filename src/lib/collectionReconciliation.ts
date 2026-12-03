@@ -233,7 +233,7 @@ export type CloseReconciliationDoc = {
   observed?: ObservedByMedium;
   /** #632: the BUSINESS total of the shared card statement for the period —
    * the aggregate Fer confirms; the unclassified remainder stays visible. */
-  cardStatement?: { businessCents: number };
+  cardStatement?: { sharedCents?: number; businessCents?: number };
   personalCardCharges?: PersonalCardCharge[];
   priorDistributionTransfers?: PriorDistributionTransfer[];
   /** #631 r2: fingerprint of the collection SOURCES this verification

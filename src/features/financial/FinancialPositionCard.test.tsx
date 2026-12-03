@@ -13,11 +13,12 @@ const mocks = vi.hoisted(() => ({
   purchases: [] as Purchase[],
   expenses: [] as LooseExpense[],
   reconciliations: [] as never[],
+  loadStoreDistributions: vi.fn(async () => []),
 }));
 
 vi.mock("../../app/firebase/firestoreData", () => ({
   loadCloseReconciliations: vi.fn(async () => mocks.reconciliations),
-  loadStoreProfitDistributions: vi.fn(async () => []),
+  loadStoreProfitDistributions: mocks.loadStoreDistributions,
 }));
 
 vi.mock("../../app/StoreProvider", () => ({
@@ -45,6 +46,7 @@ beforeEach(() => {
   mocks.purchases = [];
   mocks.expenses = [];
   mocks.reconciliations = [];
+  mocks.loadStoreDistributions.mockReset().mockResolvedValue([]);
   mocks.register.mockClear();
 });
 
@@ -67,9 +69,34 @@ describe("FinancialPositionCard (#632 — ciclos de tarjeta y disponibilidad)", 
     mocks.reconciliations = [{ id: "s1__2026-10", storeId: "s1", period: "2026-10", cardStatement: { businessCents: 70000 } }] as never[];
     render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
 
-    expect(await screen.findByText(/estado confirmado \$700\.00/)).toBeTruthy();
+    expect(await screen.findByText(/negocio confirmado \$700\.00/)).toBeTruthy();
     expect(screen.getByText("pendiente $700.00")).toBeTruthy();
     expect(screen.getByText(/para repartir se sugiere hasta/)).toHaveTextContent("$300.00");
+  });
+
+  it("muestra por separado el saldo compartido y la parte desconocida, sin cargarla al negocio", async () => {
+    mocks.purchases = [purchase({ totalConfirmed: 800, paymentMethod: "credit_card" })];
+    mocks.reconciliations = [{
+      id: "s1__2026-11", storeId: "s1", period: "2026-11",
+      cardStatement: { sharedCents: 200000, businessCents: 80000 },
+    }] as never[];
+
+    render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
+
+    expect(await screen.findByText(/estado compartido \$2,000\.00/i)).toBeTruthy();
+    expect(screen.getByText(/sin clasificar \$1,200\.00/i)).toBeTruthy();
+    expect(screen.getByText("pendiente $800.00")).toBeTruthy();
+  });
+
+  it("no presenta caja libre si no se pudieron leer los repartos comprometidos", async () => {
+    mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }];
+    mocks.purchases = [purchase({ totalConfirmed: 700, paymentMethod: "credit_card" })];
+    mocks.loadStoreDistributions.mockRejectedValueOnce(new Error("offline"));
+
+    render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no se pudo verificar la disponibilidad/i);
+    expect(screen.queryByText(/para repartir se sugiere hasta/i)).toBeNull();
   });
 });
 
@@ -163,7 +190,7 @@ describe("FinancialPositionCard (#632 r2 — fondos comprometidos y discrepancia
     expect(screen.getByText(/comprometidos/)).toBeTruthy();
   });
 
-  it("discrepancia negativa del estado visible: tickets $1,000 vs confirmado $800 → sin clasificar −$200.00", async () => {
+  it("discrepancia negativa del estado visible: tickets $1,000 vs negocio confirmado $800 → diferencia de negocio −$200.00", async () => {
     const { loadCloseReconciliations } = await import("../../app/firebase/firestoreData");
     vi.mocked(loadCloseReconciliations).mockReset().mockResolvedValue([
       { id: "s1__2026-11", storeId: "s1", period: "2026-11", revision: 1, cardStatement: { businessCents: 80000 }, updatedBy: "u_owner", updatedAt: "" },
@@ -172,7 +199,7 @@ describe("FinancialPositionCard (#632 r2 — fondos comprometidos y discrepancia
     mocks.purchases = [purchase({ date: "2026-11-03", totalConfirmed: 1000, paymentMethod: "credit_card" })];
     render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
     // La fila llega con la conciliación cargada (async). La nota «supera el
-    // estado confirmado» se acredita en cardCycles.test.ts (misma derivación).
-    expect(await screen.findByText(/sin clasificar .{0,2}\$200\.00/)).toBeTruthy();
+    // negocio confirmado» se acredita en cardCycles.test.ts (misma derivación).
+    expect(await screen.findByText(/diferencia de negocio [−-]\$200\.00/)).toBeTruthy();
   });
 });

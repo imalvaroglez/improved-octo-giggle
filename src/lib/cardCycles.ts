@@ -56,7 +56,8 @@ export type PersonalChargeInput = {
 /** Fer's confirmed BUSINESS total of the shared statement for one period. */
 export type CardStatementConfirmation = {
   period: string;
-  businessCents: number;
+  businessCents?: number;
+  sharedCents?: number;
 };
 
 export type CardCycle = {
@@ -77,12 +78,16 @@ export type CardCycle = {
   pendingCents: number;
   /** Fer's confirmed statement business total, when present. */
   statementBusinessCents: number | null;
+  /** Confirmed shared-card statement total, including unknown items. */
+  sharedStatementCents: number | null;
   /** statement − businessCharged − personal, SIGNED (#632 r2): the
    * UNCLASSIFIED remainder — never a debt, never personal. Positive =
    * confirmed business still missing its tickets; negative = registered
    * tickets EXCEED the confirmed statement (review). Null while
    * unconfirmed. */
   unclassifiedCents: number | null;
+  /** Shared statement less identified business and explicitly personal items. */
+  sharedUnclassifiedCents: number | null;
 };
 
 export type CardObligations = {
@@ -91,6 +96,8 @@ export type CardObligations = {
   pendingObligationCents: number;
   /** Σ unclassified remainders — visible, never attributed. */
   unclassifiedTotalCents: number | null;
+  /** Σ unknown portions of shared statements — never attributed as debt. */
+  sharedUnclassifiedTotalCents: number | null;
   notes: string[];
 };
 
@@ -143,6 +150,7 @@ export function cardObligations(input: {
       const businessCharged = bucket.purchases + bucket.expenses;
       const confirmation = confirmations.get(bucket.period);
       const statement = typeof confirmation?.businessCents === "number" ? confirmation.businessCents : null;
+      const sharedStatement = typeof confirmation?.sharedCents === "number" ? confirmation.sharedCents : null;
       // #632 r2: the reserve covers the CONFIRMED business total when it is
       // higher; the identified tickets govern when it is lower.
       const obligationBase = statement !== null ? Math.max(businessCharged, statement) : businessCharged;
@@ -167,7 +175,9 @@ export function cardObligations(input: {
         paymentsCents: applied,
         pendingCents: Math.max(0, obligationBase - applied),
         statementBusinessCents: statement,
+        sharedStatementCents: sharedStatement,
         unclassifiedCents: statement === null ? null : statement - businessCharged - bucket.personal,
+        sharedUnclassifiedCents: sharedStatement === null ? null : sharedStatement - Math.max(businessCharged, statement ?? 0) - bucket.personal,
       };
     })
     // #632 r2 (UX): the operator reads the RECENT cycles first — FIFO still
@@ -179,10 +189,16 @@ export function cardObligations(input: {
     ? null
     : cycles.reduce((sum, cycle) => sum + (cycle.unclassifiedCents ?? 0), 0);
   if (unclassifiedTotalCents !== null && unclassifiedTotalCents > 0) {
-    notes.push("La diferencia sin clasificar del estado compartido no es deuda de la tienda ni gasto personal: queda visible para revisión.");
+    notes.push("Parte del importe de negocio confirmado aún no coincide con cargos registrados; se conserva la reserva y no se atribuye a gastos personales.");
   }
   if (unclassifiedTotalCents !== null && unclassifiedTotalCents < 0) {
-    notes.push("Los tickets de negocio registrados superan el estado confirmado: revisa el periodo antes de reservar.");
+    notes.push("Los cargos de negocio registrados superan el importe de negocio confirmado: revisa el periodo antes de reservar.");
+  }
+  const sharedUnclassifiedTotalCents = cycles.every((cycle) => cycle.sharedUnclassifiedCents === null)
+    ? null
+    : cycles.reduce((sum, cycle) => sum + (cycle.sharedUnclassifiedCents ?? 0), 0);
+  if (sharedUnclassifiedTotalCents !== null && sharedUnclassifiedTotalCents !== 0) {
+    notes.push("La parte del estado compartido sin clasificar no es deuda de la tienda ni gasto personal: queda visible para revisión.");
   }
   if (cycles.some((cycle) => cycle.statementBusinessCents !== null && cycle.statementBusinessCents > cycle.businessChargedCents + cycle.personalCents)) {
     notes.push("La reserva conserva el importe de negocio confirmado; identificar los tickets después no lo duplica.");
@@ -191,7 +207,7 @@ export function cardObligations(input: {
     notes.push("La prioridad del negocio es cubrir las obligaciones pendientes antes de autorizar un reparto.");
   }
 
-  return { cycles, pendingObligationCents, unclassifiedTotalCents, notes };
+  return { cycles, pendingObligationCents, unclassifiedTotalCents, sharedUnclassifiedTotalCents, notes };
 }
 
 /** #632: the distribution-availability view — confirmed cash vs obligations.
