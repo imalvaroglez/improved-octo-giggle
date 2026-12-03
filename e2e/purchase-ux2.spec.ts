@@ -1,11 +1,12 @@
+import { readFileSync } from "node:fs";
 import { test as base, expect, type Page } from "@playwright/test";
 import { adminToken, FIRESTORE_REST, ensureStoreActive, gotoClean, loginAsFirstAdmin, writeEmulatorDoc } from "./helpers";
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import { ADMIN_EMAIL as _ADMIN } from "./helpers";
+import { FIREBASE_DEV_STORAGE_BUCKET } from "../src/app/firebase/projectIds";
 
 // purchase-ux2-fast-receive: review flow against the Firebase Emulator with a
-// seeded 50-line purchase (NO Tesseract in e2e — the OCR pipeline has its own
-// unit suite against the real fixture).
+// seeded 50-line historical purchase.
 
 let sharedPage: Page | null = null;
 const test = base.extend<{ sharedPage: Page }>({
@@ -57,6 +58,62 @@ test.afterAll(async () => {
   sharedPage = null;
 });
 
+test("opens a historical purchase document through the signed-in Storage session", async ({ sharedPage: page }) => {
+  const path = `purchases/store_joyeria/historical-${Date.now()}.pdf`;
+  const storageHost = process.env.FIREBASE_STORAGE_EMULATOR_HOST || "127.0.0.1:9199";
+  const url = `http://${storageHost}/v0/b/${FIREBASE_DEV_STORAGE_BUCKET}/o/${encodeURIComponent(path)}`;
+  const { token } = await adminToken("admin@store.os", "password123");
+  const original = readFileSync("e2e/fixtures/minimal.pdf");
+  const upload = await fetch(`${url}?uploadType=media`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/pdf" },
+    body: original,
+  });
+  expect(upload.ok).toBe(true);
+
+  await writeEmulatorDoc("purchases", "qa_historical_pdf", {
+    storeId: "store_joyeria",
+    origin: "pdf",
+    supplierOrder: "QA-DOCUMENTO",
+    documentPath: path,
+    date: "2026-08-20",
+    lines: [],
+    subtotal: 0,
+    totalConfirmed: 0,
+    status: "draft",
+    createdAt: "2026-08-20T00:00:00Z",
+    updatedAt: "2026-08-20T00:00:00Z",
+  });
+
+  await gotoClean(page, "/productos/compras");
+  await ensureStoreActive(page, "Joyería");
+  await page.getByText("#QA-DOCUMENTO", { exact: true }).click();
+  const download = page.waitForResponse((response) =>
+    response.url().startsWith(url) && response.request().method() === "GET"
+  );
+  // Headless Chromium may hand an application/pdf popup to its viewer. Check
+  // the target the app hands off and the bytes readable from its object URL.
+  await page.evaluate(() => {
+    window.open = (url, target) => {
+      document.documentElement.dataset.openedPdf = String(url ?? "");
+      document.documentElement.dataset.openedPdfTarget = target;
+      return null;
+    };
+  });
+  await page.getByRole("button", { name: "Ver documento original" }).click();
+  const response = await download;
+  expect(response.ok()).toBe(true);
+  expect(await response.body()).toEqual(original);
+  const root = page.locator("html");
+  await expect(root).toHaveAttribute("data-opened-pdf", /^blob:/);
+  await expect(root).toHaveAttribute("data-opened-pdf-target", "_blank");
+  const opened = await page.evaluate(async () => {
+    const response = await fetch(document.documentElement.dataset.openedPdf!);
+    return Array.from(new Uint8Array(await response.arrayBuffer()));
+  });
+  expect(Buffer.from(opened)).toEqual(original);
+});
+
 test("manual purchase keeps decimals and cost through search, save, themes and receipt", async ({ sharedPage: page }) => {
   test.setTimeout(90_000);
   await writeEmulatorDoc("products", "showcase_decimal_ring", {
@@ -67,7 +124,9 @@ test("manual purchase keeps decimals and cost through search, save, themes and r
   await gotoClean(page, "/productos/compras");
   await ensureStoreActive(page, "Joyería");
   await page.getByRole("button", { name: "+ Nueva compra" }).click();
+  await expect(page.getByRole("button", { name: "Importar pedido (PDF)" })).toHaveCount(0);
   await page.getByLabel("Folio del ticket").fill("QA-DECIMALES");
+  await page.getByLabel("Forma de pago").selectOption("cash");
   await page.getByRole("button", { name: "+ Agregar línea" }).click();
   await page.getByLabel("Producto", { exact: true }).fill("Pieza del ticket");
   await page.getByLabel("Cantidad", { exact: true }).fill("4");
@@ -95,6 +154,7 @@ test("manual purchase keeps decimals and cost through search, save, themes and r
     await page.getByText("#QA-DECIMALES", { exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect(page.getByLabel("Costo unitario", { exact: true })).toHaveValue("16.45");
+    await expect(page.getByLabel("Forma de pago")).toHaveValue("cash");
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: 844 });
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
