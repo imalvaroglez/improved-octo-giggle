@@ -302,7 +302,12 @@ service cloud.firestore {
     // (update/delete denied by rule): a later catalog edit never rewrites a
     // historical utility through this door.
     match /costBases/{id} {
-      allow get: if canOperateStore(resource.data.storeId);
+      // A transaction must be allowed to read a missing target before it can
+      // create the frozen base. Scope that missing-document read using the
+      // store prefix encoded by adoptedCostBaseDocId; existing docs remain
+      // authorized by their persisted storeId.
+      allow get: if (resource == null && canOperateStore(id.split('__')[0]))
+        || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
         && request.resource.data.id == id
