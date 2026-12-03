@@ -968,9 +968,27 @@ export function PricingStrategyScreen() {
             {tierOrderInversions.length > 0 && (
               <div className="space-y-1 rounded-lg bg-warning/10 p-3 text-sm">
                 <p className="font-semibold text-on-surface">
-                  Revisa {new Set(tierOrderInversions.map((issue) => issue.index)).size} banda(s): el orden esperado es Regular ≥ Girly ≥ Iconic.
+                  Revisa estas diferencias antes de guardar:
                 </p>
-                <p className="text-xs text-on-surface-soft">Consulta el aviso de cada banda. No cambiamos ni ordenamos los precios; puedes confirmar al guardar si las diferencias son intencionales.</p>
+                <ul className="list-disc space-y-1 pl-5 text-on-surface">
+                  {[...new Set(tierOrderInversions.map((issue) => issue.index))].map((index) => {
+                    const band = draft.limits[index];
+                    if (!band) return null;
+                    return (
+                      <li key={index}>
+                        Banda {index + 1} (desde <Money amount={band.min} />, {band.max === undefined ? "sin tope" : <>hasta menos de <Money amount={band.max} /></>}):{" "}
+                        {tierOrderInversions.filter((issue) => issue.index === index).map((issue, issueIndex) => (
+                          <span key={issue.higherLabel + issue.lowerLabel}>
+                            {issueIndex > 0 ? "; " : ""}
+                            {issue.higherLabel} <Money amount={issue.higherPrice} /> queda por debajo de {issue.lowerLabel} <Money amount={issue.lowerPrice} />
+                          </span>
+                        ))}
+                        .
+                      </li>
+                    );
+                  })}
+                </ul>
+                <p className="text-xs text-on-surface-soft">Si estas diferencias son intencionales, confírmalas al guardar. No cambiamos ni ordenamos tus precios.</p>
               </div>
             )}
             <div className="space-y-3">
@@ -1272,9 +1290,35 @@ export function PricingStrategyScreen() {
         }
       >
         <p className="text-sm text-on-surface-soft">
-          La tabla tiene {tierOrderInversions.length} diferencia(s) en el orden Regular, Girly e Iconic. Si esos precios
-          son intencionales, confirma para guardar exactamente los valores capturados. No los ordenaremos ni cambiaremos.
+          Estas diferencias están en tu borrador. Confirma solo si quieres guardar estos precios tal como aparecen; no
+          los ordenaremos ni cambiaremos.
         </p>
+        <ul className="mt-3 list-disc space-y-3 pl-5 text-sm text-on-surface">
+          {[...new Set(tierOrderInversions.map((issue) => issue.index))].map((index) => {
+            const band = draft?.limits[index];
+            if (!draft || !band) return null;
+            const inversions = tierOrderInversions.filter((issue) => issue.index === index);
+            return (
+              <li key={index}>
+                <p className="font-semibold">
+                  Banda {index + 1} (desde <Money amount={band.min} />, {band.max === undefined ? "sin tope" : <>hasta menos de <Money amount={band.max} /></>}).
+                </p>
+                <p>Precios del borrador: {tiers.map((tier, tierIndex) => {
+                  const price = draft.prices[tier.id]?.[index];
+                  if (typeof price !== "number") return null;
+                  return <span key={tier.id}>{tierIndex > 0 ? " · " : ""}{tier.label} <Money amount={price} /></span>;
+                })}</p>
+                <ul className="mt-1 list-disc space-y-1 pl-5">
+                  {inversions.map((issue) => (
+                    <li key={`${issue.higherLabel}-${issue.lowerLabel}`}>
+                      {issue.higherLabel} <Money amount={issue.higherPrice} /> queda por debajo de {issue.lowerLabel} <Money amount={issue.lowerPrice} />.
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            );
+          })}
+        </ul>
       </Dialog>
     </Screen>
   );

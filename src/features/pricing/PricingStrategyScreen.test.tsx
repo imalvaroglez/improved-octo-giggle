@@ -1567,7 +1567,9 @@ describe("#424 — seguridad y claridad de la tabla de precios", () => {
     fireEvent.change(regularPrices[1], { target: { value: "200" } });
     expect(screen.getByText((_, element) => element?.tagName === "P" && /Banda 1: Regular \$200 queda por debajo de Girly/.test(element.textContent ?? ""))).toBeTruthy();
     expect(screen.getByText((_, element) => element?.tagName === "P" && /Banda 2: Regular \$200 queda por debajo de Girly/.test(element.textContent ?? ""))).toBeTruthy();
-    expect(screen.getByText(/Revisa 2 banda\(s\)/)).toBeTruthy();
+    expect(screen.getByText("Revisa estas diferencias antes de guardar:")).toBeTruthy();
+    expect(screen.getByText((_, element) => element?.tagName === "LI" && /Banda 1 \(desde \$0, hasta menos de \$60\): Regular \$200 queda por debajo de Girly/.test(element.textContent ?? ""))).toBeTruthy();
+    expect(screen.getByText((_, element) => element?.tagName === "LI" && /Banda 2 \(desde \$60, sin tope\): Regular \$200 queda por debajo de Girly/.test(element.textContent ?? ""))).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Guardar tabla" }));
     expect(screen.getByText(/¿Guardar con niveles en orden invertido\?/)).toBeTruthy();
@@ -1580,6 +1582,46 @@ describe("#424 — seguridad y claridad de la tabla de precios", () => {
     fireEvent.click(screen.getByRole("button", { name: "Guardar pese a la diferencia" }));
     expect(await screen.findByText("Tabla guardada. Los precios de tus productos no cambiaron.")).toBeTruthy();
     expect(mocks.saveCategoryPricingRules).toHaveBeenCalledTimes(1);
+  });
+
+  it("detalla banda, rango y precios del borrador al confirmar una inversión 65/120/65", async () => {
+    state.categories[0].name = "Anillos";
+    mount();
+    selectCategory();
+    fireEvent.click(screen.getByRole("button", { name: /Editar esta propuesta/ }));
+
+    fireEvent.change(screen.getAllByLabelText(/Regular \(pesos\)/)[1], { target: { value: "65" } });
+    fireEvent.change(screen.getAllByLabelText(/Girly \(pesos\)/)[1], { target: { value: "120" } });
+    fireEvent.change(screen.getAllByLabelText(/Iconic \(pesos\)/)[1], { target: { value: "65" } });
+    expect(screen.getByText((_, element) => element?.tagName === "P" && /Banda 2: Regular \$65 queda por debajo de Girly \$120/.test(element.textContent ?? ""))).toBeTruthy();
+    expect(screen.queryByText((_, element) => element?.tagName === "P" && /Banda 2: Girly \$120 queda por debajo de Iconic \$65/.test(element.textContent ?? ""))).toBeNull();
+    expect(screen.getByText((_, element) => element?.tagName === "LI" && /Banda 2 \(desde \$60, sin tope\): Regular \$65 queda por debajo de Girly \$120/.test(element.textContent ?? ""))).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Guardar tabla" }));
+    const confirmation = screen.getByRole("dialog", { name: "¿Guardar con niveles en orden invertido?" });
+    expect(confirmation).toHaveTextContent(/Banda 2 \(desde \$60, sin tope\)/);
+    expect(confirmation).toHaveTextContent(/Precios del borrador: Regular \$65 · Girly \$120 · Iconic \$65/);
+    expect(confirmation).toHaveTextContent(/Regular \$65 queda por debajo de Girly \$120/);
+    expect(mocks.saveCategoryPricingRules).not.toHaveBeenCalled();
+  });
+
+  it("detecta y resume Girly menor que Iconic dentro del borrador", async () => {
+    state.categories[0].name = "Anillos";
+    mount();
+    selectCategory();
+    fireEvent.click(screen.getByRole("button", { name: /Editar esta propuesta/ }));
+
+    fireEvent.change(screen.getAllByLabelText(/Regular \(pesos\)/)[1], { target: { value: "100" } });
+    fireEvent.change(screen.getAllByLabelText(/Girly \(pesos\)/)[1], { target: { value: "80" } });
+    fireEvent.change(screen.getAllByLabelText(/Iconic \(pesos\)/)[1], { target: { value: "90" } });
+
+    expect(screen.getByText((_, element) => element?.tagName === "P" && /Banda 2: Girly \$80 queda por debajo de Iconic \$90/.test(element.textContent ?? ""))).toBeTruthy();
+    expect(screen.getByText((_, element) => element?.tagName === "LI" && /Banda 2 \(desde \$60, sin tope\): Girly \$80 queda por debajo de Iconic \$90/.test(element.textContent ?? ""))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar tabla" }));
+    const confirmation = screen.getByRole("dialog", { name: "¿Guardar con niveles en orden invertido?" });
+    expect(confirmation).toHaveTextContent(/Precios del borrador: Regular \$100 · Girly \$80 · Iconic \$90/);
+    expect(confirmation).toHaveTextContent(/Girly \$80 queda por debajo de Iconic \$90/);
+    expect(mocks.saveCategoryPricingRules).not.toHaveBeenCalled();
   });
 
   it("permite igualdad entre niveles canónicos sin confirmación y no aplica la advertencia a otros nombres", async () => {
