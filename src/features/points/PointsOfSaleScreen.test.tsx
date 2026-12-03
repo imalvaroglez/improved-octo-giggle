@@ -798,6 +798,31 @@ describe("#524 surtir del almacén y retirar en la ficha", () => {
     expect(mocks.stockPoint.mock.calls[0][0].physicalDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
+  it("#627: mientras surte, el botón anuncia el trabajo y el diálogo no se cierra", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.pointEntries = [];
+    let release: (value: { stocked: boolean; units: number }) => void = () => {};
+    mocks.stockPoint.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Surtir del almacén" }));
+    fireEvent.change(screen.getByLabelText("Cantidad de Perfume Chanel Chance 100 ml"), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Agregar Perfume Chanel Chance 100 ml" }));
+    fireEvent.click(screen.getByRole("button", { name: "Surtir piezas" }));
+    // El aviso de trabajo en curso es visible (un arranque en frío puede tardar).
+    const trabajando = await screen.findByRole("button", { name: /Surtiendo/i });
+    expect(trabajando).toBeDisabled();
+    // Ni Cancelar ni Escape abandonan la captura mientras viaja.
+    expect(screen.getByRole("button", { name: "Cancelar" })).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Surtir del almacén" }), { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Surtir del almacén" })).toBeInTheDocument();
+    release({ stocked: true, units: 2 });
+    await screen.findByText(/Surtido: 2 piezas/i);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Surtir del almacén" })).toBeNull());
+  });
+
   it("regresión multilínea: una confirmación guarda todas las líneas de búsquedas sucesivas aunque la última siga activa", async () => {
     state.points = [
       { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
