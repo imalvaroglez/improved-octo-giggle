@@ -4,6 +4,11 @@ import { test, expect } from "@playwright/test";
 // never contends with the photo/preview e2e on CI runners.
 import { adminToken, mintUserToken, PROJECT, writeEmulatorDoc, FIRESTORE_REST } from "./helpers";
 
+let admin: Awaited<ReturnType<typeof mintUserToken>>;
+test.beforeAll(async () => {
+  admin = await mintUserToken();
+});
+
 // ── #583 correctPointCut: atomic corte correction ──────────────────────────
 // Direct callable tests against the Functions emulator: the replacement is
 // ONE transaction (restore + new plan + links), eligibility mirrors the
@@ -117,7 +122,7 @@ test("@functions #583 unauthenticated correction → unauthenticated", async () 
 });
 
 test("@functions #583 corrige 3 → 2 en una transacción: entradas, vínculos y un solo corte vigente", async () => {
-  const auth = admin!;
+  const auth = admin;
   const storeId = "s583_happy";
   const pointId = "s583_happy__mostrador";
   await seed583Point(storeId, pointId, auth);
@@ -180,7 +185,7 @@ test("@functions #583 corrige 3 → 2 en una transacción: entradas, vínculos y
 });
 
 test("@functions #583 reintento con el MISMO intentId → alreadyApplied sin duplicar", async () => {
-  const auth = admin!;
+  const auth = admin;
   const storeId = "s583_retry";
   const pointId = "s583_retry__mostrador";
   await seed583Point(storeId, pointId, auth);
@@ -206,7 +211,7 @@ test("@functions #583 reintento con el MISMO intentId → alreadyApplied sin dup
 });
 
 test("@functions #583 corte cobrado → failed-precondition, nada cambia", async () => {
-  const auth = admin!;
+  const auth = admin;
   const storeId = "s583_paid";
   const pointId = "s583_paid__mostrador";
   await seed583Point(storeId, pointId, auth);
@@ -246,7 +251,7 @@ async function availableOf(corteId: string, token: string): Promise<number> {
 
 for (const action of ["reduce", "annul"] as const) {
   test(`@functions #594 ${action} preserves the two later cuts`, async () => {
-    const auth = admin!;
+    const auth = admin;
     const storeId = `s594_${action}`;
     const pointId = `${storeId}__mostrador`;
     const productId = `prod_${storeId}`;
@@ -288,7 +293,7 @@ for (const action of ["reduce", "annul"] as const) {
 }
 
 test("@functions #583 mes con cierre autorizado → failed-precondition", async () => {
-  const auth = admin!;
+  const auth = admin;
   const storeId = "s583_sealed";
   const pointId = "s583_sealed__mostrador";
   await seed583Point(storeId, pointId, auth);
@@ -315,7 +320,7 @@ test("@functions #583 mes con cierre autorizado → failed-precondition", async 
 });
 
 test("@functions #594 solo una revisión gana la carrera entre cierre y corrección", async () => {
-  const auth = admin!;
+  const auth = admin;
   const storeId = "s594_close_race";
   const pointId = `${storeId}__mostrador`;
   await seed583Point(storeId, pointId, auth);
@@ -337,7 +342,7 @@ test("@functions #594 solo una revisión gana la carrera entre cierre y correcci
 });
 
 test("@functions #583 stock insuficiente en la corrección → failed-precondition con la línea exacta", async () => {
-  const auth = admin!;
+  const auth = admin;
   const storeId = "s583_short";
   const pointId = "s583_short__mostrador";
   await seed583Point(storeId, pointId, auth, 5);
