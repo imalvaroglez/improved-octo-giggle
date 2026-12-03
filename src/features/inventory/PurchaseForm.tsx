@@ -16,7 +16,7 @@ import {
   useToast,
 } from "../../design-system";
 import { suppliersForStore, productsForStore } from "../../lib/selectors";
-import { todayIso, nowIso, parseSpanishDate, formatDate } from "../../lib/dates";
+import { todayIso, nowIso, formatDate } from "../../lib/dates";
 import { lastPaymentMethodUsed, PURCHASE_PAYMENT_METHOD_LABEL } from "../financial/position";
 import type { PurchasePaymentMethod } from "../../types";
 import { formatMoney, formatMoneyExact, parseAmount, sanitizeDecimalInput } from "../../lib/money";
@@ -31,7 +31,7 @@ import {
   purchaseSaleExpenseTotalCents,
 } from "../../lib/purchases";
 import { suggestedProductFor } from "../../lib/supplierLinks";
-import { openPurchasePdf } from "../../app/firebase/pdfImport";
+import { openPurchasePdf } from "../../app/firebase/purchaseDocument";
 import { StalePurchaseError } from "../../app/firebase/firestoreData";
 import {
   effectivePurchaseStatus,
@@ -56,10 +56,8 @@ import {
 } from "../../types";
 import { purchaseReviewIssues, ticketAmountKey, type PurchaseReviewIssue } from "./purchaseReview";
 import { SupplierForm } from "./SupplierForm";
-import { PurchasePdfImport, type PdfApplyPayload } from "./PurchasePdfImport";
 
-// Shared purchase editor — the single destination for BOTH entries (manual
-// capture and PDF import). Saving only persists the Purchase (a draft);
+// Saving only persists the Purchase as a draft.
 // "Receive merchandise" (Recibir mercancía) is the only operation that moves inventory.
 // Ticket-scoped capture; global filters and trip expenses live in review.
 // Navigation and totals remain reachable without returning to the page top.
@@ -135,7 +133,6 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   const [savingLate, setSavingLate] = useState(false);
   const [amountDrafts, setAmountDrafts] = useState<Record<string, string>>({});
   const [productQueries, setProductQueries] = useState<Record<string, string>>({});
-  const [pdfBusy, setPdfBusy] = useState(false);
 
   useEffect(() => {
     if (!focusTarget) return;
@@ -457,33 +454,6 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
     updateLine(idx, { sourceAmountType: type, unitCost: type === "unit" ? l.sourceAmount : l.sourceAmount / (l.quantity || 1) });
   }
 
-  function applyPdf(payload: PdfApplyPayload) {
-    // An import replaces this ticket's amounts, never another ticket's text.
-    setAmountDrafts((previous) => {
-      const next = { ...previous };
-      for (const field of ["discount", "shipping", "tax", "totalConfirmed"]) delete next[ticketAmountKey(activeTicket.id, field)];
-      return next;
-    });
-    const parsedDate = payload.dateLabel ? parseSpanishDate(payload.dateLabel) : null;
-    setDraft((d) => invalidateMismatch({
-      ...d,
-      origin: "pdf",
-      // Imported lines get their stable identity at ingestion (idempotent: only
-      // lines without a lineId adopt one).
-      lines: [...d.lines, ...payload.lines.map((line) => ({ ...line, lineId: line.lineId ?? uid("pl"), ticketId: activeTicket.id }))],
-      tickets: (d.tickets ?? tickets).map((ticket) => ticket.id === activeTicket.id ? {
-        ...ticket, folio: payload.supplierOrder ?? ticket.folio,
-        supplierName: payload.supplierCandidate ?? ticket.supplierName,
-        documentPath: payload.documentPath, documentFingerprint: payload.fingerprint,
-        discount: payload.discount, shipping: payload.shipping,
-        totalConfirmed: payload.total ?? ticket.totalConfirmed,
-      } : ticket),
-      // taxIncluded stays documental (parser data): it is already inside the
-      // line amounts, so persisting it into Purchase.tax would double-count.
-      ...(parsedDate && tickets.length === 1 ? { date: parsedDate.iso, dateInferred: parsedDate.inferredYear } : {}),
-    }));
-  }
-
   async function saveDraft(receive = false) {
     if (saving || receiving) return;
     if (!cloud) {
@@ -598,8 +568,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
     }
   }
 
-  // Bulk-create one private product per unlinked line (cloud-only; PDF import
-  // requires cloud anyway). SKUs avoid collisions within the batch.
+  // Bulk-create one private product per unlinked line (cloud-only). SKUs avoid collisions within the batch.
   async function bulkCreateProducts() {
     if (!activeStore || !cloud) return;
     if (invalidInput || incompleteExpenseCount > 0) {
@@ -678,7 +647,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
           {counts.new_product > 0 && <FilterChip active={filter === "new_product"} onClick={() => setFilter("new_product")} label={`Nuevos (${counts.new_product})`} />}
           {counts.linked > 0 && <FilterChip active={filter === "linked"} onClick={() => setFilter("linked")} label={`Vinculadas (${counts.linked})`} />}
         </div>}
-        {visible.length === 0 && <p className="text-sm text-ink-soft">{review ? "No hay productos con este filtro." : "Agrega los productos de este ticket o importa su PDF."}</p>}
+        {visible.length === 0 && <p className="text-sm text-ink-soft">{review ? "No hay productos con este filtro." : "Agrega los productos de este ticket."}</p>}
         {visible.map(({ line, status: st, idx }) => (
           <Card key={line.lineId} className="p-3! bg-surface-muted! space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -837,7 +806,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
           </Card>
         ))}
         {!locked && <div className="flex flex-wrap gap-2">
-          {!review && <Button id={`add:${activeTicket.id}`} size="sm" variant="secondary" disabled={pdfBusy || editDisabled} onClick={addLine}>+ Agregar línea</Button>}
+          {!review && <Button id={`add:${activeTicket.id}`} size="sm" variant="secondary" disabled={editDisabled} onClick={addLine}>+ Agregar línea</Button>}
           {cloud && visibleUnlinked > 1 && !visibleUnknown && <Button size="sm" variant="secondary" disabled={editDisabled || invalidInput || incompleteExpenseCount > 0} onClick={() => void bulkCreateProducts()}>
             {bulkCreating ? "Creando…" : `Crear ${visibleUnlinked} productos`}
           </Button>}
@@ -854,12 +823,12 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
         </Card>
       </div>
       <div className="sticky top-(--admin-header-height,0px) z-30 bg-paper border-y border-edge py-2 space-y-2">
-        <TabList id={tabsId} label="Tickets y revisión" value={tabValue} disabled={pdfBusy || saving || receiving || bulkCreating}
+        <TabList id={tabsId} label="Tickets y revisión" value={tabValue} disabled={saving || receiving || bulkCreating}
           items={[...tickets.map((ticket, index) => ({ value: ticket.id, label: ticketLabel(ticket, index) })), { value: "review", label: "Revisión general" }]}
           onChange={(value) => value === "review" ? setReview(true) : selectTicket(value)} />
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm font-semibold text-ink min-w-0 wrap-break-word">{review ? "Todos los tickets y gastos de la compra" : ticketLabel(activeTicket, tickets.indexOf(activeTicket))}</p>
-          {!locked && <Button size="sm" variant="secondary" disabled={pdfBusy || editDisabled} onClick={addTicket}>+ Agregar ticket</Button>}
+          {!locked && <Button size="sm" variant="secondary" disabled={editDisabled} onClick={addTicket}>+ Agregar ticket</Button>}
         </div>
       </div>
       <section id={`${tabsId}-panel`} role="tabpanel" aria-labelledby={`${tabsId}-tab-${tabValue}`} className="space-y-4">
@@ -1053,13 +1022,6 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
         </div>
       </div>
 
-      {/* ── Entrada PDF (solo hasta que ya hay líneas importadas) ── */}
-      {!locked && !draft.lines.some((line) => line.ticketId === activeTicket.id) && (
-        <fieldset disabled={editDisabled} className="flex justify-end min-w-0">
-          <PurchasePdfImport key={activeTicket.id} onApply={applyPdf} existingFingerprints={tickets.map((ticket) => ticket.documentFingerprint).filter((value): value is string => !!value)} onBusyChange={setPdfBusy} />
-        </fieldset>
-      )}
-
       {/* ── Resolución global de importes ── */}
       {activeUnknownCount > 0 && !locked && (
         <div className="rounded-lg bg-warning/10 p-3 flex flex-col sm:flex-row sm:items-center gap-2">
@@ -1165,8 +1127,8 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
           </div>
         )}
         <div className="flex flex-wrap gap-2 border-t border-edge pt-3">
-          {tickets.indexOf(activeTicket) > 0 && <Button size="sm" variant="secondary" disabled={pdfBusy || editDisabled && !locked} onClick={() => { const id = tickets[tickets.indexOf(activeTicket) - 1].id; selectTicket(id); setFocusTarget(ticketAmountKey(id, "totalConfirmed")); }}>Ticket anterior</Button>}
-          {tickets.indexOf(activeTicket) < tickets.length - 1 && <Button size="sm" variant="secondary" disabled={pdfBusy || editDisabled && !locked} onClick={() => { const id = tickets[tickets.indexOf(activeTicket) + 1].id; selectTicket(id); setFocusTarget(ticketAmountKey(id, "totalConfirmed")); }}>Siguiente ticket</Button>}
+          {tickets.indexOf(activeTicket) > 0 && <Button size="sm" variant="secondary" disabled={editDisabled && !locked} onClick={() => { const id = tickets[tickets.indexOf(activeTicket) - 1].id; selectTicket(id); setFocusTarget(ticketAmountKey(id, "totalConfirmed")); }}>Ticket anterior</Button>}
+          {tickets.indexOf(activeTicket) < tickets.length - 1 && <Button size="sm" variant="secondary" disabled={editDisabled && !locked} onClick={() => { const id = tickets[tickets.indexOf(activeTicket) + 1].id; selectTicket(id); setFocusTarget(ticketAmountKey(id, "totalConfirmed")); }}>Siguiente ticket</Button>}
           <Button size="sm" variant="secondary" onClick={showReview}>Revisar toda la compra</Button>
           {!locked && tickets.length > 1 && !draft.lines.some((line) => line.ticketId === activeTicket.id) && <Button size="sm" variant="ghost" disabled={editDisabled} onClick={removeTicket}>Quitar ticket vacío</Button>}
         </div>
@@ -1383,10 +1345,10 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
               {blockReason && <Button size="sm" variant="ghost" className="text-xs text-danger! text-left whitespace-normal" onClick={showReview}>{blockReason} · Ver pendientes</Button>}
             </div>
             <div className="flex gap-2 mt-1.5">
-              <Button variant="secondary" className="flex-1" disabled={saving || receiving || pdfBusy || bulkCreating || incompleteExpenseCount > 0} onClick={() => void saveDraft(false)}>
+              <Button variant="secondary" className="flex-1" disabled={saving || receiving || bulkCreating || incompleteExpenseCount > 0} onClick={() => void saveDraft(false)}>
                 {saving ? "Guardando…" : "Guardar borrador"}
               </Button>
-              <Button className="flex-1" disabled={saving || bulkCreating || pdfBusy || !canReceive || incompleteExpenseCount > 0 || receiving} onClick={() => void saveDraft(true)}>
+              <Button className="flex-1" disabled={saving || bulkCreating || !canReceive || incompleteExpenseCount > 0 || receiving} onClick={() => void saveDraft(true)}>
                 {receiving ? "Recibiendo…" : "Recibir mercancía"}
               </Button>
             </div>
