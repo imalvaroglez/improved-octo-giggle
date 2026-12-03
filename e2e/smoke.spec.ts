@@ -468,8 +468,9 @@ test("canonical money in the order editor survives a notes save and reload (#225
 
   await card.getByRole("heading").click();
   await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
-  const received = page.getByText("Recibido", { exact: true }).locator("..");
-  const balance = page.getByText("Saldo", { exact: true }).locator("..");
+  const detailedSummary = page.getByRole("group", { name: "Resumen detallado del pedido" });
+  const received = detailedSummary.getByText("Recibido", { exact: true }).locator("..");
+  const balance = detailedSummary.getByText("Saldo", { exact: true }).locator("..");
   await expect(received).toContainText("$590.00");
   await expect(balance).toContainText("$130.00");
   await expect(page.getByLabel("Anticipo", { exact: true })).toHaveValue("0");
