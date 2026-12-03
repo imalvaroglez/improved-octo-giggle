@@ -299,4 +299,17 @@ describe("deliveryEvidenceError (#584)", () => {
     expect(deliveryEvidenceError(previous, [size5])).toContain("1 pieza entregada");
     expect(deliveryEvidenceError(previous, [{ ...size6, quantity: 1 }, size5])).toBeNull();
   });
+
+  it("explica que la entrega histórica se registró sin talla al reasignar la línea", () => {
+    const previous = orderOf(
+      [{ ...RING, variantId: "v_gold", variantColor: "Dorado", lineId: "legacy" }],
+      [delivery([{ productId: "p1", variantId: "v_gold", quantity: 1 }], "2026-11-10")]
+    );
+
+    const error = deliveryEvidenceError(previous, [
+      { ...RING, variantId: "v_gold", variantColor: "Dorado", variantSizeId: "s6", variantSize: "6", lineId: "legacy" },
+    ]);
+
+    expect(error).toContain("entrega registrada sin talla");
+  });
 });

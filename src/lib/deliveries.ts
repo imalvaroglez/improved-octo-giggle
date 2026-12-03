@@ -136,6 +136,16 @@ export function deliveryEvidenceError(
     const line = savedItems.find(
       (item) => item.productId && stockDimensionKey(item.productId, item.variantId, item.variantSizeId) === key
     );
+    if (line && !line.variantSizeId) {
+      const sameVariant = (item: OrderItem) => item.productId === line.productId && item.variantId === line.variantId;
+      const nextUnSizedQuantity = nextItems
+        .filter((item) => sameVariant(item) && !item.variantSizeId)
+        .reduce((total, item) => total + item.quantity, 0);
+      const assigningSize = nextItems.some((item) => sameVariant(item) && Boolean(item.variantSizeId));
+      if (assigningSize && nextUnSizedQuantity < quantity) {
+        return "Este pedido tiene una entrega registrada sin talla. Para asignar la talla, ajusta la existencia de esa talla desde la ficha del producto; el pedido conserva su registro de entrega.";
+      }
+    }
     const where = `${line?.productName ?? "La pieza"}${line?.variantColor ? ` · ${line.variantColor}` : ""}${line?.variantSize ? ` · talla ${line.variantSize}` : ""}`;
     return `«${where}» ya tiene ${quantity} ${quantity === 1 ? "pieza entregada" : "piezas entregadas"}: no se puede quitar la línea ni bajar la cantidad por debajo de lo entregado, porque la entrega quedaría sin respaldo. Si esas piezas no se entregaron, registra la diferencia desde la incidencia del pedido.`;
   }
