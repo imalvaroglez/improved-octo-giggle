@@ -219,21 +219,30 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     case "UPDATE_STORE":
       return { ...state, stores: state.stores.map((s) => (s.id === action.store.id ? action.store : s)) };
-    case "DELETE_STORE":
+    case "DELETE_STORE": {
+      const activeStoreId = state.activeStoreId === action.storeId
+        ? state.stores.find((store) => store.id !== action.storeId)?.id ?? null
+        : state.activeStoreId;
+      const belongsToActiveStore = (item: { storeId: string }) => item.storeId === activeStoreId;
       return {
         ...state,
         stores: state.stores.filter((s) => s.id !== action.storeId),
-        products: state.products.filter((p) => p.storeId !== action.storeId),
-        categories: state.categories.filter((c) => c.storeId !== action.storeId),
-        suppliers: state.suppliers.filter((s) => s.storeId !== action.storeId),
-        purchases: state.purchases.filter((p) => p.storeId !== action.storeId),
-        customers: state.customers.filter((c) => c.storeId !== action.storeId),
-        orders: state.orders.filter((o) => o.storeId !== action.storeId),
-        activeStoreId:
-          state.activeStoreId === action.storeId
-            ? state.stores.find((s) => s.id !== action.storeId)?.id ?? null
-            : state.activeStoreId,
+        products: (state.products ?? []).filter(belongsToActiveStore),
+        categories: (state.categories ?? []).filter(belongsToActiveStore),
+        suppliers: (state.suppliers ?? []).filter(belongsToActiveStore),
+        purchases: (state.purchases ?? []).filter(belongsToActiveStore),
+        customers: (state.customers ?? []).filter(belongsToActiveStore),
+        orders: (state.orders ?? []).filter(belongsToActiveStore),
+        expenses: (state.expenses ?? []).filter(belongsToActiveStore),
+        supplierLinks: (state.supplierLinks ?? []).filter(belongsToActiveStore),
+        rankingConfirmations: (state.rankingConfirmations ?? []).filter(belongsToActiveStore),
+        points: (state.points ?? []).filter(belongsToActiveStore),
+        pointEntries: (state.pointEntries ?? []).filter(belongsToActiveStore),
+        pointOperations: (state.pointOperations ?? []).filter(belongsToActiveStore),
+        pointExhibitors: (state.pointExhibitors ?? []).filter(belongsToActiveStore),
+        activeStoreId,
       };
+    }
     case "SET_ACTIVE_STORE": {
       const activeStoreId = action.storeId || null;
       return {
@@ -590,7 +599,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // #279: the from-activation financial position state — loaded on demand
   // (two bounded reads, no listener) and reset when the active store changes.
   const [financial, setFinancial] = useState<{ status: "idle" | "loading" | "ready" | "error"; activatedAt?: string; cardPayments: CardPayment[] }>({ status: "idle", cardPayments: [] });
+  const financialLoadGeneration = useRef(0);
   useEffect(() => {
+    financialLoadGeneration.current += 1;
     setFinancial({ status: "idle", cardPayments: [] });
   }, [state.activeStoreId]);
   const syncErrorVersion = useRef(0);
@@ -707,8 +718,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (pendingSelection?.uid === user.uid) pendingStoreSelection.current = null;
       let subscribedStoreId: string | null = null;
       let hasHydrated = false;
+      let listenerFailed = false;
       const publishCloudState = (raw: AppState) => {
-        if (!isCurrent()) return;
+        if (!isCurrent() || listenerFailed) return;
         if (raw.activeStoreId !== subscribedStoreId) return;
         const activeStores = raw.activeStoreId
           ? raw.stores.filter((store) => store.id === raw.activeStoreId)
@@ -780,11 +792,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               publishCloudState,
               () => {
                 if (isCurrent()) {
+                  listenerFailed = true;
                   setCloudLoad({ uid: user.uid, status: "error", error: "No se pudieron actualizar tus tiendas. Revisa tu conexión e intenta de nuevo." });
                 }
               },
               (stores) => {
-                if (!isCurrent()) return;
+                if (!isCurrent() || listenerFailed) return;
                 const activeStillAccessible = subscribedStoreId && stores.some((store) => store.id === subscribedStoreId);
                 const chooserOpen = !subscribedStoreId && availableStores.length > 0;
                 availableStores = stores;
@@ -912,12 +925,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     stateError,
     retryStateLoad: () => {
       cloudLoadGeneration.current += 1;
+      if (user) setCloudLoad({ uid: user.uid, status: "loading", error: null });
       setLoadAttempt((attempt) => attempt + 1);
     },
     financial,
     loadFinancialPosition: async () => {
       const storeId = state.activeStoreId;
       if (!storeId) return;
+      const loadGeneration = ++financialLoadGeneration.current;
+      const ownerUid = currentUid.current;
       setFinancial((prev) => ({ ...prev, status: "loading" }));
       try {
         // #279 QA (MAYOR-4): revision-gated incremental sweep — only orders
@@ -927,7 +943,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // stale for the next round instead of failing the whole position.
         const cachedByOrder = paymentCacheRef.current.uid === paymentUid && paymentCacheRef.current.generation === paymentSession.current.generation
           ? paymentCacheRef.current.byOrder : {};
-        const storeOrders = state.orders.filter((order) => order.storeId === storeId);
+        const storeOrders = latestState.current.orders.filter((order) => order.storeId === storeId);
         const results = await Promise.all(
           storeOrders.map((order) =>
             cachedByOrder[order.id]?.revision === (order.paymentsRevision ?? 0)
@@ -939,6 +955,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ensureStoreFinancials(storeId),
           loadCardPayments(storeId),
         ]);
+        if (loadGeneration !== financialLoadGeneration.current
+          || latestState.current.activeStoreId !== storeId
+          || currentUid.current !== ownerUid) return;
         setPaymentCache((prev) => {
           const base = prev.uid === paymentUid && prev.generation === paymentSession.current.generation ? { ...prev.byOrder } : {};
           for (const result of results) {
@@ -946,11 +965,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           return { uid: paymentUid, generation: paymentSession.current.generation, byOrder: base };
         });
-        // The store may have changed while loading — keep the freshest only.
-        setFinancial((prev) => (state.activeStoreId === storeId
-          ? { status: "ready", activatedAt: marker.activatedAt, cardPayments }
-          : prev));
+        setFinancial({ status: "ready", activatedAt: marker.activatedAt, cardPayments });
       } catch (error) {
+        if (loadGeneration !== financialLoadGeneration.current
+          || latestState.current.activeStoreId !== storeId
+          || currentUid.current !== ownerUid) return;
         console.error("[Firestore] Error al cargar la posición financiera:", error);
         setFinancial((prev) => ({ ...prev, status: "error" }));
       }
@@ -991,7 +1010,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       } catch (error) {
         throw new PublicCatalogProjectionError(error);
       }
+      savePreferredStoreId(store.id);
+      pendingStoreSelection.current = { uid: currentUser.uid, storeId: store.id };
+      cloudLoadGeneration.current += 1;
+      setCloudLoad({ uid: currentUser.uid, status: "loading", error: null });
       dispatch({ type: "ADD_STORE", store: privateStore });
+      setLoadAttempt((attempt) => attempt + 1);
       return privateStore;
     },
     updateStore: async (patch) => {
@@ -1149,6 +1173,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setCloudLoad({ uid: currentUser.uid, status: "loading", error: null });
       }
       dispatch({ type: "DELETE_STORE", storeId });
+      if (wasActive && nextStoreId) setLoadAttempt((attempt) => attempt + 1);
       if (store) {
         // #375 (PO decision, 18-nov): retention with expulsion. Money evidence
         // (paid orders + payments + priceEvents) stays frozen, readable only by
@@ -1196,9 +1221,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           await unprojectPublicForStore(store);
           // 3) The seal LAST: expel every member and freeze pending invites.
           await retainStoreEvidence(currentUser, storeId);
-          if (wasActive && currentUid.current === currentUser.uid && latestState.current.activeStoreId === nextStoreId) {
-            setLoadAttempt((attempt) => attempt + 1);
-          }
         });
       }
     },
@@ -1269,6 +1291,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (state.activeStoreId === storeId) return;
       cloudLoadGeneration.current += 1;
       pendingStoreSelection.current = { uid: currentUser.uid, storeId };
+      setCloudLoad({ uid: currentUser.uid, status: "loading", error: null });
       dispatch({ type: "SET_ACTIVE_STORE", storeId: storeId ?? "" });
       setLoadAttempt((attempt) => attempt + 1);
     },

@@ -360,6 +360,48 @@ describe("#458 — cierre oficial", () => {
     expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
   });
 
+  it("no permite cerrar el periodo si falla la carga de cobros", async () => {
+    mocks.draftOwnerId = "u_owner";
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+    let attempts = 0;
+    mocks.loadOrderPaymentsDocs.mockReset().mockImplementation(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("offline");
+      return payments;
+    });
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    await screen.findByText(/No se pudieron cargar los cobros/i);
+    expect(screen.queryByText(/Periodo íntegro y verificado/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reintentar" }));
+    await waitFor(() => expect(mocks.loadOrderPaymentsDocs).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.loadLatestClose).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Cerrar /i })).toBeTruthy());
+  });
+
+  it("no permite cerrar mientras los cobros siguen cargando", async () => {
+    mocks.draftOwnerId = "u_owner";
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+    let resolvePayments!: (value: Record<string, OrderPayment[]>) => void;
+    mocks.loadOrderPaymentsDocs.mockReset().mockImplementation(() => new Promise((resolve) => { resolvePayments = resolve; }));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
+    await waitFor(() => expect(mocks.loadOrderPaymentsDocs).toHaveBeenCalled());
+    resolvePayments(payments);
+  });
+
+  it("no permite cerrar si no se pudo comprobar si el periodo ya tiene un cierre", async () => {
+    mocks.draftOwnerId = "u_owner";
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+    mocks.loadLatestClose.mockReset().mockRejectedValue(new Error("offline"));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    expect(await screen.findByText(/No se puede verificar el periodo completo/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
+  });
+
   it("mes pasado íntegro y dueña: CTA → diálogo con resumen en centavos → confirmación idempotente y sello", async () => {
     mocks.draftOwnerId = "u_owner";
     (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";

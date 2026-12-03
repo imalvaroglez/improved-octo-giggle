@@ -196,7 +196,10 @@ describe("reducer: supplier/purchase CRUD + cascade on store delete", () => {
   });
 
   it("cascades supplier + purchase cleanup on DELETE_STORE", () => {
-    const state = { ...emptyAppState(), stores: [{ id: "store_1", name: "S1", slug: "s1", type: "inventory_tiered" as const, createdAt: "", updatedAt: "" }], activeStoreId: "store_1" };
+    const state = { ...emptyAppState(), stores: [
+      { id: "store_1", name: "S1", slug: "s1", type: "inventory_tiered" as const, createdAt: "", updatedAt: "" },
+      { id: "store_2", name: "S2", slug: "s2", type: "inventory_tiered" as const, createdAt: "", updatedAt: "" },
+    ], activeStoreId: "store_1" };
     const storeId = state.stores[0].id;
     const other = "store_2";
     const seeded: AppState = {
@@ -209,10 +212,21 @@ describe("reducer: supplier/purchase CRUD + cascade on store delete", () => {
         { id: "p-a", storeId, date: "2026-08-04", lines: [], subtotal: 0, totalConfirmed: 0, createdAt: "", updatedAt: "" },
         { id: "p-b", storeId: other, date: "2026-08-04", lines: [], subtotal: 0, totalConfirmed: 0, createdAt: "", updatedAt: "" },
       ],
+      expenses: [{ id: "e-a", storeId }, { id: "e-b", storeId: other }] as never,
+      points: [{ id: "pt-a", storeId }, { id: "pt-b", storeId: other }] as never,
+      pointEntries: [{ id: "pe-a", storeId }, { id: "pe-b", storeId: other }] as never,
+      pointOperations: [{ id: "po-a", storeId }, { id: "po-b", storeId: other }] as never,
+      pointExhibitors: [{ id: "px-a", storeId }, { id: "px-b", storeId: other }] as never,
     };
     const next = reducer(seeded, { type: "DELETE_STORE", storeId });
     expect(next.suppliers.map((s) => s.id)).toEqual(["s-b"]);
+    expect(next.activeStoreId).toBe(other);
     expect(next.purchases.map((p) => p.id)).toEqual(["p-b"]);
+    expect(next.expenses).toEqual([{ id: "e-b", storeId: other }]);
+    expect(next.points).toEqual([{ id: "pt-b", storeId: other }]);
+    expect(next.pointEntries).toEqual([{ id: "pe-b", storeId: other }]);
+    expect(next.pointOperations).toEqual([{ id: "po-b", storeId: other }]);
+    expect(next.pointExhibitors).toEqual([{ id: "px-b", storeId: other }]);
   });
 });
 

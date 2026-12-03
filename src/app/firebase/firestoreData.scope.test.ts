@@ -168,4 +168,39 @@ describe("loadCloudState store scope (#658)", () => {
     storesListener(snapshot([], true));
     expect(onError).toHaveBeenCalledTimes(1);
   });
+
+  it("does not publish a store as ready from an empty business cache before the server responds", () => {
+    const user: AppUser = { uid: "member-a", email: "member@example.test", role: "member" };
+    const onChange = vi.fn();
+    const initialState = stateForStore([storeA], "store-a");
+    subscribeCloudState(user, initialState, onChange);
+
+    const productListener = mocks.onSnapshot.mock.calls.find(([ref]) =>
+      (ref as { base?: { name: string } }).base?.name === "products"
+    )?.[1] as (value: ReturnType<typeof snapshot>) => void;
+    productListener(snapshot([], true));
+    for (const [ref, listener] of mocks.onSnapshot.mock.calls.slice(1)) {
+      if ((ref as { base?: { name: string } }).base?.name === "products") continue;
+      (listener as (value: ReturnType<typeof snapshot>) => void)(snapshot([]));
+    }
+    expect(onChange).not.toHaveBeenCalled();
+
+    productListener(snapshot([], false));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0].activeStoreId).toBe("store-a");
+  });
+
+  it("unsubscribes listeners already installed when a later listener fails synchronously", () => {
+    const user: AppUser = { uid: "member-a", email: "member@example.test", role: "member" };
+    const stopDirectory = vi.fn();
+    const stopProducts = vi.fn();
+    mocks.onSnapshot.mockReset()
+      .mockReturnValueOnce(stopDirectory)
+      .mockReturnValueOnce(stopProducts)
+      .mockImplementationOnce(() => { throw new Error("listener setup failed"); });
+
+    expect(() => subscribeCloudState(user, stateForStore([storeA], "store-a"), vi.fn())).toThrow("listener setup failed");
+    expect(stopDirectory).toHaveBeenCalledTimes(1);
+    expect(stopProducts).toHaveBeenCalledTimes(1);
+  });
 });

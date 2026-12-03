@@ -159,40 +159,50 @@ export function subscribeCloudState(
   let directoryServerConfirmedEmpty = initialState.stores.length === 0;
 
   const unsubscribers: Unsubscribe[] = [];
-  unsubscribers.push(onSnapshot(
-    storesQ,
-    (snap) => {
-      if (tornDown) return;
-      if (!snap.metadata.fromCache) directoryServerConfirmedEmpty = snap.empty;
-      if (emptySnapshotFromCacheIsFailure(snap)) {
-        if (!directoryServerConfirmedEmpty) onError?.(new Error(STARTUP_LOAD_ERROR));
-        return;
-      }
-      const stores = snap.docs.map((record) => ({ ...(record.data() as Store), id: record.id }));
-      currentState = { ...currentState, stores };
-      onStoresChange?.(stores);
-    },
-    onError
-  ));
-
-  if (activeStoreId) {
-    for (const name of CLOUD_STATE_COLLECTIONS) {
-      const entityQ = query(collection(db, name), where("storeId", "==", activeStoreId));
-      let receivedInitialSnapshot = false;
-      unsubscribers.push(onSnapshot(entityQ, (snap) => {
+  try {
+    unsubscribers.push(onSnapshot(
+      storesQ,
+      (snap) => {
         if (tornDown) return;
-        const records = snap.docs.map((record) => ({ ...(record.data() as { storeId: string }), id: record.id }));
-        currentState = { ...currentState, [name]: records } as AppState;
-        if (!receivedInitialSnapshot) {
-          receivedInitialSnapshot = true;
-          initialCollections.add(name);
+        if (!snap.metadata.fromCache) directoryServerConfirmedEmpty = snap.empty;
+        if (emptySnapshotFromCacheIsFailure(snap)) {
+          if (!directoryServerConfirmedEmpty) onError?.(new Error(STARTUP_LOAD_ERROR));
+          return;
         }
-        if (!ready && initialCollections.size === CLOUD_STATE_COLLECTIONS.length) ready = true;
-        if (ready) onChange(currentState);
-      }, onError));
+        const stores = snap.docs.map((record) => ({ ...(record.data() as Store), id: record.id }));
+        currentState = { ...currentState, stores };
+        onStoresChange?.(stores);
+      },
+      onError
+    ));
+
+    if (activeStoreId) {
+      for (const name of CLOUD_STATE_COLLECTIONS) {
+        const entityQ = query(collection(db, name), where("storeId", "==", activeStoreId));
+        let receivedInitialSnapshot = false;
+        unsubscribers.push(onSnapshot(entityQ, (snap) => {
+          if (tornDown) return;
+          // An empty local cache is not evidence that this store has no business
+          // records. Wait for the server snapshot before publishing readiness;
+          // otherwise an offline store switch flashes a false empty workspace.
+          if (emptySnapshotFromCacheIsFailure(snap)) return;
+          const records = snap.docs.map((record) => ({ ...(record.data() as { storeId: string }), id: record.id }));
+          currentState = { ...currentState, [name]: records } as AppState;
+          if (!receivedInitialSnapshot) {
+            receivedInitialSnapshot = true;
+            initialCollections.add(name);
+          }
+          if (!ready && initialCollections.size === CLOUD_STATE_COLLECTIONS.length) ready = true;
+          if (ready) onChange(currentState);
+        }, onError));
+      }
+    } else {
+      onChange(currentState);
     }
-  } else {
-    onChange(currentState);
+  } catch (error) {
+    tornDown = true;
+    for (const unsubscribe of unsubscribers) unsubscribe();
+    throw error;
   }
 
   return () => {
