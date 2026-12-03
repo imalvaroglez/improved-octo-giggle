@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { cardObligations, distributionAvailability } from "./cardCycles";
+import { purchaseCardCharges } from "./cardCycles";
+import type { Purchase } from "../types";
 
 // #632 — ciclos nominales de la tarjeta compartida y disponibilidad para
 // reparto. El pago de tarjeta reduce deuda y caja, jamás la utilidad; la
@@ -194,5 +196,50 @@ describe("distributionAvailability r2 — fondos comprometidos (#632)", () => {
     });
     expect(view.suggestedMaxDistributionCents).toBe(30000);
     expect(view.restrictions.some((note) => note.includes("comprometidos"))).toBe(true);
+  });
+});
+
+describe("purchaseCardCharges — clasificación por ticket (#632 r3, dictamen M1)", () => {
+  it("la sonda del dictamen: compra $1,000 mitad tarjeta/efectivo obliga $500, no desaparece", () => {
+    // Con métodos mixtos (#558) la compra NO tiene método de nivel compra;
+    // antes de r3 los ciclos la descartaban completa (obligación $0 y
+    // sugerido de reparto inflado con la caja completa).
+    const mixed: Purchase = {
+      id: "p1", storeId: "s1", date: "2026-12-01", supplierId: "sup1",
+      totalConfirmed: 1000,
+      tickets: [
+        { id: "t1", subtotal: 500, totalConfirmed: 500, paymentMethod: "credit_card" },
+        { id: "t2", subtotal: 500, totalConfirmed: 500, paymentMethod: "cash" },
+      ],
+    } as unknown as Purchase;
+    const result = cardObligations({
+      charges: purchaseCardCharges(mixed),
+      cardPayments: [],
+    });
+    expect(result.cycles).toHaveLength(1);
+    expect(result.cycles[0].businessChargedCents).toBe(50000);
+    expect(result.pendingObligationCents).toBe(50000);
+  });
+
+  it("el mapa por ticket MANDA sobre el método propio del ticket; sin tickets habla el nivel compra", () => {
+    const overridden: Purchase = {
+      id: "p2", storeId: "s1", date: "2026-12-02", supplierId: "sup1",
+      totalConfirmed: 800,
+      tickets: [
+        { id: "t1", subtotal: 800, totalConfirmed: 800, paymentMethod: "cash" },
+      ],
+      ticketPaymentMethods: { t1: "credit_card" },
+    } as unknown as Purchase;
+    expect(purchaseCardCharges(overridden)).toEqual([
+      { date: "2026-12-02", cents: 80000, kind: "purchase", paymentMethod: "credit_card" },
+    ]);
+
+    const simple: Purchase = {
+      id: "p3", storeId: "s1", date: "2026-12-03", supplierId: "sup1",
+      totalConfirmed: 300, paymentMethod: "credit_card",
+    } as unknown as Purchase;
+    expect(purchaseCardCharges(simple)).toEqual([
+      { date: "2026-12-03", cents: 30000, kind: "purchase", paymentMethod: "credit_card" },
+    ]);
   });
 });

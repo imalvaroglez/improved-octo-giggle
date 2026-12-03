@@ -10,7 +10,7 @@
 //   Fer coteja) prevalece sobre la estimación.
 // - Con estado compartido $2,000 y negocio identificado $800, la diferencia
 //   $1,200 queda SIN CLASIFICAR: no es deuda de la tienda ni gasto personal.
-import type { PurchasePaymentMethod } from "../types";
+import type { Purchase, PurchasePaymentMethod } from "../types";
 
 export type CardChargeInput = {
   date: string;
@@ -18,6 +18,30 @@ export type CardChargeInput = {
   kind: "purchase" | "expense";
   paymentMethod?: PurchasePaymentMethod;
 };
+
+/** #632 r3 (dictamen M1): a purchase with MIXED-method tickets (#558) has no
+ * purchase-level method — its card obligation is the sum of its
+ * card-classified tickets. Same authoritative resolution as positionOfStore:
+ * the per-ticket override map wins, then the ticket's own method, and the
+ * purchase-level method only speaks when there are no tickets. Screens must
+ * derive cycle charges THROUGH this helper so the obligation can never
+ * silently drop a mixed purchase (which inflated the reparto suggestion). */
+export function purchaseCardCharges(purchase: Purchase): CardChargeInput[] {
+  if (purchase.tickets?.length) {
+    return purchase.tickets.map((ticket) => ({
+      date: purchase.date,
+      cents: Math.round(ticket.totalConfirmed * 100),
+      kind: "purchase" as const,
+      paymentMethod: purchase.ticketPaymentMethods?.[ticket.id] ?? ticket.paymentMethod,
+    }));
+  }
+  return [{
+    date: purchase.date,
+    cents: Math.round(purchase.totalConfirmed * 100),
+    kind: "purchase",
+    paymentMethod: purchase.paymentMethod,
+  }];
+}
 
 export type CardPaymentInput = {
   date: string;

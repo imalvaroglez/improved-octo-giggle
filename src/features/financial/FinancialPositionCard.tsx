@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Button, Card, Dialog, Money, StatRow, TextField, useToast } from "../../design-system";
 import { useStore } from "../../app/StoreProvider";
 import { positionOfStore, PURCHASE_PAYMENT_METHOD_LABEL } from "./position";
-import { cardObligations, distributionAvailability } from "../../lib/cardCycles";
+import { cardObligations, distributionAvailability, purchaseCardCharges } from "../../lib/cardCycles";
 import { loadCloseReconciliations, loadStoreProfitDistributions } from "../../app/firebase/firestoreData";
 import { pendingDistributionCents, type ProfitDistributionDoc } from "../../lib/profitDistribution";
 import type { CloseReconciliationDoc } from "../../lib/collectionReconciliation";
@@ -89,7 +89,9 @@ export function FinancialPositionCard() {
   const onOrAfterActivation = (date: string) => !activatedDay || date.slice(0, 10) >= activatedDay;
   const cycles = cardObligations({
     charges: [
-      ...storePurchases.filter((purchase) => onOrAfterActivation(purchase.date)).map((purchase) => ({ date: purchase.date, cents: Math.round(purchase.totalConfirmed * 100), kind: "purchase" as const, paymentMethod: purchase.paymentMethod })),
+      // #632 r3 (dictamen M1): mixed-ticket purchases (#558) classify PER
+      // TICKET through the shared helper — same source positionOfStore uses.
+      ...storePurchases.filter((purchase) => onOrAfterActivation(purchase.date)).flatMap(purchaseCardCharges),
       ...storeExpenses.filter((expense) => onOrAfterActivation(expense.date)).map((expense) => ({ date: expense.date, cents: Math.round(expense.amount * 100), kind: "expense" as const, paymentMethod: expense.paymentMethod })),
     ],
     cardPayments: financial.cardPayments.filter((payment) => onOrAfterActivation(payment.date)).map((payment) => ({ date: payment.date, cents: payment.amountCents })),
