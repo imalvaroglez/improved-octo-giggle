@@ -8,7 +8,7 @@ export type RouteMatch =
   | { name: "public_category"; params: { slug: string; categorySlug: string } }
   | { name: "public_product"; params: { slug: string; productSlug: string } }
   | { name: "storefront_editor"; params: { slug: string } }
-  | { name: "admin"; params: { tab?: string; sub?: string; pointId?: string } };
+  | { name: "admin"; params: { tab?: string; sub?: string; pointId?: string; orderId?: string } };
 
 // Match a pathname against the public storefront routes, then the admin shell.
 export function matchRoute(pathname: string): RouteMatch {
@@ -41,6 +41,11 @@ export function matchRoute(pathname: string): RouteMatch {
     } catch {
       return { name: "admin", params: { tab: "ventas", sub: "puntos" } };
     }
+  }
+  // #668: read-only consultation of one order — /pedidos/:id/ver.
+  const orderViewMatch = pathname.match(/^\/pedidos\/([^/]+)\/ver\/?$/);
+  if (orderViewMatch) {
+    return { name: "admin", params: { tab: "pedidos", sub: "ver", orderId: decodeURIComponent(orderViewMatch[1]) } };
   }
   // Admin shell. Capture an optional second segment so /productos/categorias
   // resolves (the productos parent expands into Categorías / Compras sub-routes).
