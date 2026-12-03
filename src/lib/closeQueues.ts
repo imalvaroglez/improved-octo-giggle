@@ -74,7 +74,7 @@ export function pendingQueues(inputs: QueueInputs): {
       concept,
       status: "pendiente" as const,
       affectsMonth: "desconocido" as const,
-      linkPath: `/pedidos/${entry.orderId}`,
+      linkPath: `/pedidos/${entry.orderId}/ver`,
     };
   });
 
@@ -88,7 +88,7 @@ export function pendingQueues(inputs: QueueInputs): {
     status: "pendiente" as const,
     affectsMonth: "desconocido" as const,
     // #457 r2: DEEP link — never force re-searching a folio the row shows.
-    linkPath: `/pedidos/${entry.orderId}`,
+    linkPath: `/pedidos/${entry.orderId}/ver`,
   }));
 
   const costos: QueueRow[] = coverage.linesWithoutCost.filter((entry) => inStore(entry.orderId)).map((entry) => ({

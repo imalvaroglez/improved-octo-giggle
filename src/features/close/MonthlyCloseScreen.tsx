@@ -8,6 +8,7 @@ import { buildCloseSnapshot, closeStatus, nextCloseVersion, type CloseSnapshotDo
 import { Dialog } from "../../design-system/Dialog";
 import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact } from "../../lib/money";
+import { setReturnOrigin } from "../../lib/returnOrigin";
 import type { OrderPayment } from "../../types";
 
 // #129 (etapa de solo lectura) · #455 — composición contractual del dashboard
@@ -187,18 +188,22 @@ function QueueSheet({
     return `${row.reference} ${row.customerName} ${row.productName ?? ""}`.toLowerCase().includes(needle);
   });
   return (
-    <Sheet open={open} onClose={onClose} title={title} contentClassName="max-w-2xl">
+    <Sheet open={open} onClose={onClose} title={title} contentClassName={queue.total <= 1 ? "max-w-lg" : "max-w-2xl"}>
       <p className="text-xs text-on-surface-soft">
         {queue.total} por revisar · {queue.mesDesconocido} con periodo por determinar (desconocido, no «fuera del mes»)
       </p>
-      <div className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
-        <TextField label="Buscar por folio, clienta o producto" value={query} onChange={(event) => setQuery(event.target.value)} />
-        <div className="flex items-end">
-          <Button size="sm" variant={affectation === "desconocido" ? "secondary" : "ghost"} onClick={() => setAffectation((v) => (v === "desconocido" ? "todas" : "desconocido"))}>
-            Solo por determinar
-          </Button>
+      {(queue.total > 1 || (queue.mesDesconocido > 0 && queue.mesDesconocido < queue.total)) && (
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
+          {queue.total > 1 && <TextField label="Buscar por folio, clienta o producto" value={query} onChange={(event) => setQuery(event.target.value)} />}
+          {queue.mesDesconocido > 0 && queue.mesDesconocido < queue.total && (
+            <div className="flex items-end">
+              <Button size="sm" variant={affectation === "desconocido" ? "secondary" : "ghost"} onClick={() => setAffectation((v) => (v === "desconocido" ? "todas" : "desconocido"))}>
+                Solo por determinar
+              </Button>
+            </div>
+          )}
         </div>
-      </div>
+      )}
       <div className="mt-3 space-y-2 max-h-[50vh] overflow-y-auto">
         {filtered.slice(0, visible).map((row) => (
           <div key={`${row.orderId}-${row.paymentId ?? row.reference}`} className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule/60 pb-2">
@@ -212,7 +217,10 @@ function QueueSheet({
                 {typeof row.amountCents === "number" ? ` · ${formatMoneyExact(row.amountCents / 100)}` : ""}
               </p>
             </div>
-            <Button size="sm" variant="secondary" onClick={() => navigate(row.linkPath)}>
+            <Button size="sm" variant="secondary" onClick={() => {
+              if (row.orderId && row.linkPath.startsWith("/pedidos/")) setReturnOrigin(row.orderId, "/productos/cierre");
+              navigate(row.linkPath);
+            }}>
               {row.linkPath === "/productos" ? "Ver producto" : row.linkPath.startsWith("/pedidos/") ? "Ver este pedido" : "Ver pedido"}
             </Button>
           </div>
@@ -225,9 +233,9 @@ function QueueSheet({
         {filtered.length === 0 && <p className="text-sm text-on-surface-soft">Sin registros con esos criterios.</p>}
       </div>
       {evidenceHint && <p className="mt-3 text-xs text-ink-soft">{evidenceHint}</p>}
-      <p className="mt-1 text-xs text-ink-soft">
+      {queue.total > 1 && <p className="mt-1 text-xs text-ink-soft">
         Las correcciones se registran en la entidad de origen con evidencia; nada se inventa para «poner en verde».
-      </p>
+      </p>}
     </Sheet>
   );
 }
@@ -350,12 +358,13 @@ export function MonthlyCloseScreen() {
   });
   // Grouped pendings: one row per CAUSE with a count and a human explanation —
   // never a feed of individual hashes.
-  const pendings: Array<{ count: number; label: string; explanation: string; onOpen?: () => void }> = [];
+  const pendings: Array<{ count: number; label: string; explanation: string; actionLabel?: string; onOpen?: () => void }> = [];
   if (c.deliveredWithoutDate.length > 0) {
     pendings.push({
       count: c.deliveredWithoutDate.length,
       label: c.deliveredWithoutDate.length === 1 ? "pedido entregado sin fecha verificable" : "pedidos entregados sin fecha verificable",
       explanation: "No podemos determinar a qué mes pertenecen sus ventas.",
+      actionLabel: "Revisar pedidos",
       onOpen: () => setQueue("pedidos"),
     });
   }
@@ -364,6 +373,7 @@ export function MonthlyCloseScreen() {
       count: c.unconfirmedCollections.length,
       label: c.unconfirmedCollections.length === 1 ? "cobro sin fecha" : "cobros sin fecha",
       explanation: "No sabemos en qué periodo debe reconocerse cada entrada de dinero.",
+      actionLabel: "Revisar cobros",
       onOpen: () => setQueue("cobros"),
     });
   }
@@ -373,6 +383,7 @@ export function MonthlyCloseScreen() {
       count: pieces,
       label: pieces === 1 ? "producto vendido sin costo conocido" : "productos vendidos sin costo conocido",
       explanation: "Puede afectar la utilidad.",
+      actionLabel: "Revisar costo",
       onOpen: () => setQueue("costo"),
     });
   }
@@ -565,7 +576,7 @@ export function MonthlyCloseScreen() {
                   </div>
                   {pending.onOpen && (
                     <Button size="sm" variant="secondary" onClick={pending.onOpen}>
-                      Revisar
+                      {pending.actionLabel ?? "Revisar"}
                     </Button>
                   )}
                 </div>
@@ -627,16 +638,13 @@ export function MonthlyCloseScreen() {
             <h3 className="text-sm font-semibold text-ink">Revisión antes de cerrar</h3>
             {official.state === "en_curso" ? (
               <p className="text-xs text-on-surface-soft mt-1">El mes aún no termina — un cierre sólo puede autorizarse al finalizar el periodo.</p>
+            ) : loading ? (
+              <p role="status" className="text-xs text-on-surface-soft mt-1">Revisando las fuentes del periodo. El cierre estará disponible cuando termine la carga.</p>
             ) : official.impediments.length > 0 ? (
               <div className="mt-2 space-y-1">
                 {official.impediments.map((impediment) => (
                   <div key={impediment.reason} className="flex flex-wrap items-baseline justify-between gap-2">
                     <p className="text-sm text-on-surface">· {impediment.reason}</p>
-                    {impediment.queue && (
-                      <Button size="sm" variant="ghost" className="px-0!" onClick={() => setQueue(impediment.queue!)}>
-                        Revisar {impediment.queue === "pedidos" ? "pedidos" : impediment.queue === "cobros" ? "cobros" : "costo"}
-                      </Button>
-                    )}
                   </div>
                 ))}
               </div>
@@ -756,7 +764,7 @@ export function MonthlyCloseScreen() {
         title="Pedidos entregados sin fecha"
         queue={queues.pedidosSinFecha}
         periodKey={periodKey}
-        evidenceHint="«Ver este pedido» abre el editor: el botón «Entregar» registra la entrega con su fecha real (hoy o anterior) y resuelve la excepción de este periodo."
+        evidenceHint="Confirma qué piezas se entregaron y su fecha real (hoy o anterior) desde la consulta del pedido. Esa evidencia resuelve la excepción en su periodo."
       />
       <QueueSheet open={queue === "cobros"} onClose={() => setQueue(null)} title="Cobros sin fecha" queue={queues.cobrosSinFecha} periodKey={periodKey} />
       <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title="Productos sin costo" queue={queues.sinCosto} periodKey={periodKey} />

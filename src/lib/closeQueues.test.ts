@@ -62,12 +62,12 @@ describe("pendingQueues (#457)", () => {
   it("cada fila habla humano: folio + clienta cuando existe + concepto, y lleva enlace al origen", () => {
     const queues = pendingQueues(inputs());
     const row = queues.pedidosSinFecha.rows[0];
-    expect(row).toMatchObject({ reference: "#DEMO01", customerName: "Lucía", linkPath: "/pedidos/order_demo01" });
+    expect(row).toMatchObject({ reference: "#DEMO01", customerName: "Lucía", linkPath: "/pedidos/order_demo01/ver" });
     expect(row.concept).toMatch(/Entregado legacio|entregado legado|Fecha efectiva desconocida/i);
     // Clienta desconocida no deja el campo vacío-engadoso.
     expect(queues.pedidosSinFecha.rows[1].customerName).toBe("Sin clienta");
     const cobro = queues.cobrosSinFecha.rows[0];
-    expect(cobro).toMatchObject({ reference: "#NOV5", amountCents: 17000, concept: /sin fecha/i, linkPath: "/pedidos/order_nov5" });
+    expect(cobro).toMatchObject({ reference: "#NOV5", amountCents: 17000, concept: /sin fecha/i, linkPath: "/pedidos/order_nov5/ver" });
     const costo = queues.sinCosto.rows[0];
     expect(costo).toMatchObject({ reference: "#NOV5", productName: "Accesorio demo", quantity: 2, linkPath: "/productos" });
   });
@@ -92,7 +92,7 @@ describe("#457 r2 — deep links y conteo por piezas", () => {
   it("pedidos y cobros enlazan al PEDIDO exacto (la cola nunca re-busca el folio)", () => {
     const queues = pendingQueues(inputs());
     for (const row of [...queues.pedidosSinFecha.rows, ...queues.cobrosSinFecha.rows]) {
-      expect(row.linkPath).toMatch(new RegExp(`^/pedidos/${row.orderId}$`));
+      expect(row.linkPath).toBe(`/pedidos/${row.orderId}/ver`);
     }
   });
 
