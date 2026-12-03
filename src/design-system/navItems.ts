@@ -150,11 +150,13 @@ export function mobileSections(storeType: StoreType, userRole?: PlatformRole): M
   return sections;
 }
 
-/** Which mobile section holds this tab (null only for store-settings chrome). */
-export function mobileSectionIdForTab(tab: Tab): string {
+/** Which mobile section holds this tab (null for screens outside the bar). */
+export function mobileSectionIdForTab(tab: Tab): string | null {
   if (tab === "inicio") return "inicio";
+  // Store settings intentionally uses the home tab as a scroll-to-top affordance.
+  if (tab === "tienda") return "inicio";
   if (tab === "usuarios") return "administracion";
-  return areaIdForTab(tab) ?? "inicio";
+  return areaIdForTab(tab);
 }
 
 export { navigate };
