@@ -336,7 +336,14 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
         <p className="text-xs text-ink-soft">{deliveryProgressLabel(order)}</p>
       )}
       {status === "delivered" && !effectiveDeliveryDate(order) && (order.deliveries ?? []).length === 0 && (
-        <p className="text-xs text-on-surface-soft">Fecha de entrega por confirmar.</p>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-on-surface-soft">Fecha de entrega por confirmar.</p>
+          {!order.convertedToPointId && items.some((item) => item.productId) && (
+            <Button size="sm" variant="secondary" onClick={() => setDeliveryOpen(true)}>
+              Completar evidencia de entrega
+            </Button>
+          )}
+        </div>
       )}
     </Card>
     <Sheet open={ticketOpen} onClose={() => setTicketOpen(false)} title="Detalle para compartir">

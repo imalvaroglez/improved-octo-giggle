@@ -62,12 +62,12 @@ describe("pendingQueues (#457)", () => {
   it("cada fila habla humano: folio + clienta cuando existe + concepto, y lleva enlace al origen", () => {
     const queues = pendingQueues(inputs());
     const row = queues.pedidosSinFecha.rows[0];
-    expect(row).toMatchObject({ reference: "#DEMO01", customerName: "Lucía", linkPath: "/pedidos/order_demo01" });
+    expect(row).toMatchObject({ reference: "#DEMO01", customerName: "Lucía", linkPath: "/pedidos/order_demo01/ver" });
     expect(row.concept).toMatch(/Entregado legacio|entregado legado|Fecha efectiva desconocida/i);
     // Clienta desconocida no deja el campo vacío-engadoso.
     expect(queues.pedidosSinFecha.rows[1].customerName).toBe("Sin clienta");
     const cobro = queues.cobrosSinFecha.rows[0];
-    expect(cobro).toMatchObject({ reference: "#NOV5", amountCents: 17000, concept: /sin fecha/i, linkPath: "/pedidos/order_nov5" });
+    expect(cobro).toMatchObject({ reference: "#NOV5", amountCents: 17000, concept: /sin fecha/i, linkPath: "/pedidos/order_nov5/ver" });
     const costo = queues.sinCosto.rows[0];
     expect(costo).toMatchObject({ reference: "#NOV5", productName: "Accesorio demo", quantity: 2, linkPath: "/productos" });
   });
@@ -92,7 +92,7 @@ describe("#457 r2 — deep links y conteo por piezas", () => {
   it("pedidos y cobros enlazan al PEDIDO exacto (la cola nunca re-busca el folio)", () => {
     const queues = pendingQueues(inputs());
     for (const row of [...queues.pedidosSinFecha.rows, ...queues.cobrosSinFecha.rows]) {
-      expect(row.linkPath).toMatch(new RegExp(`^/pedidos/${row.orderId}$`));
+      expect(row.linkPath).toBe(`/pedidos/${row.orderId}/ver`);
     }
   });
 
@@ -109,5 +109,33 @@ describe("#457 r2 — deep links y conteo por piezas", () => {
     });
     expect(two.cobrosSinFecha.rows.map((r) => r.paymentId)).toEqual(["pay_1", "pay_2"]);
     expect(two.cobrosSinFecha.total).toBe(2);
+  });
+});
+
+// #629 — the queue labels the ESTIMATED reference (promised date) of a legacy
+// delivered order, and says so when there is none. Never a verified date.
+describe("#629 — referencia estimada en la cola de pedidos sin fecha", () => {
+  it("con fecha prometida, el renglón anuncia la referencia estimada; sin ella, «sin referencia estimada»", () => {
+    const order = (promisedDate?: string): Order => ({
+      id: "o1", storeId: "s1", customerId: "c1", items: [], deposit: 0,
+      orderStatus: "delivered", paymentStatus: "unpaid",
+      createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z",
+      ...(promisedDate ? { promisedDate } : {}),
+    });
+    const queuesOf = (orders: Order[]) => pendingQueues({
+      storeId: "s1", month: { year: 2026, month: 12 },
+      coverage: {
+        deliveredWithoutDate: [{ orderId: "o1", reference: "#O1" }],
+        linesWithoutCost: [], unconfirmedCollections: [], deliveredWithoutLine: [],
+        unreadableData: [], pointCortesWithoutCost: [], complete: false,
+      },
+      orders,
+      customers: [],
+    });
+    const conPromesa = queuesOf([order("2026-12-05")]).pedidosSinFecha.rows[0];
+    expect(conPromesa.concept).toContain("referencia estimada: fecha prometida 2026-12-05");
+    expect(conPromesa.affectsMonth).toBe("desconocido");
+    const sinPromesa = queuesOf([order(undefined)]).pedidosSinFecha.rows[0];
+    expect(sinPromesa.concept).toContain("sin referencia estimada");
   });
 });

@@ -679,6 +679,119 @@ describe("monthlyClose + puntos de venta (#524)", () => {
 });
 
 
+// #629 — preparación del mes y fechas heredadas ESTIMADAS (decisión PO
+// 30-nov): un pedido heredado «Entregado» sin evidencia usa su fecha
+// prometida como REFERENCIA ESTIMADA — nunca como OrderDelivery fabricado.
+// El cierre muestra el impacto estimado POR SEPARADO del resultado verificado.
+describe("#629 — impacto estimado de pedidos heredados con fecha prometida", () => {
+  const legacyDelivered = (overrides: Partial<Order> = {}) => order({
+    id: "o_heredado",
+    orderStatus: "delivered",
+    promisedDate: "2026-12-05",
+    items: [{ lineId: "l1", productId: "p1", productName: "Aro ámbar", quantity: 2, unitPrice: 150, subtotal: 300, cost: 80 }],
+    ...overrides,
+  });
+
+  it("el heredado con promesa del mes muestra su impacto estimado APARTE; no entra al resultado verificado", () => {
+    const dic = monthlyClose(inputs({ month: { year: 2026, month: 12 }, orders: [legacyDelivered()] }));
+    // Resultado verificado: CERO (no hay evidencia de entrega).
+    expect(dic.salesCents).toBe(0);
+    expect(dic.costCents).toBe(0);
+    // Impacto estimado: 2 × $150 de venta, 2 × $80 de costo, origen «promesa».
+    expect(dic.estimatedLegacyDeliveries.rows).toEqual([
+      expect.objectContaining({ orderId: "o_heredado", promisedDate: "2026-12-05", salesCents: 30000, costCents: 16000 }),
+    ]);
+    expect(dic.estimatedLegacyDeliveries.salesCents).toBe(30000);
+    expect(dic.estimatedLegacyDeliveries.costCents).toBe(16000);
+    // Sigue siendo un pendiente visible (nunca desaparece).
+    expect(dic.coverage.deliveredWithoutDate).toHaveLength(1);
+    expect(dic.coverage.complete).toBe(false);
+  });
+
+  it("la promesa de OTRO mes no estimula este mes: la estimación vive en su propio periodo", () => {
+    const nov = monthlyClose(inputs({ month: { year: 2026, month: 11 }, orders: [legacyDelivered()] }));
+    expect(nov.estimatedLegacyDeliveries.rows).toHaveLength(0);
+    const dic = monthlyClose(inputs({ month: { year: 2026, month: 12 }, orders: [legacyDelivered()] }));
+    expect(dic.estimatedLegacyDeliveries.rows).toHaveLength(1);
+  });
+
+  it("sin promesa ni evidencia conserva «sin referencia estimada» — nunca createdAt ni cobro como sustituto", () => {
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [legacyDelivered({ promisedDate: undefined, createdAt: "2026-12-01T00:00:00.000Z" })],
+      paymentsByOrder: { o_heredado: [payment("pay_bank", 300, "2026-12-20")] },
+    }));
+    expect(dic.estimatedLegacyDeliveries.rows).toHaveLength(0);
+    expect(dic.coverage.deliveredWithoutDate).toHaveLength(1);
+  });
+
+  it("un costo desconocido en el heredado deja el costo estimado pendiente (nunca cero inventado)", () => {
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [legacyDelivered({ items: [{ lineId: "l1", productId: "p1", productName: "Aro ámbar", quantity: 2, unitPrice: 150, subtotal: 300 }] })],
+    }));
+    expect(dic.estimatedLegacyDeliveries.rows[0].salesCents).toBe(30000);
+    expect(dic.estimatedLegacyDeliveries.rows[0].costCents).toBeNull();
+    expect(dic.estimatedLegacyDeliveries.costCents).toBeNull();
+  });
+
+  it("una entrega con evidencia real NO es heredado: cuenta como venta verificada en su mes", () => {
+    const o = order({
+      id: "o_verificado",
+      orderStatus: "delivered",
+      promisedDate: "2026-12-05",
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro ámbar", quantity: 1, unitPrice: 150, subtotal: 150, cost: 80 }],
+      deliveries: [{
+        id: "d1", orderId: "o_verificado", storeId: "s1",
+        deliveredAt: "2026-12-10", recordedAt: "2026-12-10T12:00:00.000Z", by: "u1",
+        lines: [{ productId: "p1", quantity: 1 }],
+      }],
+    });
+    const dic = monthlyClose(inputs({ month: { year: 2026, month: 12 }, orders: [o] }));
+    expect(dic.salesCents).toBe(15000);
+    expect(dic.estimatedLegacyDeliveries.rows).toHaveLength(0);
+  });
+});
+
+describe("#629 r2 — resiliencia de la estimación heredada (hallazgos de revisión)", () => {
+  it("un costo NEGATIVO en datos heredados dañados no revienta el cierre: la estimación queda sin costo, el periodo sigue calculando", () => {
+    // Repro del revisor: pedido delivered sin entregas, promesa del mes y
+    // items[0].cost = -1 → orderAmountCents lanzaba RangeError y ABORTABA
+    // todo el cálculo del cierre.
+    const danado = order({
+      id: "o_danado",
+      orderStatus: "delivered",
+      promisedDate: "2026-12-05",
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 150, subtotal: 150, cost: -1 }],
+      createdAt: "2026-11-01T00:00:00.000Z",
+      updatedAt: "2026-11-01T00:00:00.000Z",
+    });
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [danado],
+    }));
+    expect(dic.estimatedLegacyDeliveries.rows).toEqual([
+      expect.objectContaining({ orderId: "o_danado", salesCents: 15000, costCents: null }),
+    ]);
+    expect(dic.estimatedLegacyDeliveries.costCents).toBeNull();
+  });
+
+  it("una fecha promesa IMPOSIBLE (2026-02-31) no se atribuye a febrero: queda sin referencia estimada", () => {
+    const imposible = order({
+      id: "o_feb31",
+      orderStatus: "delivered",
+      promisedDate: "2026-02-31",
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 150, subtotal: 150, cost: 80 }],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const feb = monthlyClose(inputs({ month: { year: 2026, month: 2 }, orders: [imposible] }));
+    expect(feb.estimatedLegacyDeliveries.rows).toHaveLength(0);
+    // El pedido no desaparece: sigue como pendiente por determinar.
+    expect(feb.coverage.deliveredWithoutDate.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
 // #631 — cobros del periodo por MEDIO: lo que Fer coteja contra su estado de
 // cuenta. Los «Fecha por confirmar» quedan fuera del cotejo, visibles.
 describe("#631 — cobros por medio para la conciliación", () => {
@@ -740,5 +853,6 @@ describe("#631 r2 — ajustes correctivos en el desglose por medio", () => {
     });
     expect(close.collectionsByMedium).toEqual({ cashCents: 300000, transferCents: 0, undatedCents: 0, adjustmentsCents: -150000 });
     expect(close.collectionsCents).toBe(150000);
+
   });
 });

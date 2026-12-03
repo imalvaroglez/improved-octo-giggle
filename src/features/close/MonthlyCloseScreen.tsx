@@ -4,6 +4,7 @@ import { navigate } from "../../lib/router";
 import {
   authorizeMonthlyClose,
   loadCloseReconciliation,
+  loadCloseAdjustmentsForStore,
   loadStoreProfitDistributions,
   loadLatestClose,
   loadOrderPaymentsDocs,
@@ -17,15 +18,17 @@ import {
   type PriorDistributionTransfer,
 } from "../../lib/collectionReconciliation";
 import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
+import type { CloseAdjustmentDoc } from "../../lib/closeAdjustments";
 import { parseAmount } from "../../lib/money";
 import { uid } from "../../lib/ids";
 import { formatDate, todayIso } from "../../lib/dates";
 import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth } from "../../lib/monthlyClose";
 import { pendingQueues, type Queue } from "../../lib/closeQueues";
-import { buildCloseSnapshot, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import { buildCloseSnapshot, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, snapshotFingerprint, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { Dialog } from "../../design-system/Dialog";
 import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact } from "../../lib/money";
+import { setReturnOrigin } from "../../lib/returnOrigin";
 import type { OrderPayment } from "../../types";
 
 // #129 (etapa de solo lectura) · #455 — composición contractual del dashboard
@@ -43,6 +46,19 @@ function cdmxCurrentMonth(): CloseMonth {
 function shiftMonth(base: CloseMonth, offset: number): CloseMonth {
   const zeroBased = base.year * 12 + (base.month - 1) + offset;
   return { year: Math.floor(zeroBased / 12), month: (zeroBased % 12) + 1 };
+}
+
+function monthOffsetForKey(key: string): number | null {
+  const match = /^(\d{4})-(\d{2})$/.exec(key);
+  if (!match) return null;
+  const current = cdmxCurrentMonth();
+  return (Number(match[1]) - current.year) * 12 + Number(match[2]) - current.month;
+}
+
+function monthLabelForKey(key: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(key);
+  if (!match) return "periodo sin determinar";
+  return `${MONTH_NAMES[Number(match[2]) - 1]} ${match[1]}`;
 }
 
 const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
@@ -187,17 +203,22 @@ function FigureDetailSheet({
  * hash feeds. Search + state/affectation filters + progressive load; the
  * counts never claim a false zero («desconocido» ≠ «no afecta»). */
 function QueueSheet({
-  open, onClose, title, queue,
+  open, onClose, title, queue, periodKey, evidenceHint,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   queue: Queue;
+  /** #629 r2: filters survive closing/reopening the SAME period's queue —
+   * the operator returns from an origin and finds her place, not row 1. */
+  periodKey: string;
+  /** #629 r2: the evidence-backed path this queue's rows resolve through. */
+  evidenceHint?: string;
 }) {
   const [query, setQuery] = useState("");
   const [affectation, setAffectation] = useState<"todas" | "desconocido">("todas");
   const [visible, setVisible] = useState(20);
-  useEffect(() => { setQuery(""); setAffectation("todas"); setVisible(20); }, [open]);
+  useEffect(() => { setQuery(""); setAffectation("todas"); setVisible(20); }, [periodKey]);
   const filtered = queue.rows.filter((row) => {
     if (affectation !== "todas" && row.affectsMonth !== affectation) return false;
     if (!query.trim()) return true;
@@ -205,18 +226,22 @@ function QueueSheet({
     return `${row.reference} ${row.customerName} ${row.productName ?? ""}`.toLowerCase().includes(needle);
   });
   return (
-    <Sheet open={open} onClose={onClose} title={title} contentClassName="max-w-2xl">
+    <Sheet open={open} onClose={onClose} title={title} contentClassName={queue.total <= 1 ? "max-w-lg" : "max-w-2xl"}>
       <p className="text-xs text-on-surface-soft">
         {queue.total} por revisar · {queue.mesDesconocido} con periodo por determinar (desconocido, no «fuera del mes»)
       </p>
-      <div className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
-        <TextField label="Buscar por folio, clienta o producto" value={query} onChange={(event) => setQuery(event.target.value)} />
-        <div className="flex items-end">
-          <Button size="sm" variant={affectation === "desconocido" ? "secondary" : "ghost"} onClick={() => setAffectation((v) => (v === "desconocido" ? "todas" : "desconocido"))}>
-            Solo por determinar
-          </Button>
+      {(queue.total > 1 || (queue.mesDesconocido > 0 && queue.mesDesconocido < queue.total)) && (
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
+          {queue.total > 1 && <TextField label="Buscar por folio, clienta o producto" value={query} onChange={(event) => setQuery(event.target.value)} />}
+          {queue.mesDesconocido > 0 && queue.mesDesconocido < queue.total && (
+            <div className="flex items-end">
+              <Button size="sm" variant={affectation === "desconocido" ? "secondary" : "ghost"} onClick={() => setAffectation((v) => (v === "desconocido" ? "todas" : "desconocido"))}>
+                Solo por determinar
+              </Button>
+            </div>
+          )}
         </div>
-      </div>
+      )}
       <div className="mt-3 space-y-2 max-h-[50vh] overflow-y-auto">
         {filtered.slice(0, visible).map((row) => (
           <div key={`${row.orderId}-${row.paymentId ?? row.reference}`} className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule/60 pb-2">
@@ -230,7 +255,10 @@ function QueueSheet({
                 {typeof row.amountCents === "number" ? ` · ${formatMoneyExact(row.amountCents / 100)}` : ""}
               </p>
             </div>
-            <Button size="sm" variant="secondary" onClick={() => navigate(row.linkPath)}>
+            <Button size="sm" variant="secondary" onClick={() => {
+              if (row.orderId && row.linkPath.startsWith("/pedidos/")) setReturnOrigin(row.orderId, "/productos/cierre");
+              navigate(row.linkPath);
+            }}>
               {row.linkPath === "/productos" ? "Ver producto" : row.linkPath.startsWith("/pedidos/") ? "Ver este pedido" : "Ver pedido"}
             </Button>
           </div>
@@ -242,11 +270,27 @@ function QueueSheet({
         )}
         {filtered.length === 0 && <p className="text-sm text-on-surface-soft">Sin registros con esos criterios.</p>}
       </div>
-      <p className="mt-3 text-xs text-ink-soft">
+      {evidenceHint && <p className="mt-3 text-xs text-ink-soft">{evidenceHint}</p>}
+      {queue.total > 1 && <p className="mt-1 text-xs text-ink-soft">
         Las correcciones se registran en la entidad de origen con evidencia; nada se inventa para «poner en verde».
-      </p>
+      </p>}
     </Sheet>
   );
+}
+
+
+// #629: the reviewed month survives the round trip to an origin and back —
+// session-scoped (a fresh session starts at the current month), never a
+// future month even if stale storage says so.
+const MONTH_OFFSET_KEY = "store-os.close.monthOffset";
+function restoredMonthOffset(): number {
+  try {
+    const raw = typeof sessionStorage === "undefined" ? null : sessionStorage.getItem(MONTH_OFFSET_KEY);
+    const value = Number(raw);
+    return Number.isSafeInteger(value) && value <= 0 ? value : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** #631: one personal card charge — date, amount, motive; stamped on add. */
@@ -326,11 +370,12 @@ function PriorTransferForm({ onAdd }: { onAdd: (transfer: PriorDistributionTrans
       {error && <p role="alert" className="text-xs text-danger sm:col-span-4">{error}</p>}
     </div>
   );
+
 }
 
 export function MonthlyCloseScreen() {
   const { state, activeStore, stateStatus, draftOwnerId } = useStore();
-  const [offset, setOffset] = useState(0);
+  const [offset, setOffset] = useState(restoredMonthOffset);
   // #456: which figure's drilldown sheet is open (null = none).
   const [detail, setDetail] = useState<null | "sales" | "costs" | "expenses" | "margin" | "result" | "collections">(null);
   // #457: which review QUEUE is open (null = none).
@@ -345,8 +390,18 @@ export function MonthlyCloseScreen() {
   // #129: a failed cobros load must SAY so — silent $0 would read as "no hay
   // cobros" and mislead the preview.
   const [paymentsFailed, setPaymentsFailed] = useState(false);
+  const [closeAdjustments, setCloseAdjustments] = useState<CloseAdjustmentDoc[]>([]);
+  const [loadingAdjustments, setLoadingAdjustments] = useState(true);
+  const [adjustmentsFailed, setAdjustmentsFailed] = useState(false);
 
   const month = useMemo(() => shiftMonth(cdmxCurrentMonth(), offset), [offset]);
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(MONTH_OFFSET_KEY, String(offset));
+    } catch {
+      // Private-mode browsers: the month simply stops persisting.
+    }
+  }, [offset]);
   const storeOrders = useMemo(
     () => state.orders.filter((order) => order.storeId === activeStore?.id),
     [state.orders, activeStore?.id]
@@ -386,6 +441,25 @@ export function MonthlyCloseScreen() {
 
   const periodKey = `${month.year}-${String(month.month).padStart(2, "0")}`;
   const activeStoreId = activeStore?.id ?? "";
+  useEffect(() => {
+    let alive = true;
+    if (!activeStoreId) {
+      setCloseAdjustments([]);
+      setLoadingAdjustments(false);
+      return;
+    }
+    setLoadingAdjustments(true);
+    setAdjustmentsFailed(false);
+    loadCloseAdjustmentsForStore(activeStoreId)
+      .then((entries) => { if (alive) setCloseAdjustments(entries); })
+      .catch(() => {
+        if (!alive) return;
+        setCloseAdjustments([]);
+        setAdjustmentsFailed(true);
+      })
+      .finally(() => { if (alive) setLoadingAdjustments(false); });
+    return () => { alive = false; };
+  }, [activeStoreId]);
   useEffect(() => {
     let alive = true;
     if (!activeStoreId) return;
@@ -466,7 +540,7 @@ export function MonthlyCloseScreen() {
 
   // #455: skeleton of stable structure while anything is still loading — a
   // dash placeholder, never a $0 with a definitive look (#406 lesson).
-  const loading = stateStatus !== "ready" || loadingPayments;
+  const loading = stateStatus !== "ready" || loadingPayments || loadingAdjustments;
   const monthName = `${MONTH_NAMES[month.month - 1]} ${month.year}`;
   const isCurrentMonth = offset === 0;
 
@@ -480,12 +554,13 @@ export function MonthlyCloseScreen() {
   });
   // Grouped pendings: one row per CAUSE with a count and a human explanation —
   // never a feed of individual hashes.
-  const pendings: Array<{ count: number; label: string; explanation: string; onOpen?: () => void }> = [];
+  const pendings: Array<{ count: number; label: string; explanation: string; actionLabel?: string; onOpen?: () => void }> = [];
   if (c.deliveredWithoutDate.length > 0) {
     pendings.push({
       count: c.deliveredWithoutDate.length,
       label: c.deliveredWithoutDate.length === 1 ? "pedido entregado sin fecha verificable" : "pedidos entregados sin fecha verificable",
       explanation: "No podemos determinar a qué mes pertenecen sus ventas.",
+      actionLabel: "Revisar pedidos",
       onOpen: () => setQueue("pedidos"),
     });
   }
@@ -494,6 +569,7 @@ export function MonthlyCloseScreen() {
       count: c.unconfirmedCollections.length,
       label: c.unconfirmedCollections.length === 1 ? "cobro sin fecha" : "cobros sin fecha",
       explanation: "No sabemos en qué periodo debe reconocerse cada entrada de dinero.",
+      actionLabel: "Revisar cobros",
       onOpen: () => setQueue("cobros"),
     });
   }
@@ -503,6 +579,7 @@ export function MonthlyCloseScreen() {
       count: pieces,
       label: pieces === 1 ? "producto vendido sin costo conocido" : "productos vendidos sin costo conocido",
       explanation: "Puede afectar la utilidad.",
+      actionLabel: "Revisar costo",
       onOpen: () => setQueue("costo"),
     });
   }
@@ -537,10 +614,18 @@ export function MonthlyCloseScreen() {
     close,
     existing: existingClose ?? undefined,
     activationDate: activeStore.createdAt?.slice(0, 10),
+    paymentsFailed,
+    adjustmentsFailed,
     // #631 r2: a saved reconciliation over OTHER sources is stale — the
     // period cannot be declared íntegro on top of a dead verification.
     reconciliationStale,
   });
+  const pendingAdjustments = closeAdjustments.filter((entry) =>
+    entry.kind === "pending" && (!entry.appliesTo || entry.appliesTo === periodKey)
+  );
+  const pendingOriginAdjustments = closeAdjustments.filter((entry) =>
+    entry.kind === "pending" && existingClose?.id === entry.originCloseId
+  );
   const isOwner = !!activeStore.ownerUid && activeStore.ownerUid === draftOwnerId;
   // Actor display: the owner reads as «la dueña» (platform users are not in
   // the store's state); any other actor keeps its UID (auditable).
@@ -628,6 +713,30 @@ export function MonthlyCloseScreen() {
               : "Este monto todavía no está autorizado para reparto."}
           </p>
         </Card>
+
+        {/* #629 (PO 30-nov): legacy delivered orders promised to THIS month —
+            their would-be figures read APART from the verified result, origin
+            «promesa». Never counted, never presented as fact. */}
+        {!loading && close.estimatedLegacyDeliveries.rows.length > 0 && (
+          <Card>
+            <p className="text-xs font-semibold tracking-wide text-on-surface-soft flex flex-wrap items-center gap-2">
+              IMPACTO ESTIMADO DE PEDIDOS HEREDADOS <Badge>Referencia: fecha prometida</Badge>
+            </p>
+            <p className="tnum text-2xl leading-tight mt-1 text-ink">
+              {close.estimatedLegacyDeliveries.salesCents === null
+                ? "ventas por confirmar"
+                : signedMoney(close.estimatedLegacyDeliveries.salesCents)}
+            </p>
+            <p className="text-sm text-on-surface-soft mt-1">
+              {close.estimatedLegacyDeliveries.rows.length === 1
+                ? "1 pedido entregado antes de la evidencia de entregas"
+                : `${close.estimatedLegacyDeliveries.rows.length} pedidos entregados antes de la evidencia de entregas`}
+              {" "}con fecha prometida en este mes. Su costo estimado:{" "}
+              {close.estimatedLegacyDeliveries.costCents === null ? "pendiente de costo" : signedMoney(close.estimatedLegacyDeliveries.costCents)}.
+              No están en el resultado verificado; con evidencia de entrega real, entrarán a su mes.
+            </p>
+          </Card>
+        )}
 
         {/* The 5-row formula — aligned, tabular, subtotals as separators. */}
         {!loading && close.salesCents === 0 && close.expensesCents === 0 && close.collectionsCents === 0 ? (
@@ -816,6 +925,12 @@ export function MonthlyCloseScreen() {
             </p>
           </Card>
         )}
+        {adjustmentsFailed && (
+          <Card className="bg-terracotta-soft/60! ring-terracotta/20">
+            <p className="text-sm font-semibold text-terracotta">No se pudieron verificar los ajustes pendientes.</p>
+            <p className="text-xs text-on-surface-soft">Vuelve a entrar antes de confirmar el cierre de este periodo.</p>
+          </Card>
+        )}
 
         {/* Grouped pendings: one row per cause. No empty warning container. */}
         {pendings.length > 0 ? (
@@ -832,7 +947,7 @@ export function MonthlyCloseScreen() {
                   </div>
                   {pending.onOpen && (
                     <Button size="sm" variant="secondary" onClick={pending.onOpen}>
-                      Revisar
+                      {pending.actionLabel ?? "Revisar"}
                     </Button>
                   )}
                 </div>
@@ -843,6 +958,34 @@ export function MonthlyCloseScreen() {
           !loading && storeOrders.length > 0 && (
             <p className="text-sm text-on-surface-soft px-1">Sin pendientes detectados para este periodo.</p>
           )
+        )}
+
+        {pendingAdjustments.length > 0 && (
+          <Card>
+            <h3 className="text-sm font-semibold text-ink">Correcciones pendientes</h3>
+            <div className="mt-2 space-y-2">
+              {pendingAdjustments.map((adjustment) => {
+                const originPeriod = /__(\d{4}-\d{2})__v\d+$/.exec(adjustment.originCloseId)?.[1];
+                const originOffset = originPeriod ? monthOffsetForKey(originPeriod) : null;
+                return (
+                  <div key={adjustment.id} className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div>
+                      <p className="text-sm text-ink">Ajuste pendiente de aplicar · {signedMoney(adjustment.differenceCents)}</p>
+                      <p className="text-xs text-on-surface-soft">
+                        {adjustment.appliesTo ? `Previsto para ${monthLabelForKey(adjustment.appliesTo)}.` : "Sin periodo de aplicación asignado."}
+                        {" "}No modifica resultados ni cierres hasta su confirmación en un periodo abierto.
+                      </p>
+                    </div>
+                    {originPeriod && originOffset !== null && (
+                      <Button size="sm" variant="secondary" onClick={() => setOffset(originOffset)}>
+                        Ver cierre de {monthLabelForKey(originPeriod)}
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
         )}
 
         {/* #458: Revisión antes de cerrar — the formal act, owner-only. */}
@@ -877,13 +1020,29 @@ export function MonthlyCloseScreen() {
             </div>
             {/* Divergence: later edits recalculate a DIFFERENT live figure —
                 visible, never silently overriding the sealed version. */}
-            {typeof existingClose.totals.operatingResultCents === "number" &&
-              existingClose.totals.operatingResultCents !== close.operatingResultCents && (
+            {(typeof existingClose.fingerprint === "string"
+              ? existingClose.fingerprint !== snapshotFingerprint(close)
+              : Object.entries({
+                  salesCents: close.salesCents,
+                  costCents: close.costCents,
+                  expensesCents: close.expensesCents,
+                  operatingResultCents: close.operatingResultCents,
+                  collectionsCents: close.collectionsCents,
+                }).some(([key, live]) => {
+                  const sealed = existingClose.totals[key as keyof typeof existingClose.totals];
+                  return typeof sealed === "number" && sealed !== live;
+                })) && (
                 <p className="text-xs text-warning mt-2">
-                  El recálculo actual ({formatMoneyExact(close.operatingResultCents / 100)}) difiere del periodo sellado:
-                  los datos cambiaron tras el cierre.
+                  Los datos actuales del periodo difieren de esta versión sellada. Revisa el impacto y registra una corrección
+                  nueva si corresponde (#202); este cierre y sus importes no se editan.
                 </p>
               )}
+            {pendingOriginAdjustments.length > 0 && (
+              <p className="text-xs text-warning mt-2">
+                {pendingOriginAdjustments.length === 1 ? "Hay una corrección" : `Hay ${pendingOriginAdjustments.length} correcciones`} pendiente(s)
+                {" "}de aplicar desde este periodo. La versión sellada sigue intacta.
+              </p>
+            )}
             <p className="text-xs text-on-surface-soft mt-1">
               Autorizado por {ownerName || "la dueña"} el {official.closedAt?.slice(0, 10)}. Los importes de esta versión son
               inmutables; correcciones posteriores generan una nueva versión (#202), nunca editan ésta.
@@ -894,16 +1053,13 @@ export function MonthlyCloseScreen() {
             <h3 className="text-sm font-semibold text-ink">Revisión antes de cerrar</h3>
             {official.state === "en_curso" ? (
               <p className="text-xs text-on-surface-soft mt-1">El mes aún no termina — un cierre sólo puede autorizarse al finalizar el periodo.</p>
+            ) : loading ? (
+              <p role="status" className="text-xs text-on-surface-soft mt-1">Revisando las fuentes del periodo. El cierre estará disponible cuando termine la carga.</p>
             ) : official.impediments.length > 0 ? (
               <div className="mt-2 space-y-1">
                 {official.impediments.map((impediment) => (
                   <div key={impediment.reason} className="flex flex-wrap items-baseline justify-between gap-2">
                     <p className="text-sm text-on-surface">· {impediment.reason}</p>
-                    {impediment.queue && (
-                      <Button size="sm" variant="ghost" className="px-0!" onClick={() => setQueue(impediment.queue!)}>
-                        Revisar {impediment.queue === "pedidos" ? "pedidos" : impediment.queue === "cobros" ? "cobros" : "costo"}
-                      </Button>
-                    )}
                   </div>
                 ))}
               </div>
@@ -1017,9 +1173,16 @@ export function MonthlyCloseScreen() {
         rows={[...close.details.sales, ...close.details.costs, ...close.details.expenses]} kindFilter
       />
       {/* #457 review queues — same task, filtered and searchable. */}
-      <QueueSheet open={queue === "pedidos"} onClose={() => setQueue(null)} title="Pedidos entregados sin fecha" queue={queues.pedidosSinFecha} />
-      <QueueSheet open={queue === "cobros"} onClose={() => setQueue(null)} title="Cobros sin fecha" queue={queues.cobrosSinFecha} />
-      <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title="Productos sin costo" queue={queues.sinCosto} />
+      <QueueSheet
+        open={queue === "pedidos"}
+        onClose={() => setQueue(null)}
+        title="Pedidos entregados sin fecha"
+        queue={queues.pedidosSinFecha}
+        periodKey={periodKey}
+        evidenceHint="Confirma qué piezas se entregaron y su fecha real (hoy o anterior) desde la consulta del pedido. Esa evidencia resuelve la excepción en su periodo."
+      />
+      <QueueSheet open={queue === "cobros"} onClose={() => setQueue(null)} title="Cobros sin fecha" queue={queues.cobrosSinFecha} periodKey={periodKey} />
+      <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title="Productos sin costo" queue={queues.sinCosto} periodKey={periodKey} />
 
       <FigureDetailSheet
         open={detail === "collections"} onClose={() => setDetail(null)}

@@ -110,6 +110,20 @@ export type MonthlyClose = {
   /** #524: sales split by channel — delivered orders vs physical points —
    * reconciling to salesCents exactly. */
   salesByChannel: Array<{ channel: "pedidos" | "puntos_fisicos"; label: string; totalCents: number }>;
+  /** #629 (PO 30-nov): the SEPARATE estimated impact of legacy delivered
+   * orders whose promised date falls in this month — a reference («promesa»),
+   * never a fabricated OrderDelivery and never part of the verified totals. */
+  estimatedLegacyDeliveries: {
+    rows: Array<{
+      orderId: string;
+      reference: string;
+      promisedDate: string;
+      salesCents: number | null;
+      costCents: number | null;
+    }>;
+    salesCents: number | null;
+    costCents: number | null;
+  };
 };
 
 export type CloseInputs = {
@@ -549,6 +563,58 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     coverage.unreadableData.length === 0 &&
     coverage.pointCortesWithoutCost.length === 0;
 
+  // #629 (PO 30-nov): legacy «Entregado» without evidence, promised to THIS
+  // month — its would-be figures read APART, origin «promesa». No delivery is
+  // fabricated; createdAt/payments are never delivery substitutes; the order
+  // stays a pending (deliveredWithoutDate) until real evidence lands.
+  const estimatedLegacy = { rows: [] as Array<{ orderId: string; reference: string; promisedDate: string; salesCents: number | null; costCents: number | null }>, salesCents: null as number | null, costCents: null as number | null };
+  for (const order of orders) {
+    if (order.storeId !== storeId) continue;
+    if ((order.deliveries ?? []).length > 0 || effectiveOrderStatus(order) !== "delivered") continue;
+    if (typeof order.promisedDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(order.promisedDate)) continue;
+    // #629 r2 (revisión, menor): a promise must be a REAL calendar date —
+    // «2026-02-31» is not February evidence; the order stays a pending.
+    {
+      const [year, month, day] = order.promisedDate.split("-").map(Number);
+      const calendar = new Date(Date.UTC(year, month - 1, day));
+      if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) continue;
+    }
+    if (cdmxMonthKey(order.promisedDate) !== monthKey) continue;
+    const items = orderItems(order);
+    let sales: number | null = 0;
+    let cost: number | null = 0;
+    for (const item of items) {
+      // #629 r2 (revisión, importante): damaged legacy figures must degrade
+      // the ESTIMATE, never abort the whole close — a negative price/cost
+      // fails orderAmountCents with RangeError and took the screen down.
+      if (typeof item.unitPrice !== "number" || !Number.isFinite(item.unitPrice) || item.unitPrice < 0 || !Number.isInteger(item.quantity) || item.quantity <= 0) {
+        sales = null;
+        continue;
+      }
+      if (sales !== null) sales += orderAmountCents(item.unitPrice, item.quantity);
+      if (cost !== null && typeof item.cost === "number" && Number.isFinite(item.cost) && item.cost >= 0) {
+        cost += orderAmountCents(item.cost, item.quantity);
+      } else {
+        cost = null;
+      }
+    }
+    estimatedLegacy.rows.push({
+      orderId: order.id,
+      reference: orderReference(order),
+      promisedDate: order.promisedDate,
+      salesCents: sales,
+      costCents: cost,
+    });
+  }
+  if (estimatedLegacy.rows.length > 0) {
+    estimatedLegacy.salesCents = estimatedLegacy.rows.every((row) => row.salesCents !== null)
+      ? estimatedLegacy.rows.reduce((sum, row) => sum + (row.salesCents ?? 0), 0)
+      : null;
+    estimatedLegacy.costCents = estimatedLegacy.rows.every((row) => row.costCents !== null)
+      ? estimatedLegacy.rows.reduce((sum, row) => sum + (row.costCents ?? 0), 0)
+      : null;
+  }
+
   return {
     month,
     monthLabel: `${MONTH_NAMES[month.month - 1]} ${month.year}`,
@@ -568,6 +634,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       count: bucket.count,
     })),
     costCoverage: { partialByMissingCost: coverage.linesWithoutCost.length > 0 || coverage.pointCortesWithoutCost.length > 0 },
+    estimatedLegacyDeliveries: estimatedLegacy,
     collectionsByMedium: { cashCents: cashCollectionsCents, transferCents: transferCollectionsCents, undatedCents: undatedCollectionsCents, adjustmentsCents: adjustmentsWithoutMediumCents },
     salesByChannel: [
       { channel: "pedidos", label: "Pedidos entregados", totalCents: salesCents - pointSalesCents },
