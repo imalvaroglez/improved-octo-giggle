@@ -59,7 +59,7 @@ del runbook Sev-1).
 
 ## Qué NO hace la ventana
 
-- No toca issues ni el tablero: el cierre `Por liberar → Hecho` lo reconcilia
+- No toca issues ni el tablero: el cierre `Por liberar → Done` lo reconcilia
   la sesión ejecutora tras leer el resultado y el tag, con evidencia.
 - No construye desde ramas arbitrarias (solo SHAs de `main`).
 - No escribe datos/seeds productivos; no crea versiones vacías.
@@ -79,7 +79,7 @@ del runbook Sev-1).
 
 ## Primera vez / adopción
 
-1. Mergear este workflow con sus dos revisiones.
+1. Integrar el workflow tras la aprobación de Testing independiente y CI completo en verde.
 2. **Dry-run**: Actions → `release-window` → Run workflow → `dry_run=true`.
    Debe imprimir candidato+versión y "NO se despachó nada".
 3. **Ventana manual real** (bautismo): Run workflow sin dry_run con un
