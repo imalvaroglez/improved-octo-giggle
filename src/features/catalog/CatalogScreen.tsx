@@ -15,6 +15,7 @@ import {
   DropdownSeparator,
   IconButton,
   SelectField,
+  TextField,
   Dialog,
   StatRow,
   useToast,
@@ -24,7 +25,7 @@ import { productCreationDefaults } from "./productDefaults";
 import { CATEGORY_LABELS } from "../../lib/labels";
 import { productsForStore, activeCategoriesForStore } from "../../lib/selectors";
 import { committedBreakdownForProduct, committedForProduct, stockAlertLevel, stockAlertText } from "../../lib/inventory";
-import { isVariantProduct, totalStock } from "../../lib/variants";
+import { isVariantProduct, totalStock, variantSku } from "../../lib/variants";
 import { defaultTier, tiersForStore } from "../../lib/pricing";
 import type { PriceTierDef } from "../../types";
 import { navigate } from "../../lib/router";
@@ -60,15 +61,42 @@ function statusTone(p: Product): StatusTone {
   return "success";
 }
 
-type SortKey = "createdAt" | "name" | "price" | "stock";
+type SortKey = "createdAt" | "name" | "price" | "stock" | "committed" | "physical";
+type StockFilter = "all" | "positive" | "zero" | "negative" | "missing";
+type ChoiceFilter = "all" | "yes" | "no";
+type CatalogFilters = {
+  sortKey: SortKey;
+  sortDesc: boolean;
+  categoryFilter: string;
+  restockOnly: boolean;
+  search: string;
+  availableFilter: StockFilter;
+  committedFilter: StockFilter;
+  physicalFilter: StockFilter;
+  statusFilter: "all" | "published" | "draft" | "archived";
+  featuredFilter: ChoiceFilter;
+  newFilter: ChoiceFilter;
+  variantFilter: string;
+  priceMin: string;
+  priceMax: string;
+};
+const STOCK_FILTER_OPTIONS = [
+  { value: "all", label: "Cualquier existencia" },
+  { value: "positive", label: "Mayor que cero" },
+  { value: "zero", label: "En cero" },
+  { value: "negative", label: "Negativa" },
+  { value: "missing", label: "Sin dato" },
+] as const;
 
-// Natural direction per key: Fecha desc (recientes), Nombre asc, Precio asc,
-// Stock asc. Ties always resolve by name ("es" collation, ascending).
+// Natural direction per key: Fecha desc (recientes), Nombre/Precio/Disponible/Físico asc,
+// Comprometido desc. Ties always resolve by name ("es" collation, ascending).
 const SORT_DEFAULTS: Record<SortKey, { desc: boolean; label: string }> = {
   createdAt: { desc: true, label: "Fecha" },
   name: { desc: false, label: "Nombre" },
   price: { desc: false, label: "Precio" },
-  stock: { desc: false, label: "Stock" },
+  stock: { desc: false, label: "Disponible" },
+  committed: { desc: true, label: "Comprometido" },
+  physical: { desc: false, label: "Físico" },
 };
 
 function compareBy(key: SortKey, a: Product, b: Product, defaultTierId: string): number {
@@ -85,11 +113,38 @@ function compareBy(key: SortKey, a: Product, b: Product, defaultTierId: string):
     case "stock":
       // #365: same aggregate as the alert/badges (totalStock) — the erased
       // design-level field sank color designs below every tracked product.
-      return (totalStock(a) ?? Infinity) - (totalStock(b) ?? Infinity);
+      return compareNullable(totalStock(a), totalStock(b));
+    case "committed":
+    case "physical":
+      return 0;
     case "createdAt":
       // ISO timestamps sort lexicographically.
       return a.createdAt.localeCompare(b.createdAt);
   }
+}
+
+function compareNullable(left: number | null, right: number | null): number {
+  if (left === null) return right === null ? 0 : 1;
+  if (right === null) return -1;
+  return left - right;
+}
+
+function normalizeSearch(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("es-MX").trim();
+}
+
+function matchesStock(value: number | null, filter: StockFilter): boolean {
+  if (filter === "all") return true;
+  if (value === null || !Number.isFinite(value)) return filter === "missing";
+  if (filter === "positive") return value > 0;
+  if (filter === "zero") return value === 0;
+  if (filter === "negative") return value < 0;
+  return false;
+}
+
+function matchesChoice(value: boolean | undefined, filter: ChoiceFilter): boolean {
+  if (filter === "all") return true;
+  return filter === "yes" ? value === true : value !== true;
 }
 
 function ProductCard({
@@ -164,6 +219,16 @@ function ProductCard({
             </div>
           </div>
           <p className="text-xs text-ink-soft">{CATEGORY_LABELS[product.category]}</p>
+          {(product.sku || product.variants?.length) && (
+            <p className="text-xs text-on-surface-soft">
+              {product.sku && <>Clave: {product.sku}</>}
+              {product.sku && product.variants?.length ? " · " : ""}
+              {product.variants?.map((variant) => {
+                const variantKey = variantSku(product.sku, variant);
+                return `${variant.color}${variantKey ? ` · ${variantKey}` : ""}`;
+              }).join(", ")}
+            </p>
+          )}
 
           {isTiered ? (
             <>
@@ -311,9 +376,12 @@ export function CatalogScreen() {
   // #463: the product whose committed pieces are being reconciled.
   const [committedFor, setCommittedFor] = useState<Product | null>(null);
   // #233: keep sort/filter/scroll when returning from a product's editor.
-  const { filters, setFilters, restoreScroll } = useListRestore(`products:${activeStore?.id ?? ""}:${activeStore?.type ?? ""}`, {
-    sortKey: "createdAt" as SortKey, sortDesc: true as boolean, categoryFilter: "", restockOnly: false as boolean,
+  const { filters, setFilters, restoreScroll } = useListRestore<CatalogFilters>(`products:${activeStore?.id ?? ""}:${activeStore?.type ?? ""}`, {
+    sortKey: "createdAt", sortDesc: true, categoryFilter: "", restockOnly: false,
+    search: "", availableFilter: "all", committedFilter: "all", physicalFilter: "all",
+    statusFilter: "all", featuredFilter: "all", newFilter: "all", variantFilter: "", priceMin: "", priceMax: "",
   });
+  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
   useEffect(() => {
     restoreScroll();
   }, [restoreScroll]);
@@ -321,17 +389,20 @@ export function CatalogScreen() {
   const sortDesc = filters.sortDesc;
   const categoryFilter = filters.categoryFilter;
   const restockOnly = filters.restockOnly;
-  const setSortKey = (next: SortKey) => setFilters((p) => ({ ...p, sortKey: next }));
-  const setSortDesc = (next: boolean) => setFilters((p) => ({ ...p, sortDesc: next }));
-  const setCategoryFilter = (next: string) => setFilters((p) => ({ ...p, categoryFilter: next }));
-  const setRestockOnly = (next: boolean) => setFilters((p) => ({ ...p, restockOnly: next }));
+  const search = filters.search;
+  const setFilter = <K extends keyof CatalogFilters>(key: K, value: CatalogFilters[K]) =>
+    setFilters((previous) => ({ ...previous, [key]: value }));
+  const setSortKey = (next: SortKey) => setFilter("sortKey", next);
+  const setSortDesc = (next: boolean) => setFilter("sortDesc", next);
+  const setCategoryFilter = (next: string) => setFilter("categoryFilter", next);
+  const setRestockOnly = (next: boolean) => setFilter("restockOnly", next);
 
 
   if (!activeStore) return null;
   const isTiered = activeStore.type === "inventory_tiered";
   // The store type can change while the screen stays mounted (Administrar →
   // tipo); drop a stale stock sort so the select never points at a missing option.
-  const effectiveSortKey: SortKey = sortKey === "stock" && !isTiered ? "createdAt" : sortKey;
+  const effectiveSortKey: SortKey = (sortKey === "stock" || sortKey === "committed" || sortKey === "physical") && !isTiered ? "createdAt" : sortKey;
   const defaultId = defaultTier(activeStore)?.id ?? "t_retail";
   const products = productsForStore(state.products, activeStore.id);
   const categories = activeCategoriesForStore(state.categories, activeStore.id);
@@ -342,18 +413,69 @@ export function CatalogScreen() {
   // (stockAlertLevel — the saved threshold or the conservative default);
   // a hand-rolled lowStockAt-only check undercounted products without an
   // explicit threshold and disagreed with the number that sent Fer here.
-  const filtered = products.filter((product) =>
-    (!categoryFilter || (product.categoryIds ?? []).includes(categoryFilter)) &&
-    (!isTiered || !restockOnly || stockAlertLevel(product) !== null)
-  );
+  const committedByProduct = new Map(products.map((product) => [
+    product.id,
+    committedForProduct(state.orders, activeStore.id, product.id),
+  ]));
+  const normalizedQuery = normalizeSearch(search);
+  const filtered = products.filter((product) => {
+    const committed = committedByProduct.get(product.id) ?? 0;
+    const available = totalStock(product);
+    const physical = available === null ? null : available + committed;
+    const terms = [product.name, product.sku, ...(product.variants ?? []).flatMap((variant) => [variant.color, variant.sku, variant.skuSuffix])];
+    const searchable = normalizeSearch(terms.filter(Boolean).join(" "));
+    const price = publicPrice(product, defaultId);
+    const minPrice = filters.priceMin.trim() === "" ? null : Number(filters.priceMin);
+    const maxPrice = filters.priceMax.trim() === "" ? null : Number(filters.priceMax);
+    const status = product.status ?? "published";
+    const normalizedVariantQuery = normalizeSearch(filters.variantFilter);
+    const variantMatch = !normalizedVariantQuery || (product.variants ?? []).some((variant) =>
+      normalizeSearch(`${variant.color} ${variant.sku ?? ""} ${variant.skuSuffix ?? ""}`).includes(normalizedVariantQuery)
+    );
+    return (!normalizedQuery || searchable.includes(normalizedQuery)) &&
+      (!categoryFilter || (product.categoryIds ?? []).includes(categoryFilter)) &&
+      (!isTiered || !restockOnly || stockAlertLevel(product) !== null) &&
+      (!isTiered || matchesStock(available, filters.availableFilter)) &&
+      (!isTiered || matchesStock(committed, filters.committedFilter)) &&
+      (!isTiered || matchesStock(physical, filters.physicalFilter)) &&
+      (filters.statusFilter === "all" || status === filters.statusFilter) &&
+      matchesChoice(product.isFeatured, filters.featuredFilter) &&
+      matchesChoice(product.isNew, filters.newFilter) && variantMatch &&
+      (minPrice === null || (price != null && price >= minPrice)) &&
+      (maxPrice === null || (price != null && price <= maxPrice));
+  });
   const sorted = [...filtered].sort((a, b) => {
-    const cmp = compareBy(effectiveSortKey, a, b, defaultId);
+    const committedA = committedByProduct.get(a.id) ?? 0;
+    const committedB = committedByProduct.get(b.id) ?? 0;
+    const availableA = totalStock(a);
+    const availableB = totalStock(b);
+    const cmp = effectiveSortKey === "committed"
+      ? committedA - committedB
+      : effectiveSortKey === "physical"
+        ? compareNullable(availableA === null ? null : availableA + committedA, availableB === null ? null : availableB + committedB)
+        : compareBy(effectiveSortKey, a, b, defaultId);
     if (cmp !== 0) return sortDesc ? -cmp : cmp;
     return a.name.localeCompare(b.name, "es");
   });
-  const filterActive = categoryFilter !== "" || (isTiered && restockOnly);
+  const filterActive = search.trim() !== "" || categoryFilter !== "" || (isTiered && (restockOnly || filters.availableFilter !== "all" || filters.committedFilter !== "all" || filters.physicalFilter !== "all")) || filters.statusFilter !== "all" || filters.featuredFilter !== "all" || filters.newFilter !== "all" || filters.variantFilter.trim() !== "" || filters.priceMin !== "" || filters.priceMax !== "";
+  const advancedFilterCount = [filters.committedFilter !== "all", filters.physicalFilter !== "all", filters.statusFilter !== "all", filters.featuredFilter !== "all", filters.newFilter !== "all", filters.variantFilter.trim() !== "", filters.priceMin !== "", filters.priceMax !== ""].filter(Boolean).length;
+  const stockFilterLabel = (filter: StockFilter) => STOCK_FILTER_OPTIONS.find((option) => option.value === filter)?.label;
+  const activeFilterLabels = [
+    search.trim() ? `Buscar: ${search.trim()}` : "",
+    categoryFilter ? `Categoría: ${categories.find((category) => category.id === categoryFilter)?.name ?? "seleccionada"}` : "",
+    isTiered && filters.availableFilter !== "all" ? `Disponible: ${stockFilterLabel(filters.availableFilter)}` : "",
+    isTiered && filters.committedFilter !== "all" ? `Comprometido: ${stockFilterLabel(filters.committedFilter)}` : "",
+    isTiered && filters.physicalFilter !== "all" ? `Físico: ${stockFilterLabel(filters.physicalFilter)}` : "",
+    isTiered && restockOnly ? "Por surtir" : "",
+    filters.statusFilter !== "all" ? `Publicación: ${{ published: "Publicado", draft: "Borrador", archived: "Archivado" }[filters.statusFilter]}` : "",
+    filters.featuredFilter !== "all" ? `Destacado: ${filters.featuredFilter === "yes" ? "Sí" : "No"}` : "",
+    filters.newFilter !== "all" ? `Nuevo: ${filters.newFilter === "yes" ? "Sí" : "No"}` : "",
+    filters.variantFilter.trim() ? `Variante: ${filters.variantFilter.trim()}` : "",
+    filters.priceMin !== "" ? `Desde ${filters.priceMin}` : "",
+    filters.priceMax !== "" ? `Hasta ${filters.priceMax}` : "",
+  ].filter(Boolean);
   const sortOptions = (Object.keys(SORT_DEFAULTS) as SortKey[])
-    .filter((k) => k !== "stock" || isTiered)
+    .filter((k) => (k !== "stock" || isTiered) && ((k !== "committed" && k !== "physical") || isTiered))
     .map((k) => ({ value: k, label: SORT_DEFAULTS[k].label }));
 
   const changeSort = (next: SortKey) => {
@@ -396,8 +518,19 @@ export function CatalogScreen() {
       />
 
       {products.length > 0 && (
-        <div className="flex items-end gap-2 overflow-x-auto pb-1 mb-5">
-          <div className="w-36 shrink-0">
+        <div className="mb-5 space-y-2">
+          <div className="w-full">
+            <TextField
+              label="Buscar productos"
+              type="search"
+              value={search}
+              onChange={(event) => setFilter("search", event.target.value)}
+              placeholder="Nombre o clave"
+              autoComplete="off"
+            />
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="w-[calc(50%-0.25rem)] min-w-36 sm:w-48 sm:min-w-0 sm:flex-1">
             <SelectField
               label="Categoría"
               value={categoryFilter}
@@ -408,7 +541,15 @@ export function CatalogScreen() {
               ]}
             />
           </div>
-          <div className="w-36 shrink-0">
+          {isTiered && <div className="w-[calc(50%-0.25rem)] min-w-36 sm:w-48 sm:min-w-0 sm:flex-1">
+            <SelectField
+              label="Disponible"
+              value={filters.availableFilter}
+              onChange={(value) => setFilter("availableFilter", value as StockFilter)}
+              options={STOCK_FILTER_OPTIONS.map((option) => ({ value: option.value, label: option.value === "all" ? "Cualquier cantidad" : option.label }))}
+            />
+          </div>}
+          <div className="w-[calc(50%-0.25rem)] min-w-36 sm:w-48 sm:min-w-0 sm:flex-1">
             <SelectField
               label="Ordenar por"
               value={effectiveSortKey}
@@ -426,6 +567,9 @@ export function CatalogScreen() {
               Por surtir
             </Button>
           )}
+          <Button variant="secondary" size="sm" aria-expanded={advancedFiltersOpen} onClick={() => setAdvancedFiltersOpen(true)}>
+            Más filtros{advancedFilterCount ? ` (${advancedFilterCount})` : ""}
+          </Button>
           <IconButton
             variant="secondary"
             aria-label={sortDesc ? "Orden descendente" : "Orden ascendente"}
@@ -434,10 +578,21 @@ export function CatalogScreen() {
             {sortDesc ? "↓" : "↑"}
           </IconButton>
           {filterActive && (
-            <Button variant="ghost" size="sm" onClick={() => { setCategoryFilter(""); setRestockOnly(false); }}>
+            <Button variant="ghost" size="sm" aria-label="Limpiar filtros" onClick={() => setFilters({
+              ...filters, categoryFilter: "", restockOnly: false, search: "", availableFilter: "all",
+              committedFilter: "all", physicalFilter: "all", statusFilter: "all", featuredFilter: "all",
+              newFilter: "all", variantFilter: "", priceMin: "", priceMax: "",
+            })}>
               Limpiar
             </Button>
           )}
+          </div>
+          {filterActive && <p className="text-sm text-on-surface-soft" aria-live="polite">
+            {filtered.length} de {products.length} productos
+          </p>}
+          {filterActive && <div className="flex flex-wrap gap-1" aria-label="Filtros activos">
+            {activeFilterLabels.map((label) => <Badge key={label} tone="neutral">{label}</Badge>)}
+          </div>}
         </div>
       )}
 
@@ -450,7 +605,7 @@ export function CatalogScreen() {
       ) : filtered.length === 0 ? (
         <EmptyState
           title="Sin resultados"
-          subtitle="Ningún producto en esta categoría."
+          subtitle={search.trim() ? "Prueba otra palabra o clave." : categoryFilter ? "Ningún producto en esta categoría." : "Prueba cambiar los filtros."}
           icon={<div className="text-6xl">🔍</div>}
         />
       ) : (
@@ -482,6 +637,24 @@ export function CatalogScreen() {
           ))}
         </div>
       )}
+
+      <Sheet open={advancedFiltersOpen} onClose={() => setAdvancedFiltersOpen(false)} title="Más filtros" contentClassName="space-y-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {isTiered && <>
+            <SelectField label="Comprometido" value={filters.committedFilter} onChange={(value) => setFilter("committedFilter", value as StockFilter)} options={STOCK_FILTER_OPTIONS as unknown as { value: StockFilter; label: string }[]} />
+            <SelectField label="Físico" value={filters.physicalFilter} onChange={(value) => setFilter("physicalFilter", value as StockFilter)} options={STOCK_FILTER_OPTIONS as unknown as { value: StockFilter; label: string }[]} />
+          </>}
+          <SelectField label="Publicación" value={filters.statusFilter} onChange={(value) => setFilter("statusFilter", value as CatalogFilters["statusFilter"])} options={[{ value: "all", label: "Cualquier estado" }, { value: "published", label: "Publicado" }, { value: "draft", label: "Borrador" }, { value: "archived", label: "Archivado" }]} />
+          <SelectField label="Destacado" value={filters.featuredFilter} onChange={(value) => setFilter("featuredFilter", value as ChoiceFilter)} options={[{ value: "all", label: "Todos" }, { value: "yes", label: "Sí" }, { value: "no", label: "No" }]} />
+          <SelectField label="Nuevo" value={filters.newFilter} onChange={(value) => setFilter("newFilter", value as ChoiceFilter)} options={[{ value: "all", label: "Todos" }, { value: "yes", label: "Sí" }, { value: "no", label: "No" }]} />
+          <TextField label="Color o clave de variante" value={filters.variantFilter} onChange={(event) => setFilter("variantFilter", event.target.value)} placeholder="Ej. dorado o ANI-01-D" />
+          <TextField label="Precio desde" type="number" min="0" step="0.01" inputMode="decimal" value={filters.priceMin} onChange={(event) => setFilter("priceMin", event.target.value)} />
+          <TextField label="Precio hasta" type="number" min="0" step="0.01" inputMode="decimal" value={filters.priceMax} onChange={(event) => setFilter("priceMax", event.target.value)} />
+        </div>
+        <div className="flex justify-end">
+          <Button onClick={() => setAdvancedFiltersOpen(false)}>Ver {filtered.length} productos</Button>
+        </div>
+      </Sheet>
 
       {committedFor && activeStore && (
         <CommittedSheet

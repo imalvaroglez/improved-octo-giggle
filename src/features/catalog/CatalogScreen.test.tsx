@@ -139,6 +139,95 @@ afterEach(() => {
 });
 
 describe("CatalogScreen filtro por categoría real", () => {
+  it("combina búsqueda sin acentos, categoría y disponibilidad, y Limpiar restaura el catálogo", async () => {
+    const state = sortFilterState();
+    state.products[0] = { ...state.products[0], name: "Anillo Corazón", sku: "ANI-01" };
+    state.products[1] = { ...state.products[1], name: "Anillo corazon plata", sku: "ANI-02" };
+    const view = await renderCatalog(state);
+    const names = () => Array.from(view.container.querySelectorAll("h3")).map((h) => h.textContent ?? "");
+
+    fireEvent.change(screen.getByLabelText("Buscar productos"), { target: { value: "corazon" } });
+    changeSelect("Categoría", CAT_ANILLOS);
+    changeSelect("Disponible", "positive");
+
+    await waitFor(() => expect(names()).toEqual(["Anillo Corazón"]));
+    expect(screen.getByText(/1 de 3 productos/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Limpiar filtros" }));
+    await waitFor(() => expect(names()).toHaveLength(3));
+  });
+
+  it("distingue existencia en cero, negativa y sin dato al filtrar", async () => {
+    const state = sortFilterState();
+    state.products.push(tieredProduct({ id: "p4", name: "Anillo sin dato", quantityOnHand: undefined }));
+    const view = await renderCatalog(state);
+    const names = () => Array.from(view.container.querySelectorAll("h3")).map((h) => h.textContent ?? "");
+
+    changeSelect("Disponible", "zero");
+    await waitFor(() => expect(names()).toEqual(["anillo perla"]));
+    changeSelect("Disponible", "negative");
+    await waitFor(() => expect(names()).toEqual(["Aretes Luna"]));
+    changeSelect("Disponible", "missing");
+    await waitFor(() => expect(names()).toEqual(["Anillo sin dato"]));
+  });
+
+  it("combina estado de publicación y rango de precio en filtros avanzados", async () => {
+    const state = sortFilterState();
+    state.products[0] = { ...state.products[0], status: "published", price: 320 };
+    state.products[1] = { ...state.products[1], status: "published", price: 150 };
+    state.products[2] = { ...state.products[2], status: "archived", price: 500 };
+    const view = await renderCatalog(state);
+    const names = () => Array.from(view.container.querySelectorAll("h3")).map((h) => h.textContent ?? "");
+
+    fireEvent.click(screen.getByRole("button", { name: "Más filtros" }));
+    changeSelect("Publicación", "published");
+    fireEvent.change(screen.getByLabelText("Precio desde"), { target: { value: "200" } });
+    await waitFor(() => expect(names()).toEqual(["Anillo Blossom"]));
+    fireEvent.click(screen.getByRole("button", { name: "Ver 1 productos" }));
+    expect(screen.queryByRole("dialog", { name: "Más filtros" })).toBeNull();
+  });
+
+  it("encuentra la clave de color y deja visible el color de la variante en el resultado", async () => {
+    const state = sortFilterState();
+    state.products[0] = {
+      ...state.products[0],
+      sku: "ANI",
+      variants: [{ ...variant("v1", "Dóral", 3), sku: "ANI-D" }],
+    };
+    const view = await renderCatalog(state);
+
+    fireEvent.change(screen.getByLabelText("Buscar productos"), { target: { value: "ani-d" } });
+    await waitFor(() => expect(cardNames()).toEqual(["Anillo Blossom"]));
+    expect(view.container.textContent).toContain("Dóral");
+    expect(view.container.textContent).toContain("ANI-D");
+  });
+
+  it("filtra disponible, comprometido y físico con las mismas reservas que muestra la ficha", async () => {
+    const state = sortFilterState();
+    state.products[0] = { ...state.products[0], quantityOnHand: 0 };
+    state.products[1] = { ...state.products[1], quantityOnHand: 4 };
+    const now = "2026-11-10T10:00:00.000Z";
+    state.orders = [
+      { id: "order_p1", storeId: OLIVIA, items: [{ lineId: "l1", productId: "p1", productName: "Anillo Blossom", quantity: 2, unitPrice: 300, subtotal: 600 }], deposit: 0, orderStatus: "confirmed", paymentStatus: "unpaid", schemaVersion: 2, createdAt: now, updatedAt: now },
+      { id: "order_p2", storeId: OLIVIA, items: [{ lineId: "l2", productId: "p2", productName: "anillo perla", quantity: 1, unitPrice: 300, subtotal: 300 }], deposit: 0, orderStatus: "confirmed", paymentStatus: "unpaid", schemaVersion: 2, createdAt: now, updatedAt: now },
+    ] as never;
+    const view = await renderCatalog(state);
+    const names = () => Array.from(view.container.querySelectorAll("h3")).map((h) => h.textContent ?? "");
+
+    changeSelect("Ordenar por", "committed");
+    await waitFor(() => expect(names()).toEqual(["Anillo Blossom", "anillo perla", "Aretes Luna"]));
+    changeSelect("Ordenar por", "physical");
+    await waitFor(() => expect(names()).toEqual(["Aretes Luna", "Anillo Blossom", "anillo perla"]));
+
+    fireEvent.click(screen.getByRole("button", { name: "Más filtros" }));
+    changeSelect("Comprometido", "positive");
+    await waitFor(() => expect(names()).toHaveLength(2));
+    changeSelect("Físico", "positive");
+    await waitFor(() => expect(names()).toEqual(["Anillo Blossom", "anillo perla"]));
+    changeSelect("Comprometido", "all");
+    changeSelect("Físico", "negative");
+    await waitFor(() => expect(names()).toEqual(["Aretes Luna"]));
+  });
+
   it("filtra por categoría activa, muestra 'N de M piezas' y Limpiar restaura", async () => {
     // #346: queries scoped to THIS render's container (the #291 technique) so
     // only this screen's own grid can satisfy or defeat the assertion.

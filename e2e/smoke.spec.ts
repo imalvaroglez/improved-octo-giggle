@@ -1,5 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
-import { loginAsFirstAdmin, gotoSantiHome, openCatalog, gotoClean, writeEmulatorDoc } from "./helpers";
+import { adminToken, FIRESTORE_REST, PROJECT, toFields, loginAsFirstAdmin, gotoSantiHome, openCatalog, gotoClean, switchToStore, writeEmulatorDoc } from "./helpers";
 
 // Real end-to-end smoke against the Firebase Emulator. Firebase Auth persists to
 // indexedDB, which Playwright's storageState does NOT capture — so the session
@@ -156,6 +156,53 @@ test("order editor uses styled pickers and strict numeric fields", async ({ shar
   const deposit = page.getByLabel("Anticipo");
   await deposit.fill("1000x.5");
   await expect(deposit).toHaveValue("1000.5");
+});
+
+test("catalog filters search 300 synthetic products by key without horizontal overflow", async ({ sharedPage: page }) => {
+  await gotoSantiHome(page);
+  await switchToStore(page, "Joyería");
+  await openCatalog(page);
+
+  const auth = await adminToken("admin@store.os", "password123");
+  const writes = Array.from({ length: 300 }, (_, index) => {
+    const suffix = String(index).padStart(3, "0");
+    return {
+      update: {
+        name: `projects/${PROJECT}/databases/(default)/documents/products/filter_volume_${suffix}`,
+        fields: toFields({
+          id: `filter_volume_${suffix}`,
+          storeId: "store_joyeria",
+          name: `Muestra de filtro ${suffix}`,
+          sku: `FILTRO-${suffix}`,
+          category: "jewelry",
+          status: "draft",
+          isPublic: false,
+          prices: { retail: 100 + index },
+          quantityOnHand: index % 5,
+          createdAt: "2026-12-02T12:00:00.000Z",
+          updatedAt: "2026-12-02T12:00:00.000Z",
+        }),
+      },
+    };
+  });
+  const seeded = await fetch(`${FIRESTORE_REST}:commit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.token}` },
+    body: JSON.stringify({ writes }),
+  });
+  expect(seeded.ok).toBe(true);
+  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(300, { timeout: 20000 });
+
+  await page.getByRole("searchbox", { name: "Buscar productos" }).fill("filtro-299");
+  await expect(page.getByRole("heading", { name: "Muestra de filtro 299", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(1);
+  await page.getByRole("combobox", { name: "Disponible" }).selectOption("positive");
+  await expect(page.getByRole("heading", { name: "Muestra de filtro 299", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Limpiar filtros" }).click();
+  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(300, { timeout: 20000 });
+
+  const widths = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
+  expect(widths.document).toBeLessThanOrEqual(widths.viewport);
 });
 
 test("inline customer creation keeps the order draft", async ({ sharedPage: page }) => {
