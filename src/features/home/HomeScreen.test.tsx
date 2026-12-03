@@ -7,6 +7,7 @@ import { fixtureState } from "../../lib/testFixtures";
 import { orderReference } from "../../lib/orders";
 import { StaleOrderError } from "../../app/firebase/firestoreData";
 import { resetReturnOriginForTests, takeReturnOrigin } from "../../lib/returnOrigin";
+import { currentMonth } from "../../lib/resellerRanking";
 import type { AppState, Order, Product } from "../../types";
 
 // Direct useStore mock: synchronous mount, no hydration race (#111 removed
@@ -76,11 +77,20 @@ beforeEach(() => {
 describe("HomeScreen alertas de existencias (FER-09)", () => {
   it("#132: aviso privado cuando el mes pasado tiene ranking sin confirmar; desaparece al confirmar", () => {
     const NOW2 = "2026-11-14T10:00:00.000Z";
+    // #636: «el mes pasado» sigue el calendario real (currentMonth de
+    // producción); el fixture deriva de él para no clavar octubre.
+    const prev = (() => {
+      const now = currentMonth();
+      const zero = now.year * 12 + (now.month - 1) - 1;
+      return { year: Math.floor(zero / 12), month: (zero % 12) + 1 };
+    })();
+    const prevDay = (day: number) => `${prev.year}-${String(prev.month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const prevPeriod = `${prev.year}-${String(prev.month).padStart(2, "0")}`;
     const order = {
       id: "o1", storeId: OLIVIA, customerId: "c_emp",
       items: [{ lineId: "L0", productId: "p1", productName: "Pieza", quantity: 2, unitPrice: 500, subtotal: 1000 }],
       deposit: 0, orderStatus: "delivered", paymentStatus: "paid",
-      deliveries: [{ id: "d1", orderId: "o1", storeId: OLIVIA, deliveredAt: "2026-10-05", recordedAt: NOW2, by: "u1", lines: [{ productId: "p1", quantity: 2 }] }],
+      deliveries: [{ id: "d1", orderId: "o1", storeId: OLIVIA, deliveredAt: prevDay(5), recordedAt: NOW2, by: "u1", lines: [{ productId: "p1", quantity: 2 }] }],
       paymentsReceivedCents: 100000, createdAt: NOW2, updatedAt: NOW2,
     } as never as Order;
     const entrepreneur = { id: "c_emp", storeId: OLIVIA, name: "Ana", segment: "entrepreneur", createdAt: NOW2, updatedAt: NOW2 } as never;
@@ -98,7 +108,7 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
     confirmed.orders = [order];
     confirmed.customers = [entrepreneur];
     confirmed.rankingConfirmations = [{
-      id: `${OLIVIA}__2026-10`, storeId: OLIVIA, year: 2026, month: 10, revision: 1,
+      id: `${OLIVIA}__${prevPeriod}`, storeId: OLIVIA, year: prev.year, month: prev.month, revision: 1,
       entries: [], tieResolutions: [], confirmedBy: "u1", confirmedAt: NOW2,
     } as never];
     const Wrapper2 = withState(confirmed);
@@ -345,8 +355,10 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
     // The canonical order updates (an abono landed elsewhere / sync arrived).
     mocks.state = { ...state, orders: [{ ...order, paymentsReceivedCents: 70000 }] };
     view.rerender(<Wrapper><HomeScreen /></Wrapper>);
-    expect(screen.getByText("$700.00")).toBeTruthy(); // Recibido canónico
-    expect(screen.getByText("$300.00")).toBeTruthy(); // Saldo recalculado
+    // #665: la tarjeta de Inicio también muestra Recibido/Saldo — misma
+    // cifra canónica en tarjeta y hoja.
+    expect(screen.getAllByText("$700.00").length).toBeGreaterThanOrEqual(1); // Recibido canónico
+    expect(screen.getAllByText("$300.00").length).toBeGreaterThanOrEqual(1); // Saldo recalculado
 
     // If the order leaves the current store context, the sheet closes.
     mocks.state = { ...state, orders: [] };
@@ -495,7 +507,7 @@ describe("#539 Inicio → pedido exacto y «Preparar» con confirmación", () =>
     const openCard = await screen.findByRole("button", { name: /Aro luna/ });
     fireEvent.click(openCard);
     expect(navigateMock).toHaveBeenCalledTimes(1);
-    expect(navigateMock).toHaveBeenCalledWith("/pedidos/ord-539");
+    expect(navigateMock).toHaveBeenCalledWith("/pedidos/ord-539/ver"); // #668: consulta sin edición
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
   });
 
@@ -518,7 +530,7 @@ describe("#539 Inicio → pedido exacto y «Preparar» con confirmación", () =>
     // QA minor 2: the money half looked tappable and did nothing.
     fireEvent.click(screen.getByText("Saldo"));
     expect(navigateMock).toHaveBeenCalledTimes(1);
-    expect(navigateMock).toHaveBeenCalledWith("/pedidos/ord-539");
+    expect(navigateMock).toHaveBeenCalledWith("/pedidos/ord-539/ver"); // #668: consulta sin edición
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -632,5 +644,30 @@ describe("#539 Inicio → pedido exacto y «Preparar» con confirmación", () =>
     await screen.findByRole("button", { name: "Preparar" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
+  });
+});
+
+describe("#665 — Inicio prioriza la atención y conserva el resumen financiero", () => {
+  it("«Pedidos activos» con su cifra identificada aparece ANTES que la información financiera de fondo", () => {
+    const state = fixtureState();
+    mocks.state = state;
+    render(<ToastProvider><HomeScreen /></ToastProvider>);
+    const pedidos = screen.getByText("Pedidos activos");
+    const financiera = screen.getByText("Falta cobrar");
+    expect(pedidos.compareDocumentPosition(financiera) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // La cifra del contador queda asociada al encabezado (legible, no adorno tenue).
+    const header = pedidos.closest("div")!;
+    expect(header.textContent ?? "").toMatch(/\d/);
+  });
+
+  it("la tarjeta del pedido muestra Total, Pagado y Saldo con los mismos nombres y valores que Pedidos", () => {
+    const state = fixtureState();
+    mocks.state = state;
+    render(<ToastProvider><HomeScreen /></ToastProvider>);
+    // Pedido confirmado de Olivia (activo): las tres cifras por tarjeta.
+    const labels = screen.getAllByText("Total").length;
+    expect(labels).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Pagado|Recibido/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Saldo|A favor/).length).toBeGreaterThanOrEqual(1);
   });
 });

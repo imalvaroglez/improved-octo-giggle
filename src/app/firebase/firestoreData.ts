@@ -50,7 +50,7 @@ import { todayIso } from "../../lib/dates";
 import { creditFieldCents, effectiveOrderStatus, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
-import { deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
+import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { buildProfitDistributionDoc, type ProfitDistributionDoc } from "../../lib/profitDistribution";
@@ -618,12 +618,33 @@ export async function loadLatestClose(
   return docs.sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
 }
 
+function pointCloseSignature(ops: PointOperation[], period: string): string {
+  const contributions = ops.flatMap((op) => {
+    if (op.kind === "cobro" && op.date?.slice(0, 7) === period) {
+      return [[op.id, op.kind, op.date, op.method, op.amountCents]];
+    }
+    if (op.kind !== "corte" || op.status === "anulado" || op.effectiveDate?.slice(0, 7) !== period) return [];
+    const totals = op.totals;
+    return [[op.id, op.kind, op.effectiveDate, totals?.grossSaleCents, totals?.commissionCents,
+      totals?.soldCostCents, totals?.pendingCostUnits, totals?.writeOffCostCents, totals?.writeOffPendingUnits]];
+  });
+  contributions.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  return JSON.stringify(contributions);
+}
+
+function pointCloseConflict(): Error {
+  const error = new Error("Cambió un corte o cobro de este periodo. Revisa los importes antes de confirmar el cierre.");
+  error.name = "PointCloseConflict";
+  return error;
+}
+
 /** #458: authorize the official close — IDEMPOTENT by deterministic doc id:
  * a retry (double click, reconnect) lands on the same doc and returns the
  * authorized snapshot without a second write. Firestore rules enforce
  * OWNER-ONLY creation (#202 closes contract); a rejected write propagates. */
 export async function authorizeMonthlyClose(
-  snapshot: ReturnType<typeof buildCloseSnapshot>
+  snapshot: ReturnType<typeof buildCloseSnapshot>,
+  reviewedPointOperations?: PointOperation[]
 ): Promise<{ id: string; version: number }> {
   const { db } = getFirebase();
   // #458 r3 (UX review): a DIRECT get of a doc that may not exist makes the
@@ -637,7 +658,30 @@ export async function authorizeMonthlyClose(
     const data = sameIntent.docs[0].data() as { id?: string; version?: number };
     return { id: sameIntent.docs[0].id, version: data.version ?? snapshot.version };
   }
-  await setDoc(doc(db, "closes", snapshot.id), snapshot as unknown as Record<string, unknown>);
+  const revisionRef = doc(db, "adminStores", snapshot.storeId, "pointCloseRevisions", snapshot.period);
+  const pointRevision = reviewedPointOperations === undefined
+    ? undefined
+    : (await getDocFromServer(revisionRef)).data()?.revision ?? 0;
+  if (reviewedPointOperations !== undefined) {
+    const ops = await getDocsFromServer(query(collection(db, "pointOperations"), where("storeId", "==", snapshot.storeId)));
+    const currentOps = ops.docs.map((record) => ({ ...record.data(), id: record.id }) as PointOperation);
+    const reviewed = reviewedPointOperations.filter((op) => op.storeId === snapshot.storeId);
+    if (pointCloseSignature(currentOps, snapshot.period) !== pointCloseSignature(reviewed, snapshot.period)) {
+      throw pointCloseConflict();
+    }
+  }
+  try {
+    await setDoc(doc(db, "closes", snapshot.id), {
+      ...snapshot,
+      ...(pointRevision === undefined ? {} : { pointRevision }),
+    });
+  } catch (error) {
+    if (pointRevision !== undefined && (error as { code?: string })?.code === "permission-denied") {
+      const latestRevision = (await getDocFromServer(revisionRef)).data()?.revision ?? 0;
+      if (latestRevision !== pointRevision) throw pointCloseConflict();
+    }
+    throw error;
+  }
   return { id: snapshot.id, version: snapshot.version };
 }
 
@@ -994,6 +1038,13 @@ export async function saveOrderWithStockTx(
     // unrelated to the evidence (notes, other lines) pass untouched.
     const evidenceError = incidentEvidenceError(previous, orderItems(order));
     if (evidenceError) throw new IncidentEvidenceError(evidenceError);
+    // #584: delivered pieces are evidence of what the clienta received — an
+    // edit that removes their line, swaps the piece, or drops below the
+    // delivered count strands the append-only delivery ledger (orphan
+    // evidence `pendingDeliveries` then ignores). Fail closed BEFORE any
+    // money/stock math runs, same discipline as the incident guard above.
+    const deliveryStrandError = previous ? deliveryEvidenceError(previous, orderItems(order)) : null;
+    if (deliveryStrandError) throw new DeliveryEvidenceError(deliveryStrandError);
     // #168: the money fields belong to the payment path — an order save carries
     // them through VERBATIM from the doc read here, so a full-document write
     // can never wipe a concurrent abono's accumulator (Firestore retries this
@@ -2437,6 +2488,11 @@ export async function republishStockSignals(
   changedProductIds: string[]
 ): Promise<void> {
   const { db } = getFirebase();
+  const trace = (stage: string) => {
+    if (import.meta.env.DEV && import.meta.env.VITE_FIREBASE_EMULATOR === "true") {
+      console.info(`#488-PROJ-STAGE: ${stage} ts=${Date.now()}`);
+    }
+  };
   const changed = new Set(changedProductIds);
   const published = products.filter((p) => p.storeId === store.id && isPublished(p));
   const candidates = published.filter((p) => changed.has(p.id));
@@ -2449,6 +2505,7 @@ export async function republishStockSignals(
     .map((id) => ({ id, storeId: store.id }) as Product);
   const targets = [...candidates, ...orphans];
   if (!targets.length) return;
+  trace(`detail-start targets=${targets.length}`);
 
   async function currentProduct(tx: Transaction, previous: Product): Promise<Product | null> {
     const snapshot = await tx.get(doc(db, "products", previous.id));
@@ -2469,13 +2526,17 @@ export async function republishStockSignals(
   // prevent another product's missing detail from being repaired.
   const details = await Promise.allSettled(targets.map((previous) =>
     runTransaction(db, async (tx) => {
+      trace(`detail-tx-enter product=${previous.id}`);
       const current = await currentProduct(tx, previous);
+      trace(`detail-product-read product=${previous.id} exists=${Boolean(current)}`);
       if (!current?.slug) return;
 
       const detailRef = doc(db, "publicProducts", publicProductId(store.id, current.slug));
       const detail = await tx.get(detailRef);
+      trace(`detail-public-read product=${previous.id} exists=${detail.exists()}`);
       if (!detail.exists()) {
         const activeStore = await currentStore(tx);
+        trace(`detail-store-read product=${previous.id} exists=${Boolean(activeStore)}`);
         if (activeStore) tx.set(detailRef, projectPublicProductDetail(current, activeStore.slug, categories, activeStore));
       } else {
         const patch = publicStockPatch(current, detail.data(), store.type);
@@ -2483,12 +2544,15 @@ export async function republishStockSignals(
       }
     })
   ));
+  trace(`detail-settled statuses=${details.map((detail) => detail.status).join(",")}`);
 
   // Read the current catalog and changed stock in one transaction. A retry
   // must not rewind pricing, categories, or products from a newer publication.
   const catalogRef = doc(db, "publicCatalogs", store.slug);
+  trace("catalog-start");
   await runTransaction(db, async (tx) => {
     const [activeStore, catalog] = await Promise.all([currentStore(tx), tx.get(catalogRef)]);
+    trace(`catalog-base-read store=${Boolean(activeStore)} catalog=${catalog.exists()}`);
     if (!activeStore) return;
     const summaries = catalog.data()?.products as Array<Record<string, unknown>> | undefined;
 
@@ -2501,6 +2565,7 @@ export async function republishStockSignals(
     }
 
     const current = await Promise.all(targets.map((previous) => currentProduct(tx, previous)));
+    trace(`catalog-products-read count=${current.filter(Boolean).length}`);
     const currentBySlug = new Map(current.flatMap((product) => product?.slug ? [[product.slug, product] as const] : []));
     const present = new Set(summaries.map((summary) => summary.productSlug));
     const next = summaries.map((summary) => {
@@ -2528,8 +2593,10 @@ export async function republishStockSignals(
     });
     if (next.length !== summaries.length || next.some((summary, index) => summary !== summaries[index])) {
       tx.update(catalogRef, { products: next });
+      trace(`catalog-update count=${next.length}`);
     }
   });
+  trace("catalog-committed");
 
   const failed = details.find((detail) => detail.status === "rejected");
   if (failed) throw failed.reason;

@@ -111,12 +111,20 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
     expect(op).toMatchObject({ kind: "surtido", units: 3, physicalDate: "2026-11-22" });
   });
 
-  it("reintentar el MISMO intento no duplica nada", async () => {
+  it("reintentar el MISMO intento y la MISMA carga no duplica nada; otra carga con ese intento se rechaza (#617)", async () => {
     const res = await callStock(operator.app, "stockPointFromWarehouse", {
       storeId: "pt-store", pointId: PT, intentId: "sur-1", physicalDate: "2026-11-22",
-      lines: [{ productId: "p1", qty: 2, markedPriceCents: 95000, unitCostCents: 40000 }],
+      lines: [
+        { productId: "p1", qty: 2, markedPriceCents: 95000, unitCostCents: 40000 },
+        { productId: "p2", variantId: "v-cafe", qty: 1, markedPriceCents: 68000 },
+      ],
     });
     expect(res.data).toMatchObject({ stocked: false, alreadyStocked: true, units: 3 });
+    // Una carga distinta bajo el mismo intento no se bendice como «ya aplicado».
+    await expect(callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT, intentId: "sur-1", physicalDate: "2026-11-22",
+      lines: [{ productId: "p1", qty: 2, markedPriceCents: 95000, unitCostCents: 40000 }],
+    })).rejects.toMatchObject({ code: "functions/already-exists" });
     const perfume = (await getDoc(doc(holder.db, "products/p1"))).data()!;
     expect(perfume.quantityOnHand).toBe(4);
   });
@@ -368,7 +376,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
   it("#461 reintentar el mismo surtido con tallas no duplica piezas", async () => {
     const res = await callStock(operator.app, "stockPointFromWarehouse", {
       storeId: "pt-store", pointId: PT, intentId: "sur-size-1", physicalDate: "2026-11-22",
-      lines: [{ productId: "p5", variantId: "v-dorado", variantSizeId: "s6", qty: 2, markedPriceCents: 50000 }],
+      lines: [
+        { productId: "p5", variantId: "v-dorado", variantSizeId: "s6", qty: 2, markedPriceCents: 50000 },
+        { productId: "p5", variantId: "v-dorado", variantSizeId: "s5", qty: 1, markedPriceCents: 50000 },
+      ],
     });
     expect(res.data).toMatchObject({ stocked: false, alreadyStocked: true, units: 3 });
     const anillo = (await getDoc(doc(holder.db, "products/p5"))).data()!;
@@ -559,5 +570,94 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
     const areton = (await getDoc(doc(holder.db, "products/p7"))).data()!;
     expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t8").quantityOnHand).toBe(3); // 1 + 2
     expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t9").quantityOnHand).toBe(2); // intacta
+  });
+});
+
+// #617 — a repeated surtido intent must match store, point AND load.
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un surtido comprueba tienda, punto y carga", () => {
+  let env3: RulesTestEnvironment;
+  let operator: { app: FirebaseApp; uid: string };
+  const PT3 = "pt-store__surt17";
+  const PT3_OTHER = "pt-store__surt17_other";
+  const OTHER_STORE = "pt-store-other";
+  const PT3_OTHER_STORE = "pt-store-other__vitrina";
+
+  beforeAll(async () => {
+    env3 = await initializeTestEnvironment({
+      projectId: "store-os-dev",
+      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+    });
+    operator = await emulatedClientApp(`sur-op-${Date.now()}`);
+    await env3.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "users/tx-user617s"), { role: "member" });
+      await setDoc(doc(fs, "adminStores/pt-store"), { ownerUid: "tx-user617s", memberUids: ["tx-user617s", operator.uid] });
+      await setDoc(doc(fs, "adminStores/" + OTHER_STORE), { ownerUid: "tx-user617s", memberUids: ["tx-user617s", operator.uid] });
+      await setDoc(doc(fs, "points/" + PT3), {
+        id: PT3, storeId: "pt-store", name: "Vitrina 617", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "points/" + PT3_OTHER), {
+        id: PT3_OTHER, storeId: "pt-store", name: "Vitrina 617 B", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "points/" + PT3_OTHER_STORE), {
+        id: PT3_OTHER_STORE, storeId: OTHER_STORE, name: "Vitrina ajena", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+  });
+  afterAll(async () => { await env3?.cleanup(); });
+
+  it("la misma carga en misma tienda y punto responde idempotente; otra carga, otro punto u otra tienda se rechazan sin escribir", async () => {
+    const stock = (qty: number, price: number, storeId = "pt-store", pointId = PT3) => callStock(operator.app, "stockPointFromWarehouse", {
+      storeId, pointId, intentId: "sur-617", physicalDate: "2026-11-22",
+      lines: [{ productId: "p1", qty, markedPriceCents: price }],
+    });
+    expect((await stock(2, 95000)).data).toMatchObject({ stocked: true });
+    expect((await stock(2, 95000)).data).toMatchObject({ stocked: false, alreadyStocked: true });
+    await expect(stock(3, 95000)).rejects.toMatchObject({ code: "functions/already-exists" });
+    // Misma carga y mismo intento desde OTRO punto de la misma tienda → rechazo, nunca datos ajenos.
+    await expect(stock(2, 95000, "pt-store", PT3_OTHER)).rejects.toMatchObject({ code: "functions/already-exists" });
+    // Misma carga y mismo intento desde OTRA tienda → rechazo, nunca datos ajenos.
+    await expect(stock(2, 95000, OTHER_STORE, PT3_OTHER_STORE)).rejects.toMatchObject({ code: "functions/already-exists" });
+    // Nada de la carga distinta ni de los reintentos ajenos llegó a escribirse.
+    await env3.withSecurityRulesDisabled(async (ctx) => {
+      const entries = await ctx.firestore().collection("pointEntries").where("pointId", "==", PT3).get();
+      expect(entries.size).toBe(1);
+      expect(entries.docs[0].get("quantity")).toBe(2);
+      const otherEntries = await ctx.firestore().collection("pointEntries").where("pointId", "==", PT3_OTHER).get();
+      expect(otherEntries.size).toBe(0);
+      const foreignEntries = await ctx.firestore().collection("pointEntries").where("pointId", "==", PT3_OTHER_STORE).get();
+      expect(foreignEntries.size).toBe(0);
+    });
+  });
+
+  it("#617 r2 — la repetición de un RETIRO comprueba tienda, punto y carga (repro Testing: qty distinta bendecida)", async () => {
+    const withdraw = (qty: number, storeId = "pt-store", pointId = PT3) => callStock(operator.app, "withdrawFromPoint", {
+      storeId, pointId, intentId: "ret-617",
+      lines: [{ productId: "p1", qty }],
+    });
+    // Retiro inicial de 1 pieza (la carga surtida arriba deja 2 en el punto).
+    expect((await withdraw(1)).data).toMatchObject({ withdrawn: true, units: 1 });
+    // Reintento FIEL de la misma carga: idempotente.
+    expect((await withdraw(1)).data).toMatchObject({ withdrawn: false, alreadyWithdrawn: true, units: 1 });
+    // repro del revisor: MISMO intento con cantidad DISTINTA (2) se bendecía
+    // como «ya retirado»; debe rechazarse sin exponer ni escribir nada.
+    await expect(withdraw(2)).rejects.toMatchObject({ code: "functions/already-exists" });
+    // Desde OTRO punto de la tienda y desde OTRA tienda: rechazo, nunca datos ajenos.
+    await expect(withdraw(1, "pt-store", PT3_OTHER)).rejects.toMatchObject({ code: "functions/already-exists" });
+    await expect(withdraw(1, OTHER_STORE, PT3_OTHER_STORE)).rejects.toMatchObject({ code: "functions/already-exists" });
+    // El almacén sólo recibió las 2 piezas del retiro real; las cargas
+    // rechazadas no movieron nada.
+    await env3.withSecurityRulesDisabled(async (ctx) => {
+      const product = await ctx.firestore().collection("products").doc("p1").get();
+      // El surtido de la prueba anterior sacó 2 del almacén y el retiro real
+      // devolvió 1: el reintento infiel y los ajenos no devolvieron nada más.
+      const entries = await ctx.firestore().collection("pointEntries").where("pointId", "==", PT3).get();
+      const consumed = entries.docs.reduce((sum, entry) => sum + (entry.get("consumedQty") ?? 0), 0);
+      expect(consumed).toBe(1);
+      expect(product.get("quantityOnHand")).toBe(5); // 6 − 2 surtidas + 1 devuelta
+    });
   });
 });

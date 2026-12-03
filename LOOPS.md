@@ -1,55 +1,41 @@
-# Store OS — Flujo de entrega
+# Store OS — Lean SDLC
 
-Política vigente tras eliminar el delivery harness como gate (ver `docs/adr/0002-remove-delivery-harness-ceremony.md`). La filosofía de los loops (validar antes de declarar "done") vive en [`docs/LOOPS.md`](docs/LOOPS.md).
+Este Lean SDLC rige el **desarrollo del producto**. La issue contiene el contrato y el [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) registra su estado.
 
-## Un cambio, una rama, un PR
+## Clasifica el trabajo antes de elegir el proceso
 
-1. Rama nueva desde `main`.
-2. Implementa el cambio. Si escribes spec, vive en `docs/superpowers/specs/` y viaja **dentro** del mismo PR del código.
-3. Tests primero cuando aplique: escribe el test, míralo fallar, implementa hasta verde.
-4. Verde obligatorio antes de abrir el PR:
+- **Gobierno y administración:** las decisiones explícitas del PO rigen de inmediato. Aplica cambios administrativos autorizados sin esperar una versión de Store OS. Si requieren archivos versionados, usa el control de cambios del repositorio; su integración no es requisito para que la decisión tenga vigencia y no implica por sí sola una liberación del producto.
+- **Operación, mantenimiento e incidentes:** separa contención/recuperación inmediata, diagnóstico de causa raíz, corrección permanente y prevención. Recupera el servicio mediante acciones autorizadas, seguras, verificables y reversibles cuando corresponda; no esperes un PR de mejora si hay una vía segura. El código operativo conserva control de versiones y validaciones/revisiones proporcionales al riesgo.
+- **Desarrollo del producto:** todo cambio que afecte comportamiento, interfaz, datos, reglas, seguridad o funcionamiento de Store OS sigue Development → Testing → Release, con TDD, CI, revisiones independientes y verificación de publicación.
 
-   ```bash
-   npm run typecheck && npm run test && npm run build
-   ```
+La categoría no reduce las restricciones de seguridad, privacidad, permisos, integridad de datos ni cero costos. Si una tarea cruza categorías, aplica a cada parte su control correspondiente.
 
-5. **Doble revisión independiente por issue implementada:** cuando el autor considera terminado el cambio, lanza dos subagentes distintos, read-only y sin contexto previo: (a) code review de lógica, datos, seguridad y regresiones; (b) **UX review como misión de operadora** — un objetivo concreto de negocio ejecutado de principio a fin sin instrucciones del autor, en navegador local/dev con volumen representativo (móvil y escritorio cuando aplique), con el informe mínimo y la regla de BLOQUEADO por esfuerzo manual evitable definidos en AGENTS.md (mandato del PO 2026-11-09). Los revisores leen issue + diff/PR + guías y contexto técnico mínimo, reportan veredictos/evidencia propios y no heredan conclusiones del autor. Para trabajo sin interfaz el revisor UX justifica NO APLICA o evalúa impacto indirecto; si no puede comprobar un flujo afectado, la validación queda pendiente. Hallazgos críticos/mayores o fricción significativa en un flujo central bloquean el merge hasta corregir y repetir las revisiones pertinentes. El PR documenta su validación UX (objetivo, recorrido, volumen, veredicto). Ver AGENTS.md, CLAUDE.md y docs/DESIGN.md.
-6. Abre **draft PR** hacia `main`; espera CI (`build-test` + `rules-and-e2e`) y el deploy de Preview.
-7. Merge: lo hace el humano, o el agente bajo la autorización permanente del
-   PO (2026-11-08) — en ambos casos tras CI completo en verde y revisión
-   independiente sin hallazgos abiertos. La historia de producto pasa a Por liberar.
-8. El release a producción puede autorizarlo una persona o ejecutarlo el agente
-   bajo esa misma autorización, siempre con versión incrementada y notas
-   (release guard) y verificación del deploy. Cada release genera además el
-   mensaje para Fer con la plantilla de `docs/releases/notas-para-fer.md` y lo
-   incluye en el cuerpo del PR de release. La liberación cierra la historia:
-   se registran commit y versión liberada en la issue y pasa a Hecho, sin ronda
-   adicional de aceptación. Defectos o ajustes posteriores nacen como items
-   nuevos. El trabajo operativo cierra con su entregable concreto registrado.
+Asignación vigente: **Codex en Development; ZCode en Testing independiente; ZCode en Release mediante una sesión separada**. Conserva los horarios y el mecanismo de publicación existentes.
 
-## Backlog
+## Development
 
-La lista viva es el tablero "Store OS" de [GitHub Projects](https://github.com/users/imalvaroglez/projects/1):
-una issue por capacidad con criterios de aceptación, y campos Status (estado en español) / Prioridad /
-Tipo / Ciclo. Los agentes lo consultan y actualizan con `gh project` / `gh issue`.
-Al iniciar: consultar la issue y sus dependencias. Al abrir el draft PR, enlazar
-la issue y moverla a En PR. Usar `Refs #N` mientras una historia de producto espera su liberación.
-No cerrarla automáticamente al merge. El README del tablero define Listo, los
-responsables, el trabajo en paralelo y la evidencia por tipo de entrega; prevalece
-sobre los antecedentes. No abrir PRs para registrar feedback o mover el backlog.
+- Retoma historias de **En progreso**, incluidas las devueltas por Testing, y toma las de **Por iniciar** dentro del objetivo. Ordena por prioridad y dependencias. Reutiliza rama, worktree y PR si existen. Para un cambio nuevo, abre una rama desde `main`, registra responsable y worktree en la issue y muévela a En progreso.
+- Para UI nueva o modificada, diseña antes la composición, jerarquía, estados y respuesta responsive. Antes del handoff, abre la aplicación, inspecciona las superficies afectadas y corrige problemas visuales observables. Puede delegar tareas especializadas cuando aporten valor; coordina responsabilidades y evita escritores concurrentes sobre los mismos archivos.
+- Implementa con TDD. Observa que la prueba falla por la razón esperada, haz el cambio, comprueba que pasa y ejecuta las regresiones relacionadas. Para cambios sin comportamiento ejecutable, verifica directamente el resultado. Elige typecheck, build, reglas, E2E o Preview local según las superficies afectadas y el riesgo.
+- **Definition of Done de Development.** El alcance y los criterios de la issue están implementados. Las pruebas enfocadas, las regresiones relacionadas y las comprobaciones técnicas aplicables pasan. El draft PR enlaza la issue con `Refs #N` e indica qué cambió, verificaciones y resultados, y riesgos o validaciones pendientes para Testing cuando apliquen. El commit enviado tiene CI iniciado y el worktree queda limpio. El trabajo operativo sin código registra su evidencia en el lugar operativo correspondiente y no se convierte por defecto en una entrega de producto.
+- Al cumplir esa definición, Development mueve la issue a **Testing** y sigue con la siguiente. Puede abrir el draft antes para iniciar CI. El handoff no espera el resultado de CI, Code Review ni UX Review. Una autorreflexión breve, si hay un aprendizaje transferible, tampoco retrasa el handoff.
+- Antes de cerrar la sesión, vuelve a consultar En progreso y Por iniciar del objetivo y sigue hasta transferir todo lo ejecutable. Consultar, diagnosticar o escribir un plan no completa una implementación. Un defecto técnico conocido requiere corrección. Solo se acepta como bloqueo una decisión reservada al PO, una dependencia externa que no pueda resolverse dentro del alcance, otra sesión verificablemente activa o un límite técnico efectivo. Deja evidencia y siguiente paso en la issue y avanza en los demás items.
 
-El contexto de descubrimiento (entrevistas, diagnóstico, plan de acción) sigue en
-[`docs/BACKLOG.md`](docs/BACKLOG.md); ningún documento del repo registra estados.
+## Testing independiente
 
-## Límites que se mantienen
+- Una sesión distinta a la que implementó procesa candidatos en lote. Parte de la issue y los criterios vigentes, el diff/PR y el entorno técnico necesario. Se forma su propio juicio y deja una sola evidencia de QA por issue y SHA revisado. QA trabaja sobre el candidato sin modificar su implementación.
+- En esa misma etapa reúne **Code Review, UX Review, pruebas funcionales, regresiones y verificación del CI completo**. Ajusta la profundidad al riesgo. Comprueba criterios, casos límite, persistencia, concurrencia, seguridad, aislamiento multitienda, integridad financiera y de inventario y cero costos según el cambio. Usa revisores adicionales únicamente cuando el riesgo lo justifique.
+- Cuando se afecta la operación, prefiere Firebase conectado en `store-os-dev` y la tienda permanente Olivia QA para misiones de operadora, pruebas integrales y regresiones entre módulos. Olivia QA conserva datos sintéticos representativos, historial comercial y escenarios complejos reutilizables. Usa emuladores principalmente para TDD, CI, pruebas deterministas, concurrencia controlada y volumen. Ejecuta ciclos comerciales completos y comprueba sus efectos en dinero, inventario, obligaciones e historial; evalúa la tarea, sus regresiones y móvil/escritorio cuando corresponda. Mantén privacidad, compatibilidad de versiones y estructura, aislamiento de producción y cero costos. La fricción evitable significativa en el flujo principal bloquea. Justifica si UX no aplica.
+- Registra en el PR los escenarios ejecutados y el resultado, los checks y el veredicto del SHA. Un defecto bloqueante comprobado devuelve la issue a **En progreso** con reproducción o evidencia. Development corrige en el PR original y Testing verifica el nuevo SHA y las comprobaciones afectadas. Mientras CI esté en curso o falte una validación requerida, la issue sigue en Testing. Si CI falla, diagnostica el resultado y aplica el mismo criterio de retorno por defecto bloqueante. **Testing** mueve a **Por liberar** tras aprobar el SHA vigente, con CI completo en verde y las validaciones explícitas satisfechas.
 
-- Un agente nunca: hace push directo a `main` (solo merge de PR) ni lee/escribe datos productivos. Merge de PRs y liberación a producción están autorizados de forma permanente (PO, 2026-11-08) bajo CI completo en verde + revisión independiente sin contexto + release guard.
-- Nunca `firebase deploy --only ...` desde el agente; CI despliega Preview/Production.
-- Producción (`store-os-f7cf8`) intocable: siembra y pruebas solo en `store-os-dev`.
-- Los únicos IDs Firebase permitidos son `store-os-dev` para desarrollo y `store-os-f7cf8` para producción; cualquier otro destino bloquea el cambio.
-- Desarrollo conectado, pruebas y Preview usan únicamente `store-os-dev`. Los emuladores locales usan el mismo ID y mantienen todos los servicios en `127.0.0.1`; no se crea un proyecto o namespace separado.
-- `.firebaserc` debe tener `store-os-dev` como predeterminado. Todo comando Firebase que pueda elegir proyecto declara el destino; nunca se depende de un valor implícito.
-- Producción (`store-os-f7cf8`) recibe releases por CI, salvo un parche de aplicación por la [vía directa Sev-1](docs/runbook-sev1-hotfix.md) autorizada expresamente por el PO. Nunca se copian datos de prueba ni seeds desde dev.
-- Toda operación administrativa requiere Auth + Firestore. No se admite persistencia administrativa alternativa en `localStorage`; se conservan carrito público, preferencias, borradores autenticados y PWA.
-- No se reintroduce el acceso administrativo sin sesión ni el fallback de estado local. La erradicación de la persistencia administrativa local ya está integrada (PR #111, 4-nov; `src/main.tsx` retira el estado legado antes de montar la app); el PR #108 se cerró sin fusionar. Spec: [docs/superpowers/specs/2026-10-30-eradicate-local-mode-design.md](docs/superpowers/specs/2026-10-30-eradicate-local-mode-design.md).
-- Tests, aislamiento multitienda y la restricción de cero costos no se flexibilizan para bajar un PR.
+## Release
+
+- Consume **Por liberar**. Verifica que la aprobación independiente y el CI correspondan al SHA vigente, que se cumplan las condiciones de seguridad, integridad de dinero e inventario y las compuertas explícitas del PO/Fer. Si cambia el SHA, Testing confirma de nuevo la evidencia afectada antes de integrar. Integra por PR a `main` bajo la autorización permanente del PO (2026-11-08).
+- El candidato de `main` pasa CI completo (`build-test` y `rules-and-e2e`), paridad de reglas y release guard (versión y notas). GitHub Actions publica el candidato autorizado. Verifica la versión y el SHA de la publicación con la evidencia de la ejecución antes de registrar el release, mover la issue a **Done** y cerrarla. Usa la [ventana de liberación](docs/runbook-release-window.md) y la [plantilla para Fer](docs/releases/notas-para-fer.md). El trabajo operativo cierra con el entregable verificado.
+- Conserva la [excepción Sev-1](docs/runbook-sev1-hotfix.md) bajo su autorización expresa. Un merge, un despacho o un CI verde por sí solo no prueban una publicación.
+
+## Límites permanentes
+
+- Auth + Firestore en toda operación administrativa. `localStorage` conserva preferencias, carrito público y borradores autenticados. Respeta aislamiento por tienda, seguridad, privacidad, integridad de dinero e inventario y cero costos.
+- Desarrollo conectado, misiones de operadora, pruebas integrales/regresiones y Preview usan `store-os-dev`; Testing prefiere la tienda permanente Olivia QA con datos sintéticos reutilizables. Los emuladores usan el mismo ID con servicios en `127.0.0.1` y se priorizan para TDD, CI, determinismo, concurrencia controlada y volumen. La Preview funcional usa `npm run build` seguido de `npm run preview`. `.firebaserc` deja dev como predeterminado y los comandos Firebase indican el proyecto explícitamente.
+- `store-os-f7cf8` es producción. Usa GitHub Actions para el release ordinario, sin push directo a `main` ni operaciones de datos productivos. Los datos de prueba se quedan en dev.

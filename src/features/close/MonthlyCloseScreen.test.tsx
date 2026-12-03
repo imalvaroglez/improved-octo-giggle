@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { MonthlyCloseScreen } from "./MonthlyCloseScreen";
-import type { LooseExpense, Order, OrderPayment } from "../../types";
+import type { LooseExpense, Order, OrderPayment, PointOperation, PointOfSale } from "../../types";
 
 // #129 stage: the read-only preview renders the monthly close from the store's
 // own data — the $500/$150/$350 contract case must read correctly on screen.
@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   state: {
     orders: [] as Order[],
     expenses: [] as LooseExpense[],
+    pointOperations: [] as PointOperation[],
+    points: [] as PointOfSale[],
   },
   activeStore: { id: "s1", name: "Tienda", type: "inventory_tiered" },
   loadOrderPaymentsDocs: vi.fn(),
@@ -61,6 +63,8 @@ const payments: Record<string, OrderPayment[]> = {
 beforeEach(() => {
   mocks.state.orders = [contractOrder];
   mocks.state.expenses = [];
+  mocks.state.pointOperations = [];
+  mocks.state.points = [];
   mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue(payments);
   mocks.loadLatestClose.mockReset().mockResolvedValue(null);
   mocks.authorizeMonthlyClose.mockReset().mockResolvedValue({ id: "x", version: 1 });
@@ -147,7 +151,9 @@ describe("#129 r2 — devoluciones de revisión", () => {
     createdAt: NOW, updatedAt: NOW, ...extra,
   });
   const paidBeforeDelivery = baseOrder("o_paid", { paymentsReceivedCents: 20000, paymentStatus: "partial" });
-  const pay = (id: string, amount: number) => ({ id, orderId: "o_paid", storeId: "s1", date: "2026-11-05", method: "cash", kind: "payment", amount, createdAt: NOW, createdBy: "u1" });
+  // #636: el cobro cae «durante el mes en curso» que mira la pantalla —
+  // derivado del calendario real para no clavar noviembre.
+  const pay = (id: string, amount: number) => ({ id, orderId: "o_paid", storeId: "s1", date: currentMonthIso(5).slice(0, 10), method: "cash", kind: "payment", amount, createdAt: NOW, createdBy: "u1" });
 
   it("un abono registrado antes de la entrega (sin entregas ni anticipo) SÍ entra en Cobros del mes", async () => {
     mocks.state.orders = [paidBeforeDelivery];
@@ -178,7 +184,7 @@ describe("#129 r2 — devoluciones de revisión", () => {
     const staleLine = baseOrder("o_stale", {
       orderStatus: "delivered",
       items: [],
-      deliveries: [{ id: "d1", orderId: "o_stale", storeId: "s1", deliveredAt: "2026-11-05", recordedAt: NOW, by: "u1", lines: [{ productId: "p1", quantity: 1 }] }],
+      deliveries: [{ id: "d1", orderId: "o_stale", storeId: "s1", deliveredAt: currentMonthIso(5).slice(0, 10), recordedAt: NOW, by: "u1", lines: [{ productId: "p1", quantity: 1 }] }],
     });
     mocks.state.orders = [staleLine];
     mocks.loadOrderPaymentsDocs.mockClear().mockResolvedValue({});
@@ -410,6 +416,75 @@ describe("#458 — cierre oficial", () => {
     expect(screen.getByText(/versión 1/)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Ir a reparto de utilidades/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Cerrar / })).toBeNull();
+  });
+});
+
+describe("#594 — el cierre sella la revisión que se vio en la vista previa", () => {
+  const PREV_MONTH = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City", year: "numeric", month: "2-digit" })
+    .format(new Date(new Date(currentMonthIso(1)).getTime() - 15 * 24 * 60 * 60 * 1000));
+
+  function asOwnerOfLastMonth(pointOperations: PointOperation[] = []) {
+    mocks.draftOwnerId = "u_owner";
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+    mocks.state.points = [{ id: "s1__mostrador", storeId: "s1", name: "Mostrador", active: true, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }];
+    mocks.state.pointOperations = pointOperations;
+    window.history.replaceState({}, "", "/");
+    cleanup();
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+  }
+
+  const lastMonthCut = (id: string, status: PointOperation["status"] = "pendiente_de_cobro"): PointOperation => ({
+    id, storeId: "s1", pointId: "s1__mostrador", kind: "corte", confirmedBy: "u_owner", confirmedAt: "2026-10-10T12:00:00.000Z",
+    status, effectiveDate: `${PREV_MONTH}-10`,
+    totals: { grossSaleCents: 136000, commissionCents: 27200, netCents: 108800, soldCostCents: 90000, pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 18800, remainingUnits: 7 },
+  });
+
+  async function confirmLastMonthClose() {
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Cerrar / })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Cerrar / }));
+    const dialog = screen.getByRole("dialog", { name: /Confirmar cierre de/ });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Confirmar cierre" }));
+    return dialog;
+  }
+
+  it("la autorización lleva los cortes y cobros que la vista previa mostró", async () => {
+    const reviewed: PointOperation[] = [
+      lastMonthCut("corte_nov_a"),
+      { id: "cobro_a", storeId: "s1", pointId: "s1__mostrador", kind: "cobro", confirmedBy: "u_owner", confirmedAt: "2026-10-12T12:00:00.000Z", corteId: "corte_nov_a", amountCents: 108800, method: "cash", date: `${PREV_MONTH}-12` },
+    ];
+    asOwnerOfLastMonth(reviewed);
+
+    await confirmLastMonthClose();
+
+    await waitFor(() => expect(mocks.authorizeMonthlyClose).toHaveBeenCalledTimes(1));
+    expect(mocks.authorizeMonthlyClose.mock.calls[0][1]).toBe(reviewed);
+  });
+
+  it("si cambió un corte o cobro del periodo, cierra la confirmación y lo anuncia para revisar los importes", async () => {
+    asOwnerOfLastMonth([lastMonthCut("corte_nov_a")]);
+    mocks.authorizeMonthlyClose.mockRejectedValueOnce(Object.assign(
+      new Error("Cambió un corte o cobro de este periodo. Revisa los importes antes de confirmar el cierre."),
+      { name: "PointCloseConflict" }
+    ));
+
+    await confirmLastMonthClose();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Cambió un corte o cobro de este periodo. Revisa los importes antes de confirmar el cierre.");
+    // The confirmation closes so the preview and its amounts are back in view, ready to be reviewed again.
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Confirmar cierre de/ })).toBeNull());
+    expect(screen.getByRole("button", { name: /Cerrar / })).toBeTruthy();
+  });
+
+  it("un rechazo que no es de revisión se lee dentro de la confirmación, que sigue abierta", async () => {
+    asOwnerOfLastMonth();
+    mocks.authorizeMonthlyClose.mockRejectedValueOnce(new Error("offline"));
+
+    const dialog = await confirmLastMonthClose();
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("No se pudo autorizar el cierre. Revisa tu conexión; si persiste, verifica que eres la dueña de la tienda.");
+    expect(screen.getByRole("button", { name: "Confirmar cierre" })).toBeEnabled();
   });
 });
 

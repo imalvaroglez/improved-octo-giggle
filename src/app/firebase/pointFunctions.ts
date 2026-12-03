@@ -6,6 +6,50 @@
 // transaction; this module is the typed client (creditFunctions idiom).
 import { httpsCallable } from "firebase/functions";
 import { functionsInstance } from "./functions";
+import type { PointOfSale } from "../../types";
+
+export type PointRename = { storeId: string; pointId: string; expectedName: string; name: string };
+
+// Refusals the callable explains in Spanish and the operator can act on.
+const EXPLAINED_REFUSALS = new Set([
+  "functions/already-exists", "functions/aborted", "functions/permission-denied",
+  "functions/not-found", "functions/failed-precondition", "functions/invalid-argument",
+]);
+
+/** The reason to show next to the name: the callable's own when it gave one. */
+export function pointIdentityRefusal(error: unknown, fallback: string): string {
+  if (error instanceof PointNameTakenError) return error.message;
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return typeof code === "string" && EXPLAINED_REFUSALS.has(code) && typeof message === "string" && message.trim()
+    ? message : fallback;
+}
+
+export class PointNameTakenError extends Error {
+  constructor() {
+    super("Ya existe un punto activo con ese nombre.");
+  }
+}
+
+type PointIdentityInput = ({ action: "rename" } & PointRename) | {
+  action: "create";
+  storeId: string;
+  pointId: string;
+  name: string;
+  priceTierId?: string;
+};
+
+export async function savePointIdentityTrusted(input: PointIdentityInput): Promise<PointOfSale | null> {
+  const call = httpsCallable<PointIdentityInput, PointOfSale | null>(functionsInstance(), "savePointIdentity");
+  try {
+    return (await call(input)).data;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "functions/already-exists") {
+      throw new PointNameTakenError();
+    }
+    throw error;
+  }
+}
+
 
 export interface ConvertOrderParams {
   storeId: string;
