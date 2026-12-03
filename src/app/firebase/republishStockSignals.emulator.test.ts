@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { initializeTestEnvironment, type RulesTestContext, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { deleteDoc, doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Category, Product, Store } from "../../types";
 import { FIREBASE_DEV_PROJECT_ID } from "./projectIds";
@@ -85,6 +85,32 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     });
     expect(detail).not.toHaveProperty("cost");
     expect(detail).not.toHaveProperty("quantityOnHand");
+  });
+
+  it("repairs a missing active versioned detail after receiving stock", async () => {
+    const version = "stock-repair-v1";
+    const versionedDetailPath = `publicProducts/${store.id}__${product.slug}__${version}`;
+    await projectPublicForStore(store, [product], [], { versionId: version });
+    await deleteDoc(doc(db, versionedDetailPath));
+    await setDoc(doc(db, purchasePath), {
+      storeId: store.id, status: "ready", costingMethod: "latest_purchase",
+      tickets: [{ id: "ticket", totalConfirmed: 80 }],
+      lines: [{ lineId: "line", ticketId: "ticket", productId: product.id, name: product.name, quantity: 4, unitCost: 20 }],
+      subtotal: 80, totalConfirmed: 80,
+    });
+    const result = await receivePurchaseTx("stock-test");
+    const received = { ...product, ...result.stockUpdates.get(product.id) };
+
+    await republishStockSignals(store, [received], [], [product.id]);
+
+    const detail = await getDoc(doc(db, versionedDetailPath));
+    expect(detail.exists()).toBe(true);
+    expect(detail.data()).toMatchObject({ catalogVersion: version, productSlug: product.slug, stockSignal: "disponible" });
+
+    const manifest = await getDoc(doc(db, "publicCatalogs", store.slug));
+    expect(manifest.data()).toMatchObject({ version, segmentOf: { [product.slug!]: 0 } });
+    expect(manifest.data()).toHaveProperty("segments");
+    expect(manifest.data()).not.toHaveProperty("products");
   });
 
   it("does not activate a staged version when canonical input changes before activation", async () => {

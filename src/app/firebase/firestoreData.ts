@@ -2363,12 +2363,15 @@ export async function republishStockSignals(
       trace(`detail-product-read product=${previous.id} exists=${Boolean(current)}`);
       if (!current?.slug) return;
 
+      trace(`detail-version-read-start store=${store.slug}`);
       const publicStore = await tx.get(doc(db, "publicStores", store.slug));
       const activeVersion = publicStore.get("catalogVersion");
+      trace(`detail-version-read-done version=${typeof activeVersion === "string" ? activeVersion : "legacy"}`);
       const detailId = typeof activeVersion === "string"
         ? publicProductVersionId(store.id, current.slug, activeVersion)
         : publicProductId(store.id, current.slug);
       const detailRef = doc(db, "publicProducts", detailId);
+      trace(`detail-document-read-start id=${detailId}`);
       const detail = await tx.get(detailRef);
       trace(`detail-public-read product=${previous.id} exists=${detail.exists()}`);
       if (!detail.exists()) {

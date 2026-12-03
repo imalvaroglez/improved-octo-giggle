@@ -17,8 +17,8 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
     category: "jewelry", cost: 10, quantityOnHand: 3, prices: { t_retail: 25 }, isPublic: true, status: "published", slug: "pieza-qa-ticket",
     createdAt: "2026-11-05T12:00:00Z", updatedAt: "2026-11-05T12:00:00Z",
   });
-  const detailUrl = `${FIRESTORE_REST}/publicProducts/store_joyeria__pieza-qa-ticket`;
-  expect((await fetch(detailUrl)).status).toBe(404);
+  const legacyDetailUrl = `${FIRESTORE_REST}/publicProducts/store_joyeria__pieza-qa-ticket`;
+  expect((await fetch(legacyDetailUrl)).status).toBe(404);
   const tickets = Array.from({ length: 7 }, (_, i) => ({ id: `qa-ticket-${i}`, folio: `QA-T-${i + 1}`, supplierName: `Proveedor QA ${i + 1}`, totalConfirmed: 50 }));
   const lines = tickets.flatMap((ticket, i) => Array.from({ length: 5 }, (_, j) => ({
     lineId: `qa-line-${i}-${j}`, ticketId: ticket.id, productId: "ticket_flow_product",
@@ -144,6 +144,19 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
   expect(response.ok).toBe(true);
   const persisted = await response.json();
   expect(Number(persisted.fields.quantityOnHand.integerValue)).toBe(39);
+
+  // #547 publishes product details under the active catalog version. Reading
+  // the stable legacy ID here returned 404 even after the projection write
+  // completed successfully, which made this shared #488 regression fail on
+  // versioned-catalog branches.
+  const publicStoreResponse = await fetch(`${FIRESTORE_REST}/publicStores/joyeria`);
+  expect(publicStoreResponse.ok).toBe(true);
+  const publicStore = await publicStoreResponse.json();
+  const activeVersion = publicStore.fields.catalogVersion?.stringValue as string | undefined;
+  const detailId = activeVersion
+    ? `store_joyeria__pieza-qa-ticket__${activeVersion}`
+    : "store_joyeria__pieza-qa-ticket";
+  const detailUrl = `${FIRESTORE_REST}/publicProducts/${detailId}`;
 
   // The public projection is intentionally written in the background after
   // the inventory transaction commits. In run 45649527683 its write was still
