@@ -8,9 +8,7 @@ import { PurchaseList } from "./PurchaseList";
 import { SaleExpenseSummary } from "./SaleExpenseSummary";
 import { effectivePurchaseStatus, type Purchase } from "../../types";
 
-// Compras: the purchase ledger + entry into the shared editor (manual or PDF
-// import — the editor offers both). The editor renders INLINE (wide) so dozens
-// of lines fit comfortably; a Sheet was too narrow for real purchase reviews.
+// The editor is inline so purchases with many lines can be reviewed comfortably.
 export function PurchasesScreen() {
   const { activeStore } = useStore();
   const [editing, setEditing] = useState<Purchase | null>(null);

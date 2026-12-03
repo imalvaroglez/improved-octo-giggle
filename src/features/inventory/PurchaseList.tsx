@@ -52,7 +52,7 @@ export function PurchaseList({
       {purchases.length === 0 ? (
         <EmptyState
           title="Registra tus compras a proveedores"
-          subtitle="Lleva el costo y la entrada de mercancía al inventario. Puedes capturarla a mano o importar el PDF del pedido."
+          subtitle="Captura los tickets para registrar el costo y la entrada de mercancía al inventario."
         />
       ) : (
         purchases.map((p) => {
