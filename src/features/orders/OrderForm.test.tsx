@@ -6,6 +6,23 @@ import { ToastProvider } from "../../design-system";
 import { OrderForm } from "./OrderForm";
 import type { Order, Purchase } from "../../types";
 
+describe("OrderForm geometría segura (#667)", () => {
+  it("mantiene el resumen en el flujo y limita la barra fija a importes y acciones", () => {
+    const order = {
+      id: "layout-order", storeId: "store_olivia", customerId: "", items: [], deposit: 0,
+      orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2,
+      createdAt: "", updatedAt: "",
+    };
+    const { container } = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
+    expect(container.querySelector(".sticky.bottom-3")).toBeNull();
+    const actions = container.querySelector('[aria-label="Acciones del pedido"]');
+    expect(actions?.textContent).not.toContain("Elige o crea una clienta");
+    expect(screen.getByRole("button", { name: "Guardar pedido" }).className).toContain("flex-[1.4]");
+    expect(screen.getByLabelText("Estado del pedido").closest("div.max-w-4xl")?.className).toContain("lg:grid-cols-3");
+    expect(screen.getByRole("button", { name: "+ Nuevo cliente" }).parentElement?.className).toContain("grid-cols-[minmax(0,1fr)_auto]");
+  });
+});
+
 const { mockUpsertOrder, activeStore, state } = vi.hoisted(() => ({
   mockUpsertOrder: vi.fn().mockResolvedValue(undefined),
   activeStore: {

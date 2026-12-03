@@ -870,7 +870,7 @@ export function OrderForm({
   }
 
   return (
-    <div className="space-y-6 pb-8">
+    <div className="mx-auto w-full max-w-5xl space-y-6 pb-8">
       <fieldset disabled={saving} className="space-y-6">
       {conflictingDraft && (
         <div className="rounded-lg bg-warning/10 p-3 space-y-3">
@@ -896,6 +896,7 @@ export function OrderForm({
         </div>
       )}
       <div className="space-y-2">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 max-w-4xl">
         <SearchSelect
           label="Cliente"
           placeholder="Busca por nombre o teléfono"
@@ -916,6 +917,7 @@ export function OrderForm({
           }}
         />
         <Button variant="ghost" size="sm" onClick={() => setNewCustomerOpen(true)}>+ Nuevo cliente</Button>
+        </div>
         {isTiered && selectedCustomer && !missingTier && <p className="text-sm text-ink-soft" aria-live="polite">Precio para este pedido: <strong className="text-ink">{tiers.find((tier) => tier.id === currentTier)?.label ?? "Precio de la tienda"}</strong>. Se aplica a los productos nuevos; los precios ajustados a mano se conservan.</p>}
         {missingTier && <p className="text-danger">El nivel de precio de esta clienta ya no está disponible. Elige uno para este pedido.</p>}
         {isTiered && assignedTier && !tiers.some((tier) => tier.id === assignedTier) && (
@@ -1066,6 +1068,7 @@ export function OrderForm({
                 if (!product || !isVariantProduct(product)) return null;
                 const selected = product.variants!.find((v) => v.id === line.variantId);
                 return (
+                  <div className="max-w-2xl">
                   <SelectField
                     label="Color"
                     aria-required="true"
@@ -1082,6 +1085,7 @@ export function OrderForm({
                       })),
                     ]}
                   />
+                  </div>
                 );
               })()}
               {/* #467: the badge marks a price Fer actually TYPED — a manual
@@ -1206,7 +1210,7 @@ export function OrderForm({
           )}
         </Card>
       )}
-      <div className="grid grid-cols-2 gap-2">
+      <div className={`grid grid-cols-1 gap-3 max-w-4xl ${installmentsOn ? "sm:grid-cols-2" : "sm:grid-cols-2 lg:grid-cols-3"}`}>
         {!installmentsOn && (
           <TextField
             label="Anticipo"
@@ -1220,6 +1224,7 @@ export function OrderForm({
           />
         )}
         <TextField label="Fecha prometida" type="date" value={promisedDate} onChange={(event) => setPromisedDate(event.target.value)} />
+        <SelectField label="Estado del pedido" value={orderStatus} onChange={setOrderStatus} options={STATUS_OPTIONS} />
       </div>
       {hasPaymentEvidence &&
         order.inheritedDepositMaterialized !== true &&
@@ -1237,10 +1242,9 @@ export function OrderForm({
             />
           </div>
         )}
-      <SelectField label="Estado del pedido" value={orderStatus} onChange={setOrderStatus} options={STATUS_OPTIONS} />
       <TextArea label="Notas" value={notes} onChange={(event) => setNotes(event.target.value)} />
 
-      <div className="sticky bottom-3 z-10 rounded-xl border border-edge bg-paper/95 p-4 shadow-lift backdrop-blur-sm">
+      <div aria-label="Resumen del pedido" className="rounded-xl border border-edge bg-paper/95 p-4 shadow-lift">
         <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-3 lg:grid-cols-5">
           <StatRow label="Piezas">{totals?.pieces ?? "—"}</StatRow>
           <StatRow label="Total">{totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</StatRow>
@@ -1282,21 +1286,19 @@ export function OrderForm({
           sticks above the bottom nav while the form scrolls (md: the row stays
           in its natural place at the end).
         */}
-        <div className="fixed inset-x-0 bottom-15 md:static md:inset-auto z-20 mt-4 border-t border-edge bg-paper/95 backdrop-blur-sm px-4 py-2.5 shadow-lift md:border-0 md:bg-transparent md:px-0 md:py-0 md:shadow-none md:backdrop-blur-none" aria-label="Acciones del pedido">
+        <div className="fixed inset-x-0 bottom-15 z-20 mt-4 border-t border-edge bg-paper/95 px-3 py-2 shadow-lift md:static md:mt-4 md:flex md:justify-end md:border-0 md:bg-transparent md:px-0 md:py-0 md:shadow-none" aria-label="Acciones del pedido">
           <div className="flex items-center gap-3">
-            <div className="min-w-0 flex-1 md:hidden">
-              <p className="text-xs text-ink-soft">Total {totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</p>
-              <p className="text-xs truncate">Saldo {totals ? <Money exact amount={totals.balance} /> : "—"}</p>
+            <div className="flex min-w-0 flex-1 items-center gap-2 whitespace-nowrap text-xs md:hidden">
+              <span>Total {totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</span>
+              <span>Saldo {totals ? <Money exact amount={totals.balance} /> : "—"}</span>
             </div>
-            {onCancel && <Button variant="ghost" full onClick={onCancel}>Cancelar</Button>}
-            <Button full size="lg" onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || !totals}>Guardar pedido</Button>
-            {!customerId && (
-              <p className="text-xs text-on-surface-soft -mt-2">Elige o crea una clienta para poder guardar.</p>
-            )}
+            {onCancel && <Button variant="ghost" size="lg" className="min-w-0 flex-1 whitespace-nowrap" onClick={onCancel}>Cancelar</Button>}
+            <Button size="lg" className="min-w-0 flex-[1.4] whitespace-nowrap" aria-describedby={!customerId ? "order-save-reason" : undefined} onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || !totals}>Guardar pedido</Button>
           </div>
         </div>
+        {!customerId && <p id="order-save-reason" className="sr-only">Elige o crea una clienta para poder guardar.</p>}
         {/* Room so the fixed bar (mobile) never covers the last form fields. */}
-        <div className="h-16 md:hidden" aria-hidden="true" />
+        <div className="h-20 md:hidden" aria-hidden="true" />
 
       <Dialog open={!!pendingCustomer} title="Cambiar cliente" onClose={() => { setPendingCustomer(null); setCustomerQuery(selectedCustomer?.name ?? ""); }} footer={<div className="flex w-full flex-col gap-2">
         <Button full onClick={() => pendingCustomer && applyCustomer(pendingCustomer, true)}>Aplicar precios de {pendingCustomer?.name}</Button>

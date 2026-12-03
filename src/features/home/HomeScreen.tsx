@@ -189,6 +189,7 @@ export function HomeScreen() {
                   // route mental «veo mi pedido → lo toco» — Total/Saldo included.
                   // It never changes state; the actions below stop the tap.
                   onClick={() => openOrder(o.id)}
+                  keyboardActionProvided
                 >
                   <div className="flex items-center justify-between gap-3">
                     {/* The keyboard/assistive entry: same destination as the

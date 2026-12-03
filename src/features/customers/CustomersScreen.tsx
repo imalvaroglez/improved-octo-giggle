@@ -125,7 +125,7 @@ export function CustomersScreen() {
               .reduce((sum, o) => sum + orderTotals(o).availableCredit, 0);
             const netDue = Math.max(0, due - favor);
             return (
-              <Card key={c.id} onClick={() => sheet.openEdit(c)}>
+              <Card key={c.id} onClick={() => sheet.openEdit(c)} keyboardActionLabel={`Editar a ${c.name}`}>
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <h3 className="font-semibold text-ink truncate">{c.name}</h3>
