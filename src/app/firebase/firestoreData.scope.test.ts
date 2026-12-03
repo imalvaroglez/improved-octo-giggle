@@ -121,6 +121,9 @@ describe("loadCloudState store scope (#658)", () => {
     expect(entitySubscriptions.every((ref) => ref.constraints?.some(
       (constraint) => constraint.field === "storeId" && constraint.operator === "==" && constraint.value === "store-b"
     ))).toBe(true);
+    expect(mocks.onSnapshot.mock.calls.slice(1).every(([, options]) =>
+      (options as { includeMetadataChanges?: boolean })?.includeMetadataChanges === true
+    )).toBe(true);
 
     const storesListener = mocks.onSnapshot.mock.calls[0][1] as (value: ReturnType<typeof snapshot>) => void;
     storesListener(snapshot([storeA, storeB]));
@@ -128,7 +131,7 @@ describe("loadCloudState store scope (#658)", () => {
     expect(onChange).not.toHaveBeenCalled();
     expect(mocks.getDocs).not.toHaveBeenCalled();
 
-    for (const [ref, listener] of mocks.onSnapshot.mock.calls.slice(1)) {
+    for (const [ref, , listener] of mocks.onSnapshot.mock.calls.slice(1)) {
       const queryRef = ref as { base?: { name: string }; name?: string };
       (listener as (value: ReturnType<typeof snapshot>) => void)(snapshot([
         { id: `${queryRef.base?.name ?? queryRef.name}-b`, storeId: "store-b" },
@@ -177,9 +180,9 @@ describe("loadCloudState store scope (#658)", () => {
 
     const productListener = mocks.onSnapshot.mock.calls.find(([ref]) =>
       (ref as { base?: { name: string } }).base?.name === "products"
-    )?.[1] as (value: ReturnType<typeof snapshot>) => void;
+    )?.[2] as (value: ReturnType<typeof snapshot>) => void;
     productListener(snapshot([], true));
-    for (const [ref, listener] of mocks.onSnapshot.mock.calls.slice(1)) {
+    for (const [ref, , listener] of mocks.onSnapshot.mock.calls.slice(1)) {
       if ((ref as { base?: { name: string } }).base?.name === "products") continue;
       (listener as (value: ReturnType<typeof snapshot>) => void)(snapshot([]));
     }

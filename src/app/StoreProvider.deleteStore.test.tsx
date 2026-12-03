@@ -87,4 +87,22 @@ describe("#375 deleteStore sequencing", () => {
     expect(calls.indexOf("unproject")).toBeLessThan(calls.indexOf("seal"));
     for (const c of calls) if (c.startsWith("delete:")) expect(calls.indexOf(c)).toBeLessThan(calls.indexOf("seal"));
   });
+
+  it("recovers from loading after deleting the only active store", async () => {
+    const empty: AppState = { ...stateWith(), stores: [], products: [], orders: [], activeStoreId: "" };
+    mocks.loadCloudState.mockReset().mockResolvedValueOnce(stateWith()).mockResolvedValueOnce(empty);
+    mocks.deleteEntity.mockResolvedValue(undefined);
+    mocks.unprojectPublicForStore.mockResolvedValue(undefined);
+    mocks.retainStoreEvidence.mockResolvedValue(undefined);
+    const wrapper = ({ children }: { children: React.ReactNode }) => <StoreProvider>{children}</StoreProvider>;
+    const { result } = renderHook(() => useStore(), { wrapper });
+    await waitFor(() => expect(result.current.stateStatus).toBe("ready"));
+
+    act(() => result.current.deleteStore("s1"));
+    await waitFor(() => expect(mocks.retainStoreEvidence).toHaveBeenCalledWith(expect.anything(), "s1"));
+    await waitFor(() => expect(mocks.loadCloudState).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(result.current.stateStatus).toBe("ready"));
+    expect(result.current.state.stores).toHaveLength(0);
+    expect(result.current.activeStore).toBeNull();
+  });
 });

@@ -180,7 +180,7 @@ export function subscribeCloudState(
       for (const name of CLOUD_STATE_COLLECTIONS) {
         const entityQ = query(collection(db, name), where("storeId", "==", activeStoreId));
         let receivedInitialSnapshot = false;
-        unsubscribers.push(onSnapshot(entityQ, (snap) => {
+        unsubscribers.push(onSnapshot(entityQ, { includeMetadataChanges: true }, (snap) => {
           if (tornDown) return;
           // An empty local cache is not evidence that this store has no business
           // records. Wait for the server snapshot before publishing readiness;

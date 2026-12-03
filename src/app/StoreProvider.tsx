@@ -1198,29 +1198,37 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // Received purchases (or legacy status-less ones) are RETAINED with the
         // money evidence — the rules deny their delete to everyone, forever.
         persistInBackground("eliminar la tienda", async () => {
-          // 1) Operational cleanup while the owner still passes the rules.
-          // allSettled: a residual denial (e.g. a doc already deleted on a
-          // retry) must NOT abort the chain — the seal (privacy: public catalog
-          // off + membership expelled) proceeds; leftovers stay inaccessible
-          // except platform, which is the retention doctrine. Idempotent retry.
-          await Promise.allSettled([
-            deleteEntity(currentUser, "stores", storeId),
-            ...storeProducts.map((p) => deleteEntity(currentUser, "products", p.id)),
-            ...storeCustomers.map((c) => deleteEntity(currentUser, "customers", c.id)),
-            ...freeOrders.map((o) => deleteEntity(currentUser, "orders", o.id)),
-            ...storeSuppliers.map((x) => deleteEntity(currentUser, "suppliers", x.id)),
-            ...storePurchases.map((p) => deleteEntity(currentUser, "purchases", p.id)),
-          ]);
-          // Storage files (photos + supplier PII PDFs): best-effort, but BEFORE
-          // the seal — storage rules also resolve membership from adminStores.
-          await Promise.allSettled([
-            ...storeProducts.map((p) => deleteProductImage(storeId, p.id)),
-            ...storePurchases.filter((p) => p.documentPath).map((p) => deletePurchasePdf(p.documentPath!)),
-          ]);
-          // 2) Public projections off (still membership-gated).
-          await unprojectPublicForStore(store);
-          // 3) The seal LAST: expel every member and freeze pending invites.
-          await retainStoreEvidence(currentUser, storeId);
+          try {
+            // 1) Operational cleanup while the owner still passes the rules.
+            // allSettled: a residual denial (e.g. a doc already deleted on a
+            // retry) must NOT abort the chain — the seal (privacy: public catalog
+            // off + membership expelled) proceeds; leftovers stay inaccessible
+            // except platform, which is the retention doctrine. Idempotent retry.
+            await Promise.allSettled([
+              deleteEntity(currentUser, "stores", storeId),
+              ...storeProducts.map((p) => deleteEntity(currentUser, "products", p.id)),
+              ...storeCustomers.map((c) => deleteEntity(currentUser, "customers", c.id)),
+              ...freeOrders.map((o) => deleteEntity(currentUser, "orders", o.id)),
+              ...storeSuppliers.map((x) => deleteEntity(currentUser, "suppliers", x.id)),
+              ...storePurchases.map((p) => deleteEntity(currentUser, "purchases", p.id)),
+            ]);
+            // Storage files (photos + supplier PII PDFs): best-effort, but BEFORE
+            // the seal — storage rules also resolve membership from adminStores.
+            await Promise.allSettled([
+              ...storeProducts.map((p) => deleteProductImage(storeId, p.id)),
+              ...storePurchases.filter((p) => p.documentPath).map((p) => deletePurchasePdf(p.documentPath!)),
+            ]);
+            // 2) Public projections off (still membership-gated).
+            await unprojectPublicForStore(store);
+            // 3) The seal LAST: expel every member and freeze pending invites.
+            await retainStoreEvidence(currentUser, storeId);
+          } finally {
+            // Deleting the last active store has no nextStoreId to trigger the
+            // normal selection reload. The current generation was invalidated
+            // above, so reload the directory after cleanup or failure to leave
+            // loading and discover any store added in the meantime.
+            if (wasActive && !nextStoreId) setLoadAttempt((attempt) => attempt + 1);
+          }
         });
       }
     },
