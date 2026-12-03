@@ -8,6 +8,7 @@ import { StoreProvider } from "./StoreProvider";
 import { fixtureState } from "../lib/testFixtures";
 import { ToastProvider } from "../design-system";
 import { ThemeProvider } from "../design-system/theme";
+import type { AppState } from "../types";
 
 const mocks = vi.hoisted(() => ({
   user: { uid: "uid_fer", email: "fer@olivia.mx", role: "member" as "member" | "super_admin" },
@@ -28,7 +29,10 @@ vi.mock("./firebase/firestoreData", async (importOriginal) => {
   return {
     ...actual,
     loadCloudState: mocks.loadCloudState,
-    subscribeCloudState: vi.fn(() => () => {}),
+    subscribeCloudState: vi.fn((_user: unknown, initialState: AppState, publish: (state: AppState) => void) => {
+      publish(initialState);
+      return () => {};
+    }),
     saveEntity: vi.fn(async () => {}),
     projectPublicForStore: vi.fn(async () => {}),
   };

@@ -72,7 +72,11 @@ beforeEach(() => {
   hooks.snapshot = null;
   hooks.user = { uid: "owner-1", role: "member", email: "owner@example.test" } as AppUser;
   hooks.load.mockReset().mockResolvedValue(stateWith(store()));
-  hooks.subscribe.mockReset().mockImplementation((...args) => { hooks.snapshot = args[args.length - 1]; });
+  hooks.subscribe.mockReset().mockImplementation((_user, initialState, onChange) => {
+    hooks.snapshot = onChange;
+    onChange(initialState);
+    return () => {};
+  });
   hooks.save.mockReset().mockResolvedValue(undefined);
   hooks.invite.mockReset().mockResolvedValue(undefined);
   hooks.membership.mockReset().mockImplementation(async (_storeId: string, change: { kind: string; email?: string; memberUid?: string }) => {

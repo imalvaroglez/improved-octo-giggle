@@ -53,7 +53,7 @@ test("the allowlisted platform email becomes super_admin and fixtures stay in th
   await page.getByRole("button", { name: "Tienda", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Administrar tienda" })).toBeVisible();
   await gotoClean(page);
-  await expect(page.getByText(/¿Qué necesitas hacer hoy en (Santi|Joyería)\?/)).toBeVisible({
+  await expect(page.getByText(/¿Qué necesitas hacer hoy en (Olivia|Santi|Joyería)\?/)).toBeVisible({
     timeout: 15000,
   });
 });

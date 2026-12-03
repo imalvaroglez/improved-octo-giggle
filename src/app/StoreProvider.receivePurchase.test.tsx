@@ -25,7 +25,11 @@ vi.mock("./firebase/firestoreData", async (importOriginal) => {
   return {
     ...actual,
     loadCloudState: mocks.loadCloudState,
-    subscribeCloudState: vi.fn(() => () => {}),
+    subscribeCloudState: vi.fn((...args: unknown[]) => {
+      const publish = args[2] as ((state: unknown) => void) | undefined;
+      publish?.(args[1]);
+      return () => {};
+    }),
     receivePurchaseTx: mocks.receivePurchaseTx,
   };
 });

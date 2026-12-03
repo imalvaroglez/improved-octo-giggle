@@ -116,6 +116,54 @@ export async function seedEmulatorFixtures(email = ADMIN_EMAIL, password = "pass
   }
 }
 
+// The Olivia editor smoke needs a published storefront before it exercises the
+// UI. The general admin fixture seeds only private records, so arrange the
+// public identity/catalog explicitly instead of relying on startup migrations.
+export async function seedOliviaPublicProjection() {
+  const auth = await adminToken(ADMIN_EMAIL, "password123");
+  const headers = { "Content-Type": "application/json", Authorization: `Bearer ${auth.token}` };
+  const patch = async (collection: string, id: string, data: Record<string, unknown>) => {
+    const response = await fetch(`${FIRESTORE_REST}/${collection}/${id}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ fields: toFields(data) }),
+    });
+    if (!response.ok) throw new Error(`Fixture write failed for ${collection}/${id}: ${response.status} ${await response.text()}`);
+  };
+
+  const slug = await fetch(`${FIRESTORE_REST}/slugs/olivia`, { headers });
+  if (slug.status === 404) {
+    await patch("slugs", "olivia", { storeId: "store_olivia", ownerUid: auth.uid, claimedAt: Date.now() });
+  } else if (!slug.ok) {
+    throw new Error(`Could not read fixture slug olivia: ${slug.status}`);
+  } else {
+    const document = await slug.json() as { fields?: { storeId?: { stringValue?: string } } };
+    if (document.fields?.storeId?.stringValue !== "store_olivia") {
+      throw new Error("Fixture slug olivia belongs to another store");
+    }
+  }
+
+  const state = buildSeedState();
+  const store = state.stores.find((candidate) => candidate.id === "store_olivia");
+  if (!store) throw new Error("Fixture store Olivia is missing");
+  await patch("publicStores", "olivia", {
+    storeId: store.id,
+    slug: store.slug,
+    name: store.name,
+    type: store.type,
+    whatsappPhone: store.whatsappPhone ?? null,
+    storefront: store.storefront ?? null,
+    priceTiers: null,
+    defaultTierId: null,
+  });
+  await patch("publicCatalogs", "olivia", {
+    storeId: store.id,
+    storeSlug: store.slug,
+    categories: [],
+    products: [],
+  });
+}
+
 // Test-only direct Firestore write (emulator REST). Used by the refresh e2e to
 // simulate data landing "between deploys" without going through the UI.
 export async function writeEmulatorDoc(
@@ -345,7 +393,7 @@ export async function loginAsFirstAdmin(page: Page, password = "password123") {
 // Wait for the explicit test fixture, then normalize on Santi.
 export async function waitForCloudSeed(page: Page) {
   await gotoClean(page);
-  await expect(page.getByText(/¿Qué necesitas hacer hoy en (Santi|Joyería)\?/)).toBeVisible({
+  await expect(page.getByText(/¿Qué necesitas hacer hoy en (Olivia|Santi|Joyería)\?/)).toBeVisible({
     timeout: 20000,
   });
   // If Joyería (or anything else) is active, switch to Santi.

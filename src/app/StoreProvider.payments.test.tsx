@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, render, screen, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppState, Order, OrderPayment } from "../types";
 import type { AppUser } from "./firebase/auth";
@@ -64,7 +65,11 @@ beforeEach(() => {
   hooks.user = { uid: "operator-a", role: "member", email: "operator-a@example.test" } as AppUser;
   hooks.load.mockReset().mockResolvedValue(state());
   hooks.register.mockReset(); hooks.fetch.mockReset();
-  hooks.subscribe.mockReset().mockImplementation((_user, callback) => { hooks.snapshot = callback; return () => {}; });
+  hooks.subscribe.mockReset().mockImplementation((_user, initialState, callback) => {
+    hooks.snapshot = callback;
+    callback(initialState);
+    return () => {};
+  });
 });
 
 describe("confirmed payment display", () => {
@@ -192,4 +197,20 @@ describe("#279 QA MAYOR-4 — barrido incremental por revisión", () => {
     await act(async () => { await context.loadFinancialPosition(); });
     expect(hooks.fetch).toHaveBeenCalledTimes(2);
   });
+});
+
+it("keeps the activation position loaded when a child requests it during store hydration", async () => {
+  hooks.fetch.mockResolvedValue({ payments: [], order });
+  function LoadOnStoreHydration() {
+    context = useStore();
+    useEffect(() => {
+      if (context.state.activeStoreId) void context.loadFinancialPosition();
+    }, [context.state.activeStoreId]);
+    return <span data-testid="financial-status">{context.financial.status}</span>;
+  }
+
+  render(<StoreProvider><LoadOnStoreHydration /></StoreProvider>);
+
+  await waitFor(() => expect(screen.getByTestId("financial-status")).toHaveTextContent("ready"));
+  expect(context.financial.activatedAt).toBe("2026-11-01T00:00:00.000Z");
 });

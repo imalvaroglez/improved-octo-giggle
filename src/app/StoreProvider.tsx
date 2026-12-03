@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useReducer,
   useRef,
   useState,
@@ -156,6 +157,7 @@ export type Action =
   | { type: "UPDATE_STORE"; store: Store }
   | { type: "DELETE_STORE"; storeId: string }
   | { type: "SET_ACTIVE_STORE"; storeId: string }
+  | { type: "REPLACE_STORES"; stores: Store[] }
   | { type: "ADD_PRODUCT"; product: Product }
   | { type: "UPDATE_PRODUCT"; product: Product }
   | { type: "DELETE_PRODUCT"; productId: string }
@@ -218,23 +220,52 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     case "UPDATE_STORE":
       return { ...state, stores: state.stores.map((s) => (s.id === action.store.id ? action.store : s)) };
-    case "DELETE_STORE":
+    case "DELETE_STORE": {
+      const activeStoreId = state.activeStoreId === action.storeId
+        ? state.stores.find((store) => store.id !== action.storeId)?.id ?? null
+        : state.activeStoreId;
+      const belongsToActiveStore = (item: { storeId: string }) => item.storeId === activeStoreId;
       return {
         ...state,
         stores: state.stores.filter((s) => s.id !== action.storeId),
-        products: state.products.filter((p) => p.storeId !== action.storeId),
-        categories: state.categories.filter((c) => c.storeId !== action.storeId),
-        suppliers: state.suppliers.filter((s) => s.storeId !== action.storeId),
-        purchases: state.purchases.filter((p) => p.storeId !== action.storeId),
-        customers: state.customers.filter((c) => c.storeId !== action.storeId),
-        orders: state.orders.filter((o) => o.storeId !== action.storeId),
-        activeStoreId:
-          state.activeStoreId === action.storeId
-            ? state.stores.find((s) => s.id !== action.storeId)?.id ?? null
-            : state.activeStoreId,
+        products: (state.products ?? []).filter(belongsToActiveStore),
+        categories: (state.categories ?? []).filter(belongsToActiveStore),
+        suppliers: (state.suppliers ?? []).filter(belongsToActiveStore),
+        purchases: (state.purchases ?? []).filter(belongsToActiveStore),
+        customers: (state.customers ?? []).filter(belongsToActiveStore),
+        orders: (state.orders ?? []).filter(belongsToActiveStore),
+        expenses: (state.expenses ?? []).filter(belongsToActiveStore),
+        supplierLinks: (state.supplierLinks ?? []).filter(belongsToActiveStore),
+        rankingConfirmations: (state.rankingConfirmations ?? []).filter(belongsToActiveStore),
+        points: (state.points ?? []).filter(belongsToActiveStore),
+        pointEntries: (state.pointEntries ?? []).filter(belongsToActiveStore),
+        pointOperations: (state.pointOperations ?? []).filter(belongsToActiveStore),
+        pointExhibitors: (state.pointExhibitors ?? []).filter(belongsToActiveStore),
+        activeStoreId,
       };
-    case "SET_ACTIVE_STORE":
-      return { ...state, activeStoreId: action.storeId || null };
+    }
+    case "SET_ACTIVE_STORE": {
+      const activeStoreId = action.storeId || null;
+      return {
+        ...state,
+        activeStoreId,
+        products: state.products.filter((item) => item.storeId === activeStoreId),
+        categories: state.categories.filter((item) => item.storeId === activeStoreId),
+        suppliers: state.suppliers.filter((item) => item.storeId === activeStoreId),
+        purchases: state.purchases.filter((item) => item.storeId === activeStoreId),
+        customers: state.customers.filter((item) => item.storeId === activeStoreId),
+        orders: state.orders.filter((item) => item.storeId === activeStoreId),
+        expenses: state.expenses.filter((item) => item.storeId === activeStoreId),
+        supplierLinks: (state.supplierLinks ?? []).filter((item) => item.storeId === activeStoreId),
+        rankingConfirmations: (state.rankingConfirmations ?? []).filter((item) => item.storeId === activeStoreId),
+        points: state.points.filter((item) => item.storeId === activeStoreId),
+        pointEntries: state.pointEntries.filter((item) => item.storeId === activeStoreId),
+        pointOperations: state.pointOperations.filter((item) => item.storeId === activeStoreId),
+        pointExhibitors: state.pointExhibitors.filter((item) => item.storeId === activeStoreId),
+      };
+    }
+    case "REPLACE_STORES":
+      return { ...state, stores: action.stores };
     case "ADD_PRODUCT":
       // Upsert-by-id: idempotent against the cloud-listener race (#232).
       return {
@@ -559,6 +590,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     error: string | null;
   }>({ uid: null, status: "idle", error: null });
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const pendingStoreSelection = useRef<{ uid: string; storeId: string | null } | null>(null);
+  const hydratedUid = useRef<string | null>(null);
+  const cloudLoadGeneration = useRef(0);
   // Background-write failures surface here (writes only; the initial load
   // failure lives in stateError/stateStatus). Versioned so a retry can't clear
   // a notice a newer failure already replaced.
@@ -566,7 +600,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // #279: the from-activation financial position state — loaded on demand
   // (two bounded reads, no listener) and reset when the active store changes.
   const [financial, setFinancial] = useState<{ status: "idle" | "loading" | "ready" | "error"; activatedAt?: string; cardPayments: CardPayment[] }>({ status: "idle", cardPayments: [] });
-  useEffect(() => {
+  const financialLoadGeneration = useRef(0);
+  useLayoutEffect(() => {
+    financialLoadGeneration.current += 1;
     setFinancial({ status: "idle", cardPayments: [] });
   }, [state.activeStoreId]);
   const syncErrorVersion = useRef(0);
@@ -669,93 +705,136 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let unsub: (() => void) | undefined;
     let active = true;
     if (user) {
+      const generation = ++cloudLoadGeneration.current;
+      const isCurrent = () => active && cloudLoadGeneration.current === generation && currentUid.current === user.uid;
+      if (hydratedUid.current !== user.uid) {
+        hydratedUid.current = user.uid;
+        dispatch({ type: "REPLACE_STATE", state: emptyAppState() });
+      }
       setCloudLoad({ uid: user.uid, status: "loading", error: null });
+      const pendingSelection = pendingStoreSelection.current;
+      const requestedStoreId = pendingSelection?.uid === user.uid
+        ? pendingSelection.storeId
+        : loadPreferredStoreId() ?? undefined;
+      if (pendingSelection?.uid === user.uid) pendingStoreSelection.current = null;
+      let subscribedStoreId: string | null = null;
+      let hasHydrated = false;
+      let listenerFailed = false;
       const publishCloudState = (raw: AppState) => {
-        if (!active || currentUid.current !== user.uid) return;
-        const migrated = migrateCatalog(raw);
-        // Cloud snapshots reconcile per order (never clobber newer business
-        // revisions or payment accumulators with a stale load) — the same
-        // guarantee #177 gave the listener before the eradication merge.
-        dispatch({ type: "REPLACE_CLOUD_STATE", state: migrated });
-        setCloudLoad({ uid: user.uid, status: "ready", error: null });
-      };
-      loadCloudState(user)
-        .then(async (s) => {
-          // Auth can change while the first cloud read is in flight. Never let
-          // a previous account hydrate this provider after its listener is gone.
-          if (!active || currentUid.current !== user.uid) return;
-          const migrated = migrateCatalog(s);
+        if (!isCurrent() || listenerFailed) return;
+        if (raw.activeStoreId !== subscribedStoreId) return;
+        const activeStores = raw.activeStoreId
+          ? raw.stores.filter((store) => store.id === raw.activeStoreId)
+          : [];
+        const migratedActive = migrateCatalog({ ...raw, stores: activeStores });
+        const stores = raw.stores.map((store) =>
+          migratedActive.stores.find((candidate) => candidate.id === store.id) ?? store
+        );
+        const migrated = { ...migratedActive, stores, activeStoreId: raw.activeStoreId };
+        const firstSnapshot = !hasHydrated;
+        hasHydrated = true;
+        if (firstSnapshot) {
           const writes: Promise<void>[] = [];
           for (const product of migrated.products) {
-            const before = s.products.find((p) => p.id === product.id);
+            const before = raw.products.find((item) => item.id === product.id);
             if (before !== product) writes.push(saveEntity(user, "products", product));
           }
           for (const category of migrated.categories) {
-            if (!s.categories.some((c) => c.id === category.id)) {
+            if (!raw.categories.some((item) => item.id === category.id)) {
               writes.push(saveEntity(user, "categories", category));
             }
           }
-          // scalable-pricing migration: persist ONLY the docs that changed
-          // (identity comparison — the migration keeps refs for unchanged
-          // entities) and republish each affected store's catalog ONCE.
           const migratedStores: Store[] = [];
           for (const store of migrated.stores) {
-            const before = s.stores.find((x) => x.id === store.id);
+            const before = raw.stores.find((item) => item.id === store.id);
             if (before !== store) {
-              // The cloud loader already returned the canonical owner/member
-              // fields, including for a super_admin operating another store.
               writes.push(saveEntity(user, "stores", store));
               migratedStores.push(store);
             }
-          }
-          // Normalize orders in memory only: writing a stale migration snapshot
-          // here could overwrite an order edited by another device.
-          // Render FIRST, persist in the background: on a cold/slow backend the
-          // awaited writes delayed REPLACE_STATE so much that a REPLACE arriving
-          // after the user switched stores reverted their selection. Migration
-          // is idempotent, so a failed background write just re-migrates on the
-          // next load.
-          // Restore the latest explicitly selected store after auth hydration.
-          // Read at dispatch time so a switch made while loading wins.
-          const preferred = loadPreferredStoreId();
-          if (preferred && migrated.stores.some((store) => store.id === preferred)) {
-            dispatch({ type: "SET_ACTIVE_STORE", storeId: preferred });
           }
           dispatch({ type: "REPLACE_STATE", state: migrated });
           setCloudLoad({ uid: user.uid, status: "ready", error: null });
           void (async () => {
             try {
               await Promise.all(writes);
-              // One public republish per affected store (not per product).
               await Promise.all(
                 migratedStores.map((store) =>
-                  persistInBackground("publicar el catálogo", () => projectPublicForStore(store, migrated.products, migrated.categories))
+                  persistInBackground("publicar el catálogo", () =>
+                    projectPublicForStore(
+                      store,
+                      migrated.products.filter((product) => product.storeId === store.id),
+                      migrated.categories.filter((category) => category.storeId === store.id)
+                    )
+                  )
                 )
               );
             } catch {
               // Background migration write failed — retried on next load.
             }
           })();
+          return;
+        }
+        // Cloud snapshots reconcile per order (never clobber newer business
+        // revisions or payment accumulators with a stale load) — the same
+        // guarantee #177 gave the listener before the eradication merge.
+        dispatch({ type: "REPLACE_CLOUD_STATE", state: migrated });
+        setCloudLoad({ uid: user.uid, status: "ready", error: null });
+      };
+      loadCloudState(user, requestedStoreId)
+        .then((initialState) => {
+          // Auth or store selection can change while the directory is loading.
+          if (!isCurrent()) return;
+          subscribedStoreId = initialState.activeStoreId;
+          let availableStores = initialState.stores;
+          try {
+            unsub = subscribeCloudState(
+              user,
+              initialState,
+              publishCloudState,
+              () => {
+                if (isCurrent()) {
+                  listenerFailed = true;
+                  setCloudLoad({ uid: user.uid, status: "error", error: "No se pudieron actualizar tus tiendas. Revisa tu conexión e intenta de nuevo." });
+                }
+              },
+              (stores) => {
+                if (!isCurrent() || listenerFailed) return;
+                const activeStillAccessible = subscribedStoreId && stores.some((store) => store.id === subscribedStoreId);
+                const chooserOpen = !subscribedStoreId && availableStores.length > 0;
+                availableStores = stores;
+                // The initial directory listener can beat the active store's
+                // entity snapshots. Don't turn an empty provider state with
+                // known stores into the chooser before its preferred store is
+                // hydrated; the reducer intentionally preserves an open chooser.
+                if (hasHydrated) dispatch({ type: "REPLACE_STORES", stores });
+                if (activeStillAccessible || chooserOpen) return;
+
+                const preferred = loadPreferredStoreId();
+                const nextStoreId = preferred && stores.some((store) => store.id === preferred)
+                  ? preferred
+                  : stores[0]?.id ?? null;
+                if (nextStoreId === subscribedStoreId) return;
+                subscribedStoreId = nextStoreId;
+                cloudLoadGeneration.current += 1;
+                pendingStoreSelection.current = { uid: user.uid, storeId: nextStoreId };
+                savePreferredStoreId(nextStoreId);
+                dispatch({ type: "SET_ACTIVE_STORE", storeId: nextStoreId ?? "" });
+                setLoadAttempt((attempt) => attempt + 1);
+              }
+            );
+          } catch {
+            if (isCurrent()) setCloudLoad({ uid: user.uid, status: "error", error: "No se pudieron actualizar tus tiendas. Revisa tu conexión e intenta de nuevo." });
+          }
         })
         .catch((error) => {
-          if (!active || currentUid.current !== user.uid) return;
+          if (!isCurrent()) return;
           console.error("[Firestore] No se pudo cargar la tienda:", error);
           setCloudLoad({ uid: user.uid, status: "error", error: "No se pudieron cargar tus tiendas. Revisa tu conexión e intenta de nuevo." });
         });
-      try {
-        unsub = subscribeCloudState(
-          user,
-          publishCloudState,
-          () => {
-            if (active && currentUid.current === user.uid) {
-              setCloudLoad({ uid: user.uid, status: "error", error: "No se pudieron actualizar tus tiendas. Revisa tu conexión e intenta de nuevo." });
-            }
-          }
-        );
-      } catch {
-        setCloudLoad({ uid: user.uid, status: "error", error: "No se pudieron actualizar tus tiendas. Revisa tu conexión e intenta de nuevo." });
-      }
     } else {
+      cloudLoadGeneration.current += 1;
+      hydratedUid.current = null;
+      pendingStoreSelection.current = null;
       dispatch({ type: "REPLACE_STATE", state: emptyAppState() });
       setCloudLoad({ uid: null, status: "idle", error: null });
     }
@@ -845,11 +924,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     cloud,
     stateStatus,
     stateError,
-    retryStateLoad: () => setLoadAttempt((attempt) => attempt + 1),
+    retryStateLoad: () => {
+      cloudLoadGeneration.current += 1;
+      if (user) setCloudLoad({ uid: user.uid, status: "loading", error: null });
+      setLoadAttempt((attempt) => attempt + 1);
+    },
     financial,
     loadFinancialPosition: async () => {
       const storeId = state.activeStoreId;
       if (!storeId) return;
+      const loadGeneration = ++financialLoadGeneration.current;
+      const ownerUid = currentUid.current;
       setFinancial((prev) => ({ ...prev, status: "loading" }));
       try {
         // #279 QA (MAYOR-4): revision-gated incremental sweep — only orders
@@ -859,7 +944,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // stale for the next round instead of failing the whole position.
         const cachedByOrder = paymentCacheRef.current.uid === paymentUid && paymentCacheRef.current.generation === paymentSession.current.generation
           ? paymentCacheRef.current.byOrder : {};
-        const storeOrders = state.orders.filter((order) => order.storeId === storeId);
+        const storeOrders = latestState.current.orders.filter((order) => order.storeId === storeId);
         const results = await Promise.all(
           storeOrders.map((order) =>
             cachedByOrder[order.id]?.revision === (order.paymentsRevision ?? 0)
@@ -871,6 +956,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ensureStoreFinancials(storeId),
           loadCardPayments(storeId),
         ]);
+        if (loadGeneration !== financialLoadGeneration.current
+          || latestState.current.activeStoreId !== storeId
+          || currentUid.current !== ownerUid) return;
         setPaymentCache((prev) => {
           const base = prev.uid === paymentUid && prev.generation === paymentSession.current.generation ? { ...prev.byOrder } : {};
           for (const result of results) {
@@ -878,11 +966,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           return { uid: paymentUid, generation: paymentSession.current.generation, byOrder: base };
         });
-        // The store may have changed while loading — keep the freshest only.
-        setFinancial((prev) => (state.activeStoreId === storeId
-          ? { status: "ready", activatedAt: marker.activatedAt, cardPayments }
-          : prev));
+        setFinancial({ status: "ready", activatedAt: marker.activatedAt, cardPayments });
       } catch (error) {
+        if (loadGeneration !== financialLoadGeneration.current
+          || latestState.current.activeStoreId !== storeId
+          || currentUid.current !== ownerUid) return;
         console.error("[Firestore] Error al cargar la posición financiera:", error);
         setFinancial((prev) => ({ ...prev, status: "error" }));
       }
@@ -923,7 +1011,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       } catch (error) {
         throw new PublicCatalogProjectionError(error);
       }
+      savePreferredStoreId(store.id);
+      pendingStoreSelection.current = { uid: currentUser.uid, storeId: store.id };
+      cloudLoadGeneration.current += 1;
+      setCloudLoad({ uid: currentUser.uid, status: "loading", error: null });
       dispatch({ type: "ADD_STORE", store: privateStore });
+      setLoadAttempt((attempt) => attempt + 1);
       return privateStore;
     },
     updateStore: async (patch) => {
@@ -1072,7 +1165,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     deleteStore: (storeId) => {
       const currentUser = requireAuthenticatedUser();
       const store = state.stores.find((s) => s.id === storeId);
+      const wasActive = state.activeStoreId === storeId;
+      const nextStoreId = wasActive ? state.stores.find((candidate) => candidate.id !== storeId)?.id ?? null : null;
+      if (wasActive) {
+        cloudLoadGeneration.current += 1;
+        savePreferredStoreId(nextStoreId);
+        pendingStoreSelection.current = { uid: currentUser.uid, storeId: nextStoreId };
+        setCloudLoad({ uid: currentUser.uid, status: "loading", error: null });
+      }
       dispatch({ type: "DELETE_STORE", storeId });
+      if (wasActive && nextStoreId) setLoadAttempt((attempt) => attempt + 1);
       if (store) {
         // #375 (PO decision, 18-nov): retention with expulsion. Money evidence
         // (paid orders + payments + priceEvents) stays frozen, readable only by
@@ -1097,29 +1199,37 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // Received purchases (or legacy status-less ones) are RETAINED with the
         // money evidence — the rules deny their delete to everyone, forever.
         persistInBackground("eliminar la tienda", async () => {
-          // 1) Operational cleanup while the owner still passes the rules.
-          // allSettled: a residual denial (e.g. a doc already deleted on a
-          // retry) must NOT abort the chain — the seal (privacy: public catalog
-          // off + membership expelled) proceeds; leftovers stay inaccessible
-          // except platform, which is the retention doctrine. Idempotent retry.
-          await Promise.allSettled([
-            deleteEntity(currentUser, "stores", storeId),
-            ...storeProducts.map((p) => deleteEntity(currentUser, "products", p.id)),
-            ...storeCustomers.map((c) => deleteEntity(currentUser, "customers", c.id)),
-            ...freeOrders.map((o) => deleteEntity(currentUser, "orders", o.id)),
-            ...storeSuppliers.map((x) => deleteEntity(currentUser, "suppliers", x.id)),
-            ...storePurchases.map((p) => deleteEntity(currentUser, "purchases", p.id)),
-          ]);
-          // Storage files (photos + supplier PII PDFs): best-effort, but BEFORE
-          // the seal — storage rules also resolve membership from adminStores.
-          await Promise.allSettled([
-            ...storeProducts.map((p) => deleteProductImage(storeId, p.id)),
-            ...storePurchases.filter((p) => p.documentPath).map((p) => deletePurchasePdf(p.documentPath!)),
-          ]);
-          // 2) Public projections off (still membership-gated).
-          await unprojectPublicForStore(store);
-          // 3) The seal LAST: expel every member and freeze pending invites.
-          await retainStoreEvidence(currentUser, storeId);
+          try {
+            // 1) Operational cleanup while the owner still passes the rules.
+            // allSettled: a residual denial (e.g. a doc already deleted on a
+            // retry) must NOT abort the chain — the seal (privacy: public catalog
+            // off + membership expelled) proceeds; leftovers stay inaccessible
+            // except platform, which is the retention doctrine. Idempotent retry.
+            await Promise.allSettled([
+              deleteEntity(currentUser, "stores", storeId),
+              ...storeProducts.map((p) => deleteEntity(currentUser, "products", p.id)),
+              ...storeCustomers.map((c) => deleteEntity(currentUser, "customers", c.id)),
+              ...freeOrders.map((o) => deleteEntity(currentUser, "orders", o.id)),
+              ...storeSuppliers.map((x) => deleteEntity(currentUser, "suppliers", x.id)),
+              ...storePurchases.map((p) => deleteEntity(currentUser, "purchases", p.id)),
+            ]);
+            // Storage files (photos + supplier PII PDFs): best-effort, but BEFORE
+            // the seal — storage rules also resolve membership from adminStores.
+            await Promise.allSettled([
+              ...storeProducts.map((p) => deleteProductImage(storeId, p.id)),
+              ...storePurchases.filter((p) => p.documentPath).map((p) => deletePurchasePdf(p.documentPath!)),
+            ]);
+            // 2) Public projections off (still membership-gated).
+            await unprojectPublicForStore(store);
+            // 3) The seal LAST: expel every member and freeze pending invites.
+            await retainStoreEvidence(currentUser, storeId);
+          } finally {
+            // Deleting the last active store has no nextStoreId to trigger the
+            // normal selection reload. The current generation was invalidated
+            // above, so reload the directory after cleanup or failure to leave
+            // loading and discover any store added in the meantime.
+            if (wasActive && !nextStoreId) setLoadAttempt((attempt) => attempt + 1);
+          }
         });
       }
     },
@@ -1182,12 +1292,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     },
     setActiveStore: (storeId) => {
-      requireAuthenticatedUser();
+      const currentUser = requireAuthenticatedUser();
       if (storeId && !state.stores.some((store) => store.id === storeId)) {
         throw new Error("No puedes seleccionar una tienda que no está disponible en tu cuenta.");
       }
       savePreferredStoreId(storeId);
+      if (state.activeStoreId === storeId) return;
+      cloudLoadGeneration.current += 1;
+      pendingStoreSelection.current = { uid: currentUser.uid, storeId };
+      setCloudLoad({ uid: currentUser.uid, status: "loading", error: null });
       dispatch({ type: "SET_ACTIVE_STORE", storeId: storeId ?? "" });
+      setLoadAttempt((attempt) => attempt + 1);
     },
     upsertProduct: async (product, baseline) => {
       requireAuthenticatedUser();

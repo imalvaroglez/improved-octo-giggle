@@ -51,7 +51,10 @@ describe("#552 — upsertOrder respeta el expectedRevision explícito del llamad
   beforeEach(() => {
     hooks.user = { uid: "operator-a", email: "op@test", role: "member" } as never;
     hooks.load.mockReset().mockResolvedValue(state());
-    hooks.subscribe.mockReset().mockReturnValue(() => {});
+    hooks.subscribe.mockReset().mockImplementation((_user, initialState, onChange) => {
+      onChange(initialState);
+      return () => {};
+    });
     hooks.save.mockReset().mockResolvedValue({ order: saved, stock: [] });
   });
 

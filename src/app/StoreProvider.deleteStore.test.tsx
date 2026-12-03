@@ -7,7 +7,11 @@ import type { AppState, Store, Product, Order } from "../types";
 const mocks = vi.hoisted(() => ({
   user: { uid: "fer375", email: "fer375@test.mx", role: "member" as const },
   loadCloudState: vi.fn(),
-  subscribeCloudState: vi.fn(() => () => {}),
+  subscribeCloudState: vi.fn((...args: unknown[]) => {
+    const publish = args[2] as ((state: AppState) => void) | undefined;
+    publish?.(args[1] as AppState);
+    return () => {};
+  }),
   deleteEntity: vi.fn(async () => {}),
   unprojectPublicForStore: vi.fn(async () => {}),
   retainStoreEvidence: vi.fn(async () => {}),
@@ -82,5 +86,23 @@ describe("#375 deleteStore sequencing", () => {
     expect(calls).toContain("delete:purchases:pu-draft"); // deletable purchase goes
     expect(calls.indexOf("unproject")).toBeLessThan(calls.indexOf("seal"));
     for (const c of calls) if (c.startsWith("delete:")) expect(calls.indexOf(c)).toBeLessThan(calls.indexOf("seal"));
+  });
+
+  it("recovers from loading after deleting the only active store", async () => {
+    const empty: AppState = { ...stateWith(), stores: [], products: [], orders: [], activeStoreId: "" };
+    mocks.loadCloudState.mockReset().mockResolvedValueOnce(stateWith()).mockResolvedValueOnce(empty);
+    mocks.deleteEntity.mockResolvedValue(undefined);
+    mocks.unprojectPublicForStore.mockResolvedValue(undefined);
+    mocks.retainStoreEvidence.mockResolvedValue(undefined);
+    const wrapper = ({ children }: { children: React.ReactNode }) => <StoreProvider>{children}</StoreProvider>;
+    const { result } = renderHook(() => useStore(), { wrapper });
+    await waitFor(() => expect(result.current.stateStatus).toBe("ready"));
+
+    act(() => result.current.deleteStore("s1"));
+    await waitFor(() => expect(mocks.retainStoreEvidence).toHaveBeenCalledWith(expect.anything(), "s1"));
+    await waitFor(() => expect(mocks.loadCloudState).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(result.current.stateStatus).toBe("ready"));
+    expect(result.current.state.stores).toHaveLength(0);
+    expect(result.current.activeStore).toBeNull();
   });
 });

@@ -337,9 +337,11 @@ export function MonthlyCloseScreen() {
   const [queue, setQueue] = useState<null | "pedidos" | "cobros" | "costo">(null);
   // #458: the period's AUTHORIZED snapshot (null = not closed) + confirm dialog.
   const [existingClose, setExistingClose] = useState<(CloseSnapshotDoc & { id: string }) | null>(null);
+  const [closeRead, setCloseRead] = useState<{ key: string; status: "loading" | "ready" | "error" }>({ key: "", status: "loading" });
   const [confirmClose, setConfirmClose] = useState(false);
   const [authorizing, setAuthorizing] = useState(false);
   const [closeError, setCloseError] = useState<string | null>(null);
+  const [sourceAttempt, setSourceAttempt] = useState(0);
   const [paymentsByOrder, setPaymentsByOrder] = useState<Record<string, OrderPayment[]>>({});
   const [loadingPayments, setLoadingPayments] = useState(true);
   // #129: a failed cobros load must SAY so — silent $0 would read as "no hay
@@ -382,18 +384,27 @@ export function MonthlyCloseScreen() {
     return () => {
       alive = false;
     };
-  }, [paymentOrderIds.join(",")]);
+  }, [paymentOrderIds.join(","), sourceAttempt]);
 
   const periodKey = `${month.year}-${String(month.month).padStart(2, "0")}`;
   const activeStoreId = activeStore?.id ?? "";
+  const closeReadKey = `${activeStoreId}:${periodKey}`;
+  const closeReadStatus = closeRead.key === closeReadKey ? closeRead.status : "loading";
+  const currentClose = closeRead.key === closeReadKey ? existingClose : null;
+  const retrySources = () => {
+    setLoadingPayments(true);
+    setCloseRead({ key: closeReadKey, status: "loading" });
+    setSourceAttempt((attempt) => attempt + 1);
+  };
   useEffect(() => {
     let alive = true;
     if (!activeStoreId) return;
+    setCloseRead({ key: closeReadKey, status: "loading" });
     loadLatestClose(activeStoreId, periodKey)
-      .then((snapshot) => { if (alive) setExistingClose(snapshot); })
-      .catch(() => { if (alive) setExistingClose(null); });
+      .then((snapshot) => { if (alive) { setExistingClose(snapshot); setCloseRead({ key: closeReadKey, status: "ready" }); } })
+      .catch(() => { if (alive) { setExistingClose(null); setCloseRead({ key: closeReadKey, status: "error" }); } });
     return () => { alive = false; };
-  }, [activeStoreId, periodKey]);
+  }, [activeStoreId, periodKey, sourceAttempt]);
 
   // #631: the period's collections reconciliation — Fer's observed totals per
   // medium plus personal-card/prior-distribution annotations (owner writes).
@@ -466,7 +477,8 @@ export function MonthlyCloseScreen() {
 
   // #455: skeleton of stable structure while anything is still loading — a
   // dash placeholder, never a $0 with a definitive look (#406 lesson).
-  const loading = stateStatus !== "ready" || loadingPayments;
+  const loading = stateStatus !== "ready" || loadingPayments || closeReadStatus === "loading";
+  const canAuthorizeClose = !loading && !paymentsFailed && closeReadStatus === "ready";
   const monthName = `${MONTH_NAMES[month.month - 1]} ${month.year}`;
   const isCurrentMonth = offset === 0;
 
@@ -535,7 +547,7 @@ export function MonthlyCloseScreen() {
     month,
     today: cdmxToday(),
     close,
-    existing: existingClose ?? undefined,
+    existing: currentClose ?? undefined,
     activationDate: activeStore.createdAt?.slice(0, 10),
     // #631 r2: a saved reconciliation over OTHER sources is stale — the
     // period cannot be declared íntegro on top of a dead verification.
@@ -544,7 +556,7 @@ export function MonthlyCloseScreen() {
   const isOwner = !!activeStore.ownerUid && activeStore.ownerUid === draftOwnerId;
   // Actor display: the owner reads as «la dueña» (platform users are not in
   // the store's state); any other actor keeps its UID (auditable).
-  const ownerName = existingClose?.authorizedByUid === activeStore.ownerUid ? "la dueña" : existingClose?.authorizedByUid ?? "";
+  const ownerName = currentClose?.authorizedByUid === activeStore.ownerUid ? "la dueña" : currentClose?.authorizedByUid ?? "";
 
   // #631: pure derivation over the loaded doc + the drafts in the inputs.
   const observedCash = parseAmount(observedCashText);
@@ -601,7 +613,7 @@ export function MonthlyCloseScreen() {
     <Screen>
       <ScreenHeader
         title="Cierre mensual"
-        subtitle={`${monthName} · ${isCurrentMonth ? "Periodo en curso · " : existingClose ? "Cerrado · importes de la versión sellada" : "Vista preliminar"}`}
+        subtitle={`${monthName} · ${isCurrentMonth ? "Periodo en curso · " : currentClose ? "Cerrado · importes de la versión sellada" : "Vista preliminar"}`}
         action={
           <div className="flex items-center gap-1" aria-label="Cambio de mes">
             <Button variant="ghost" aria-label="Mes anterior" className="min-w-10" onClick={() => setOffset((v) => v - 1)}>‹</Button>
@@ -620,10 +632,10 @@ export function MonthlyCloseScreen() {
             {close.costCoverage.partialByMissingCost && <Badge tone="warning">Estimación incompleta</Badge>}
           </p>
           <p className={`serif-display tnum text-4xl leading-tight mt-1 ${resultTone === "success" ? "text-success" : resultTone === "danger" ? "text-danger" : "text-ink"}`}>
-            {loading ? "—" : existingClose ? signedMoney(existingClose.totals.operatingResultCents ?? resultCents) : signedMoney(resultCents)}
+            {loading ? "—" : currentClose ? signedMoney(currentClose.totals.operatingResultCents ?? resultCents) : signedMoney(resultCents)}
           </p>
           <p className="text-sm text-on-surface-soft mt-2">
-            {existingClose
+            {currentClose
               ? "Importe de la versión sellada; los cambios posteriores generan una versión nueva."
               : "Este monto todavía no está autorizado para reparto."}
           </p>
@@ -846,11 +858,11 @@ export function MonthlyCloseScreen() {
         )}
 
         {/* #458: Revisión antes de cerrar — the formal act, owner-only. */}
-        {official.state === "cerrado" && existingClose ? (
+        {official.state === "cerrado" && currentClose ? (
           <Card>
             <div className="flex items-baseline justify-between gap-3">
               <h3 className="text-sm font-semibold text-ink">
-                Cerrado <Badge tone="success">versión {existingClose.version}</Badge>
+                Cerrado <Badge tone="success">versión {currentClose.version}</Badge>
               </h3>
               <Button size="sm" variant="secondary" onClick={() => navigate("/productos/reparto")}>
                 Ir a reparto de utilidades
@@ -860,25 +872,25 @@ export function MonthlyCloseScreen() {
             <div className="mt-2 space-y-1">
               <div className="flex items-baseline justify-between text-sm">
                 <span className="text-on-surface-soft">Ventas selladas</span>
-                <span className="tnum">{formatMoneyExact((existingClose.totals.salesCents ?? 0) / 100)}</span>
+                <span className="tnum">{formatMoneyExact((currentClose.totals.salesCents ?? 0) / 100)}</span>
               </div>
               <div className="flex items-baseline justify-between text-sm">
                 <span className="text-on-surface-soft">Costo sellado</span>
-                <span className="tnum">{formatMoneyExact((existingClose.totals.costCents ?? 0) / 100)}</span>
+                <span className="tnum">{formatMoneyExact((currentClose.totals.costCents ?? 0) / 100)}</span>
               </div>
               <div className="flex items-baseline justify-between text-sm">
                 <span className="text-on-surface-soft">Gastos sellados</span>
-                <span className="tnum">{formatMoneyExact((existingClose.totals.expensesCents ?? 0) / 100)}</span>
+                <span className="tnum">{formatMoneyExact((currentClose.totals.expensesCents ?? 0) / 100)}</span>
               </div>
               <div className="flex items-baseline justify-between text-sm font-semibold border-t border-rule pt-1">
                 <span className="text-ink">Resultado sellado</span>
-                <span className="tnum">{formatMoneyExact((existingClose.totals.operatingResultCents ?? 0) / 100)}</span>
+                <span className="tnum">{formatMoneyExact((currentClose.totals.operatingResultCents ?? 0) / 100)}</span>
               </div>
             </div>
             {/* Divergence: later edits recalculate a DIFFERENT live figure —
                 visible, never silently overriding the sealed version. */}
-            {typeof existingClose.totals.operatingResultCents === "number" &&
-              existingClose.totals.operatingResultCents !== close.operatingResultCents && (
+            {typeof currentClose.totals.operatingResultCents === "number" &&
+              currentClose.totals.operatingResultCents !== close.operatingResultCents && (
                 <p className="text-xs text-warning mt-2">
                   El recálculo actual ({formatMoneyExact(close.operatingResultCents / 100)}) difiere del periodo sellado:
                   los datos cambiaron tras el cierre.
@@ -889,11 +901,20 @@ export function MonthlyCloseScreen() {
               inmutables; correcciones posteriores generan una nueva versión (#202), nunca editan ésta.
             </p>
           </Card>
-        ) : official.state !== "en_curso" || existingClose === null ? (
+        ) : official.state !== "en_curso" || currentClose === null ? (
           <Card>
             <h3 className="text-sm font-semibold text-ink">Revisión antes de cerrar</h3>
             {official.state === "en_curso" ? (
               <p className="text-xs text-on-surface-soft mt-1">El mes aún no termina — un cierre sólo puede autorizarse al finalizar el periodo.</p>
+            ) : loading ? (
+              <p role="status" className="text-xs text-on-surface-soft mt-1">Verificando cobros y el estado del cierre…</p>
+            ) : paymentsFailed || closeReadStatus === "error" ? (
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                <p role="alert" className="text-xs text-danger">
+                  No se puede verificar el periodo completo. Revisa tu conexión antes de cerrar.
+                </p>
+                <Button size="sm" variant="secondary" onClick={retrySources}>Reintentar</Button>
+              </div>
             ) : official.impediments.length > 0 ? (
               <div className="mt-2 space-y-1">
                 {official.impediments.map((impediment) => (
@@ -912,7 +933,7 @@ export function MonthlyCloseScreen() {
                 <p className="text-xs text-on-surface-soft">
                   Periodo íntegro y verificado. Cerrar fija una versión del periodo; no autoriza ni realiza un reparto.
                 </p>
-                <Button className="mt-2" onClick={() => setConfirmClose(true)}>Cerrar {close.monthLabel}</Button>
+                <Button className="mt-2" disabled={!canAuthorizeClose} onClick={() => setConfirmClose(true)}>Cerrar {close.monthLabel}</Button>
               </div>
             ) : (
               <p className="text-xs text-on-surface-soft mt-1">
@@ -933,8 +954,9 @@ export function MonthlyCloseScreen() {
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setConfirmClose(false)}>Cancelar</Button>
               <Button
-                disabled={authorizing}
+                disabled={authorizing || !canAuthorizeClose}
                 onClick={() => {
+                  if (!canAuthorizeClose) return;
                   setAuthorizing(true);
                   setCloseError(null);
                   const snapshot = buildCloseSnapshot({
@@ -942,7 +964,7 @@ export function MonthlyCloseScreen() {
                     close,
                     uid: draftOwnerId,
                     now: new Date().toISOString(),
-                    version: nextCloseVersion(existingClose?.version),
+                    version: nextCloseVersion(currentClose?.version),
                   });
                   authorizeMonthlyClose(snapshot, state.pointOperations)
                     .then(() => {
