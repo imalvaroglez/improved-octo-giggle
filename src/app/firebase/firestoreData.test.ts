@@ -251,6 +251,26 @@ describe("stockSignal — señal gruesa de inventario (nunca cifras)", () => {
   });
 });
 
+it("#461 publica precios visibles por color y nunca costos ni niveles ocultos", () => {
+  const projected = projectPublicProductSummary(
+    baseProduct({
+      prices: { t_retail: 300, t_private: 1 },
+      variants: [
+        { id: "gold", color: "Dorado", cost: 100, prices: { t_retail: 350, t_private: 2 }, createdAt: "", updatedAt: "" },
+        { id: "silver", color: "Plateado", cost: 200, prices: { t_retail: 325, t_private: 3 }, createdAt: "", updatedAt: "" },
+      ],
+    }),
+    "santi",
+    { ...store, priceTiers: [{ id: "t_retail", label: "Regular", order: 1 }], defaultTierId: "t_retail" }
+  );
+  expect(projected.variants).toMatchObject([
+    { id: "gold", prices: { t_retail: 350 } },
+    { id: "silver", prices: { t_retail: 325 } },
+  ]);
+  expect(JSON.stringify(projected)).not.toContain("t_private");
+  expect(JSON.stringify(projected)).not.toContain('"cost"');
+});
+
 describe("publicProductId", () => {
   it("composes storeId + product slug", () => {
     expect(publicProductId("s1", "collar-de-oro")).toBe("s1__collar-de-oro");

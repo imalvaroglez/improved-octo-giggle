@@ -45,6 +45,7 @@ import { mergeProductOperational } from "../../lib/productMerge";
 import { purchaseExpenseAdjustment, purchaseInventoryUpdates } from "../../lib/purchases";
 import { applyConversion, buildConversionPreview, type ConversionMapping, type ConversionResult } from "../../lib/variantConversion";
 import { linkDocId, normalizeSupplierCode, type SupplierProductLink } from "../../lib/supplierLinks";
+import { variantEffectivePrice } from "../../lib/variantPrice";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
 import { todayIso } from "../../lib/dates";
 import { creditFieldCents, effectiveOrderStatus, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
@@ -2172,13 +2173,23 @@ function variantPublicStockSignal(v: ProductVariant): "agotado" | "pocas" | "dis
 /** #124: the public color list of a design — one product, N colors, each with
  * its photo; NEVER per-color counts or costs (same policy as the rest of the
  * projection). #461: colors that sell by size carry their public sizes too. */
-function publicVariants(product: Product) {
+function publicVariants(product: Product, pricing?: PublicPricingSource) {
   if (!isVariantProduct(product)) return undefined;
   return product.variants!.map((v) => ({
     id: v.id,
     color: v.color,
     imageUrl: v.photos?.find((photo) => photo.isPrimary)?.url ?? v.photos?.[0]?.url ?? null,
     stockSignal: variantPublicStockSignal(v),
+    ...(pricing?.priceTiers
+      ? (() => {
+          const prices = Object.fromEntries(
+            tiersForStore(pricing)
+              .map((tier) => [tier.id, variantEffectivePrice(v, tier.id, product)] as const)
+              .filter((entry): entry is readonly [string, number] => typeof entry[1] === "number")
+          );
+          return Object.keys(prices).length ? { prices } : {};
+        })()
+      : {}),
     ...(variantHasSizes(v)
       ? { sizes: v.sizes!.map((s) => ({ id: s.id, size: s.size, stockSignal: sizePublicStockSignal(s, v.lowStockAt) })) }
       : {}),
@@ -2212,8 +2223,11 @@ function publicPricesByTier(
   if (!store?.priceTiers || !product.prices) return undefined;
   const prices: Record<string, number> = {};
   for (const t of tiersForStore(store)) {
-    const value = product.prices[t.id];
-    if (typeof value === "number") prices[t.id] = value;
+    const values = product.variants?.length
+      ? product.variants.map((variant) => variantEffectivePrice(variant, t.id, product))
+      : [product.prices[t.id]];
+    const available = values.filter((value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0);
+    if (available.length) prices[t.id] = Math.min(...available);
   }
   return Object.keys(prices).length ? prices : undefined;
 }
@@ -2281,7 +2295,7 @@ export function projectPublicProductSummary(
     sortOrder: product.sortOrder ?? 0,
     stockSignal: publicStockSignal(product),
   };
-  const variants = publicVariants(product);
+  const variants = publicVariants(product, pricing);
   if (variants) summary.variants = variants;
   const resolved = publicPrice(product, pricing?.defaultTierId);
   if (typeof resolved === "number") summary.price = resolved;
@@ -2331,7 +2345,7 @@ export function projectPublicProductDetail(
     categories: named,
     stockSignal: publicStockSignal(product),
   };
-  const variants = publicVariants(product);
+  const variants = publicVariants(product, pricing);
   if (variants) detail.variants = variants;
   const resolved = publicPrice(product, pricing?.defaultTierId);
   if (typeof resolved === "number") detail.price = resolved;

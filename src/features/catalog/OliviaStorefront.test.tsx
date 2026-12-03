@@ -1012,13 +1012,13 @@ describe("#461 detalle — selección exacta color × talla (Dorado 4–7, Plate
   const sizedDetail: PublicProductDetail = {
     ...detail,
     variants: [
-      { id: "v_dorado", color: "Dorado", imageUrl: null, stockSignal: "disponible", sizes: [
+      { id: "v_dorado", color: "Dorado", imageUrl: null, stockSignal: "disponible", prices: { t_retail: 150, t_girly: 130, t_iconic: 100 }, sizes: [
         { id: "d4", size: "4", stockSignal: "disponible" },
         { id: "d5", size: "5", stockSignal: "disponible" },
         { id: "d6", size: "6", stockSignal: "disponible" },
         { id: "d7", size: "7", stockSignal: "disponible" },
       ] },
-      { id: "v_plateado", color: "Plateado", imageUrl: null, stockSignal: "disponible", sizes: [
+      { id: "v_plateado", color: "Plateado", imageUrl: null, stockSignal: "disponible", prices: { t_retail: 190, t_girly: 170, t_iconic: 140 }, sizes: [
         { id: "p8", size: "8", stockSignal: "disponible" },
         { id: "p9", size: "9", stockSignal: "disponible" },
         { id: "p10", size: "10", stockSignal: "disponible" },
@@ -1041,7 +1041,25 @@ describe("#461 detalle — selección exacta color × talla (Dorado 4–7, Plate
     fireEvent.change(talla, { target: { value: "d6" } });
     fireEvent.click(screen.getByRole("button", { name: "Agregar al carrito" }));
     const saved = JSON.parse(localStorage.getItem(cartKey)!);
-    expect(saved.lines[0]).toMatchObject({ productSlug: "anillo-blossom~v_dorado~d6", name: "Anillo Blossom · Dorado · 6" });
+    expect(saved.lines[0]).toMatchObject({
+      productSlug: "anillo-blossom~v_dorado~d6",
+      name: "Anillo Blossom · Dorado · 6",
+      unitPrices: { t_retail: 150, t_girly: 130, t_iconic: 100 },
+    });
+  });
+
+  it("muestra el precio del color elegido y conserva esos niveles en la bolsa", async () => {
+    await openDetail();
+    const prices = screen.getByRole("region", { name: "Precios por pieza" });
+    expect(within(prices).getByText("$150")).toBeTruthy();
+    fireEvent.change(screen.getByRole("combobox", { name: "Color" }), { target: { value: "v_plateado" } });
+    expect(within(prices).getByText("$190")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Agregar al carrito" }));
+    const saved = JSON.parse(localStorage.getItem(cartKey)!);
+    expect(saved.lines[0]).toMatchObject({
+      productSlug: "anillo-blossom~v_plateado~p8",
+      unitPrices: { t_retail: 190, t_girly: 170, t_iconic: 140 },
+    });
   });
 
   it("cambiar de color conserva la talla sólo si sigue siendo válida y re-verifica su disponibilidad", async () => {

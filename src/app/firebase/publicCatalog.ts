@@ -40,6 +40,8 @@ export type PublicProductVariant = {
   color: string;
   imageUrl: string | null;
   stockSignal: PublicStockSignal;
+  /** Per-level prices for this color, restricted to levels visible in the store. */
+  prices?: Record<string, number>;
   sizes?: { id: string; size: string; stockSignal: PublicStockSignal }[];
 };
 

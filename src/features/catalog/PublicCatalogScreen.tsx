@@ -268,14 +268,17 @@ export function PublicCatalogScreen({ slug }: { slug: string }) {
                   </div>
                 )}
                 {product.publicDescription && <p className="text-sm text-ink-soft mt-1">{product.publicDescription}</p>}
-                <PublicTierPrices store={store} product={product} />
+                <PublicTierPrices
+                  store={store}
+                  product={{ ...product, prices: chosen?.prices ?? product.prices, variants: undefined }}
+                />
                 {!soldOut ? (
                   <CartProductControl
                     key={`${lineSlug}-${quantityBySlug.get(lineSlug) ?? 0}`}
                     productSlug={lineSlug}
                     productName={lineName}
                     quantity={quantityBySlug.get(lineSlug) ?? 0}
-                    onAdd={() => cart.add({ ...cartItemFromPublicProduct({ ...product, image: lineImage }), ...(chosen ? { productSlug: lineSlug, name: lineName } : {}), inquire: soldOut })}
+                      onAdd={() => cart.add({ ...cartItemFromPublicProduct({ ...product, prices: chosen?.prices ?? product.prices, image: lineImage }), ...(chosen ? { productSlug: lineSlug, name: lineName } : {}), inquire: soldOut })}
                     onSetQty={cart.setQty}
                     full
                     className="mt-2"
@@ -288,7 +291,7 @@ export function PublicCatalogScreen({ slug }: { slug: string }) {
                     <Button
                       variant="secondary"
                       full
-                      onClick={() => cart.add({ ...cartItemFromPublicProduct({ ...product, image: lineImage }), ...(chosen ? { productSlug: lineSlug, name: lineName } : {}), inquire: true })}
+                      onClick={() => cart.add({ ...cartItemFromPublicProduct({ ...product, prices: chosen?.prices ?? product.prices, image: lineImage }), ...(chosen ? { productSlug: lineSlug, name: lineName } : {}), inquire: true })}
                     >
                       Pedir por encargo
                     </Button>

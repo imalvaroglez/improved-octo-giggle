@@ -307,7 +307,11 @@ function ProductDetail({ product, store }: { product: PublicProductDetail; store
     <div className="olv-detail-grid">
       <ProductGallery images={images} name={product.name} thumbnails />
       <div className="olv-detail-info"><p className="olv-eyebrow">Una pieza. Tu manera de llevarla.</p><h1>{product.name}</h1>
-        <PublicTierPrices store={store} product={product} mode="detail" />
+        <PublicTierPrices
+          store={store}
+          product={{ ...product, prices: variant?.prices ?? product.prices, variants: variant ? undefined : product.variants }}
+          mode="detail"
+        />
         {!!product.variants?.length && <SelectField label="Color" value={variant?.id ?? ""} onChange={setChosenColor} options={product.variants.map((v) => ({ value: v.id, label: `${v.color}${v.stockSignal === "agotado" ? " (agotado)" : ""}` }))} />}
         {sizes.length > 0 && <SelectField label="Talla" value={effectiveSize?.id ?? ""} onChange={(value) => setChosenSize(sizes.find((s) => s.id === value)?.size ?? null)} options={sizes.map((s) => ({ value: s.id, label: `${s.size}${s.stockSignal === "agotado" ? " (agotada)" : ""}` }))} />}
         {soldOut && <Badge tone="neutral">Agotado</Badge>}

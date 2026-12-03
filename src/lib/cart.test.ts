@@ -141,7 +141,7 @@ describe("#461 combinaciones color × talla en la bolsa", () => {
     name: "Anillo Sol",
     prices: { t_retail: 140 },
     variants: [
-      { id: "v_dorado", color: "Dorado", stockSignal: "disponible", sizes: [
+      { id: "v_dorado", color: "Dorado", stockSignal: "disponible", prices: { t_retail: 165 }, sizes: [
         { id: "s4", size: "4", stockSignal: "disponible" },
         { id: "s6", size: "6", stockSignal: "agotado" },
       ] },
@@ -168,6 +168,7 @@ describe("#461 combinaciones color × talla en la bolsa", () => {
     expect(items.find((i) => i.productSlug === "anillo-sol~v_dorado~s4")).toMatchObject({
       name: "Anillo Sol · Dorado · 4",
       inquire: false,
+      unitPrices: { t_retail: 165 },
     });
     expect(items.find((i) => i.productSlug === "anillo-sol~v_rosa")).toMatchObject({ name: "Anillo Sol · Rosa" });
   });

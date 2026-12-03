@@ -18,6 +18,7 @@ import { parseAmount, formatMoney, sanitizeDecimalInput, sanitizeSignedIntegerIn
 import { committedBreakdownForProduct, DEFAULT_LOW_STOCK_AT } from "../../lib/inventory";
 import { defaultTier, suggestedPrice, tiersForStore } from "../../lib/pricing";
 import { baseCostForTier, resolveRule, suggestedPriceFor, hasRules } from "../../lib/pricingRules";
+import { variantEffectivePrice, variantHasOwnPrices } from "../../lib/variantPrice";
 import { slugify, uniqueProductSlug, suggestSkuBase, uniqueProductSku } from "../../lib/catalog";
 import { uid } from "../../lib/ids";
 import { StaleProductError } from "../../lib/productMerge";
@@ -93,7 +94,7 @@ export function ProductForm({
   );
   const [qty, setQty] = useState(product.quantityOnHand?.toString() ?? "");
   const [lowAt, setLowAt] = useState(product.lowStockAt?.toString() ?? "");
-  // #124: color varieties — stock/cost/clave per color; prices stay shared.
+  // #124/#467: color variants can keep inherited design prices or own maps.
   const [variantsEnabled, setVariantsEnabled] = useState((product.variants?.length ?? 0) > 0);
   const [variants, setVariants] = useState<ProductVariant[]>(product.variants ?? []);
   const [variantStaged, setVariantStaged] = useState<Record<string, StagedImage[]>>({});
@@ -462,7 +463,12 @@ export function ProductForm({
     if (willPublish) {
       if (!draft.sku?.trim()) return fail("Para publicar, agrega una clave.");
       const def = defaultTier(activeStore);
-      const hasPrice = isTiered ? !!parseAmount(tierPrices[def?.id ?? ""]) : !!parseAmount(price);
+      const designPrices = Object.fromEntries(Object.entries(tierPrices).map(([id, value]) => [id, parseAmount(value) ?? 0]));
+      const hasPrice = isTiered
+        ? variantsEnabled
+          ? variants.length > 0 && variants.every((variant) => !!variantEffectivePrice(variant, def?.id ?? "", { ...draft, prices: designPrices }))
+          : !!parseAmount(tierPrices[def?.id ?? ""])
+        : !!parseAmount(price);
       if (!hasPrice) return fail("Para publicar, define un precio.");
       if ((draft.categoryIds ?? []).length === 0) return fail("Para publicar, elige al menos una categoría.");
       // #489 (PO decision, 18-nov): a legacy cover — a bare imageUrl from
@@ -787,6 +793,7 @@ export function ProductForm({
 
       {isTiered ? (
         <>
+          {!variantsEnabled && <>
           <div className={tiers.length > 2 ? "grid grid-cols-3 gap-2" : "grid grid-cols-2 gap-2"}>
             {tiers.map((t) => {
               const isDefault = t.id === def?.id;
@@ -828,7 +835,7 @@ export function ProductForm({
               );
             })}
           </div>
-          <div className={variantsEnabled ? "hidden" : "grid grid-cols-2 gap-2"}>
+          {!variantsEnabled && <div className="grid grid-cols-2 gap-2">
             <TextField label="En existencia" inputMode="numeric" placeholder="0" value={qty} onChange={(e) => setQty(sanitizeSignedIntegerInput(e.target.value))} />
             <TextField
               label="Alerta en"
@@ -838,7 +845,8 @@ export function ProductForm({
               value={lowAt}
               onChange={(e) => setLowAt(sanitizeIntegerInput(e.target.value))}
             />
-          </div>
+          </div>}
+          </>}
 
           {/* #124: color varieties. Opt-in per design (transition B: existing */}
           {/* products are untouched unless Fer explicitly activates this). */}
@@ -875,8 +883,8 @@ export function ProductForm({
             {variantsEnabled ? (
               <div className="space-y-3">
                 <p className="text-xs text-on-surface-soft">
-                  El precio de venta se comparte entre colores del mismo diseño. Cada color necesita su foto para
-                  publicarse; su clave se sugiere sola (p. ej. {draft.sku || "CLAVE"}-D) y puedes editarla.
+                  Define el precio de cada nivel por color. Los colores anteriores conservan su precio actual; puedes
+                  cambiarlo aquí. Su clave se sugiere sola (p. ej. {draft.sku || "CLAVE"}-D) y puedes editarla.
                 </p>
                 {variants.map((variant) => (
                   <div key={variant.id} className="space-y-2 rounded-lg border border-edge bg-paper p-3">
@@ -895,6 +903,57 @@ export function ProductForm({
                         onChange={(e) => patchVariant(variant.id, { skuSuffix: e.target.value.toUpperCase().slice(0, 4) })}
                       />
                     </div>
+                    {isTiered && <div className={tiers.length > 2 ? "grid grid-cols-3 gap-2" : "grid grid-cols-2 gap-2"}>
+                      {tiers.map((tier) => {
+                        const isDefault = tier.id === def?.id;
+                        const ownPrices = variantHasOwnPrices(variant);
+                        const inherited = tierPrices[tier.id] ?? "";
+                        const acquisitionCost = variant.cost ?? parseAmount(cost);
+                        let suggested: number | undefined;
+                        if (hasRules(store.pricingRules)) {
+                          const resolved = resolveRule(store.pricingRules, tier.id, { id: product.id, categoryIds: draft.categoryIds });
+                          if (resolved) {
+                            const base = baseCostForTier({ cost: acquisitionCost }, tier.id, store.packaging);
+                            suggested = suggestedPriceFor(resolved.rule, { baseCost: base, acquisitionCost }) ?? undefined;
+                          }
+                        } else if (isDefault) {
+                          suggested = suggestedPrice(acquisitionCost, store.pricingRule);
+                        }
+                        const value = ownPrices
+                          ? variant.prices?.[tier.id]?.toString() ?? ""
+                          : inherited;
+                        return <div key={tier.id}>
+                          <TextField
+                            label={`${variant.color.trim() || "Color"} · ${tier.label}${isDefault ? " · público" : ""}`}
+                            inputMode="decimal"
+                            placeholder="0"
+                            value={value}
+                            onChange={(event) => {
+                              const prices = ownPrices
+                                ? { ...variant.prices }
+                                : Object.fromEntries(Object.entries(tierPrices).map(([id, amount]) => [id, parseAmount(amount) ?? 0]));
+                              prices[tier.id] = parseAmount(event.target.value) ?? 0;
+                              patchVariant(variant.id, { prices });
+                            }}
+                            hint={suggested != null
+                              ? `Sugerido: ${formatMoney(suggested)}`
+                              : !ownPrices && inherited ? `Actual: ${formatMoney(Number(inherited))}` : undefined}
+                          />
+                          {suggested != null && <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-xs text-terracotta font-semibold"
+                            onClick={() => {
+                              const prices = ownPrices
+                                ? { ...variant.prices }
+                                : Object.fromEntries(Object.entries(tierPrices).map(([id, amount]) => [id, parseAmount(amount) ?? 0]));
+                              prices[tier.id] = suggested;
+                              patchVariant(variant.id, { prices });
+                            }}
+                          >Usar sugerido</Button>}
+                        </div>;
+                      })}
+                    </div>}
                     <div className="grid grid-cols-2 gap-2">
                       <TextField
                         label="Costo del color"

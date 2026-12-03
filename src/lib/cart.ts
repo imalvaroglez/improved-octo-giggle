@@ -38,6 +38,7 @@ export type PublicCartItemSource = {
     color: string;
     imageUrl?: string | null;
     stockSignal: string;
+    prices?: Record<string, number>;
     /** #461: sellable sizes of this color — a combination line per size. */
     sizes?: { id: string; size: string; stockSignal: string }[];
   }[];
@@ -64,10 +65,13 @@ export function cartItemsForPublicProduct(product: PublicCartItemSource, storeTy
   const signal = publicAvailabilitySignal(product, storeType);
   const base = cartItemFromPublicProduct({ ...product, inquire: signal === "agotado" });
   return [base, ...(product.variants ?? []).flatMap((variant) => {
+    const variantBase = variant.prices === undefined
+      ? base
+      : cartItemFromPublicProduct({ ...product, prices: variant.prices });
     const designGone = (storeType !== "inventory_tiered" && signal === "agotado") || variant.stockSignal === "agotado";
     if (!variant.sizes?.length) {
       return [{
-        ...base,
+        ...variantBase,
         productSlug: `${product.productSlug}~${variant.id}`,
         name: `${product.name} · ${variant.color}`,
         image: variant.imageUrl ?? base.image,
@@ -75,7 +79,7 @@ export function cartItemsForPublicProduct(product: PublicCartItemSource, storeTy
       }];
     }
     return variant.sizes.map((size) => ({
-      ...base,
+      ...variantBase,
       productSlug: `${product.productSlug}~${variant.id}~${size.id}`,
       name: `${product.name} · ${variant.color} · ${size.size}`,
       image: variant.imageUrl ?? base.image,

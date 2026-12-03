@@ -78,7 +78,7 @@ describe("ProductForm #124 — editor de colores", () => {
 
   it("publicar con un color sin foto bloquea y dice cuál", async () => {
     render(<ProductForm product={{ ...design, cost: 100, categoryIds: ["c1"] }} onDone={() => {}} />);
-    fireEvent.change(screen.getByLabelText(/Regular/), { target: { value: "300" } });
+    fireEvent.change(screen.getAllByLabelText(/Regular/)[0], { target: { value: "300" } });
     fireEvent.click(screen.getByLabelText(/Se vende por color/));
     fireEvent.change(screen.getByLabelText("Color"), { target: { value: "Dorado" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
@@ -90,7 +90,7 @@ describe("ProductForm #124 — editor de colores", () => {
 
   it("colores duplicados bloquean la publicación", async () => {
     render(<ProductForm product={{ ...design, cost: 100, categoryIds: ["c1"] }} onDone={() => {}} />);
-    fireEvent.change(screen.getByLabelText(/Regular/), { target: { value: "300" } });
+    fireEvent.change(screen.getAllByLabelText(/Regular/)[0], { target: { value: "300" } });
     fireEvent.click(screen.getByLabelText(/Se vende por color/));
     fireEvent.click(screen.getByRole("button", { name: "+ Color" }));
     const colors = screen.getAllByLabelText("Color");
@@ -103,16 +103,37 @@ describe("ProductForm #124 — editor de colores", () => {
 
   it("guardar materializa claves y existencias por color; el campo nivel diseño no se escribe", async () => {
     render(<ProductForm product={{ ...design, cost: 100, categoryIds: ["c1"], status: "draft" }} onDone={() => {}} />);
-    fireEvent.change(screen.getByLabelText(/Regular/), { target: { value: "300" } });
+    fireEvent.change(screen.getAllByLabelText(/Regular/)[0], { target: { value: "300" } });
     fireEvent.click(screen.getByLabelText(/Se vende por color/));
     fireEvent.change(screen.getByLabelText("Color"), { target: { value: "Dorado" } });
-    fireEvent.change(screen.getAllByLabelText(/^En existencia$/)[1], { target: { value: "5" } });
+    fireEvent.change(screen.getAllByLabelText(/^En existencia$/)[0], { target: { value: "5" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
     await waitFor(() => expect(mocks.upsertProduct).toHaveBeenCalledTimes(1));
     const saved = mocks.upsertProduct.mock.calls[0][0] as Product;
     expect(saved.variants).toHaveLength(1);
     expect(saved.variants![0]).toMatchObject({ color: "Dorado", skuSuffix: "D", sku: "SOL-D", quantityOnHand: 5 });
     expect(saved.quantityOnHand).toBeUndefined();
+  });
+
+  it("edita el precio por nivel de un color sin cambiar el precio heredado del otro", async () => {
+    render(<ProductForm product={{
+      ...design,
+      status: "draft",
+      prices: { t_retail: 300 },
+      variants: [
+        { id: "v_gold", color: "Dorado", skuSuffix: "D", createdAt: "", updatedAt: "" },
+        { id: "v_silver", color: "Plateado", skuSuffix: "P", createdAt: "", updatedAt: "" },
+      ],
+    }} onDone={() => {}} />);
+    const prices = screen.getAllByLabelText(/Regular/);
+    expect(prices).toHaveLength(2);
+    fireEvent.change(prices[0], { target: { value: "350" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    await waitFor(() => expect(mocks.upsertProduct).toHaveBeenCalledTimes(1));
+    const saved = mocks.upsertProduct.mock.calls[0][0] as Product;
+    expect(saved.variants?.[0].prices).toEqual({ t_retail: 350 });
+    expect(saved.variants?.[1].prices).toBeUndefined();
+    expect(saved.prices).toEqual({ t_retail: 300 });
   });
 });
 
@@ -131,7 +152,7 @@ describe("#355 — conversión de una ficha existente a venta por color", () => 
 
   it("con piezas capturadas pide confirmación y al aceptar siembra el acabado anterior como primer color con TODO", async () => {
     render(<ProductForm product={simpleWatch} onDone={() => {}} />);
-    fireEvent.change(screen.getByLabelText(/Regular/), { target: { value: "800" } });
+    fireEvent.change(screen.getAllByLabelText(/Regular/)[0], { target: { value: "800" } });
     fireEvent.click(screen.getByLabelText(/Se vende por color/));
     // The dialog explains where the pieces go (they are NOT discarded) and
     // names the finish being carried over.
@@ -141,7 +162,7 @@ describe("#355 — conversión de una ficha existente a venta por color", () => 
     // The seeded first color: finish name, pieces, cost, threshold, gallery.
     expect((screen.getByLabelText("Color") as HTMLInputElement).value).toBe("Plateado");
     expect((screen.getByLabelText(/Clave \(SOL-P\)/) as HTMLInputElement).value).toBe("P");
-    expect((screen.getAllByLabelText(/^En existencia$/)[1] as HTMLInputElement).value).toBe("4");
+    expect((screen.getAllByLabelText(/^En existencia$/)[0] as HTMLInputElement).value).toBe("4");
     fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
     await waitFor(() => expect(mocks.upsertProduct).toHaveBeenCalledTimes(1));
     const saved = mocks.upsertProduct.mock.calls[0][0] as Product;
@@ -172,14 +193,14 @@ describe("#355 — conversión de una ficha existente a venta por color", () => 
     // Draft: the second color has no photo yet, which would block PUBLISH —
     // the publish gate itself is covered by the first test.
     render(<ProductForm product={{ ...simpleWatch, status: "draft" }} onDone={() => {}} />);
-    fireEvent.change(screen.getByLabelText(/Regular/), { target: { value: "800" } });
+    fireEvent.change(screen.getAllByLabelText(/Regular/)[0], { target: { value: "800" } });
     fireEvent.click(screen.getByLabelText(/Se vende por color/));
     fireEvent.click(await screen.findByRole("button", { name: "Vender por color" }));
     fireEvent.click(screen.getByRole("button", { name: "+ Color" }));
     const colors = screen.getAllByLabelText("Color");
     fireEvent.change(colors[1], { target: { value: "Dorado" } });
     const shelves = screen.getAllByLabelText(/^En existencia$/);
-    fireEvent.change(shelves[2], { target: { value: "2" } });
+    fireEvent.change(shelves[1], { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
     await waitFor(() => expect(mocks.upsertProduct).toHaveBeenCalledTimes(1));
     const saved = mocks.upsertProduct.mock.calls[0][0] as Product;
@@ -205,7 +226,7 @@ describe("#355 — conversión de una ficha existente a venta por color", () => 
         onDone={() => {}}
       />
     );
-    fireEvent.change(screen.getByLabelText(/Regular/), { target: { value: "300" } });
+    fireEvent.change(screen.getAllByLabelText(/Regular/)[0], { target: { value: "300" } });
     fireEvent.click(screen.getByLabelText(/Se vende por color/));
     // Colors hold pieces → the disable confirmation is required.
     fireEvent.click(await screen.findByRole("button", { name: "Dejar de vender por color" }));
@@ -285,7 +306,7 @@ describe("#124 misión UX — portada derivada del primer color", () => {
         onDone={() => {}}
       />
     );
-    fireEvent.change(screen.getByLabelText(/Regular/), { target: { value: "300" } });
+    fireEvent.change(screen.getAllByLabelText(/Regular/)[0], { target: { value: "300" } });
     fireEvent.click(screen.getByLabelText(/Se vende por color/));
     fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
     await waitFor(() => expect(mocks.upsertProduct).toHaveBeenCalledTimes(1));
@@ -307,7 +328,7 @@ describe("text-entry-audit · flujo Productos (#219)", () => {
   it("clave duplicada (mayúsculas/minúsculas) bloquea con mensaje", () => {
     mocks.state!.products = [{ ...design, id: "otro", name: "Otro diseño", sku: "SOL" } as unknown as Product];
     render(<ProductForm product={{ ...design, categoryIds: ["c1"] }} onDone={() => {}} />);
-    fireEvent.change(screen.getByLabelText(/Regular/), { target: { value: "300" } });
+    fireEvent.change(screen.getAllByLabelText(/Regular/)[0], { target: { value: "300" } });
     // Misma clave escrita a mano (minúsculas) contra otro producto de la tienda.
     fireEvent.change(screen.getByLabelText(/Clave \/ SKU/), { target: { value: "sol" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
