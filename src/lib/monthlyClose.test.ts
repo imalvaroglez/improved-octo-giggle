@@ -653,6 +653,8 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     expect(close.salesCents).toBe(0);
     expect(close.collectionsCents).toBe(40000);
     expect(close.details.collections.some((row) => row.concept.includes("efectivo") || row.concept.includes("Efectivo"))).toBe(true);
+    expect(close.details.collections[0].reference).toBe("Cobro en Mostrador centro · 2026-12-03");
+    expect(close.details.collections[0].reference).not.toContain("cobro_c1");
     const group = close.collectionGroups.find((g) => g.group === "cobros_de_puntos");
     expect(group?.totalCents).toBe(40000);
   });

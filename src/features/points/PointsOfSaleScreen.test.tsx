@@ -975,6 +975,26 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
+  it("#620: si Testing actualiza el corte a cobrado mientras el diálogo está abierto, explica el bloqueo y deshabilita Anular", () => {
+    withCorte();
+    const view = mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Anular corte" }).slice(-1)[0]);
+    fireEvent.change(screen.getByLabelText("Motivo"), { target: { value: "Se capturó dos veces" } });
+
+    state.pointOperations = [
+      ...state.pointOperations.map((op) => op.id === "corte_latest" ? { ...op, status: "cobrado" as const } : op),
+      { id: "cobro_x", storeId: "store_olivia", pointId: "store_olivia__mostrador", kind: "cobro" as const, corteId: "corte_latest", amountCents: 40000, method: "cash" as const, date: "2026-11-27", confirmedBy: "u1", confirmedAt: "2026-11-27T10:00:00.000Z" } as never,
+    ];
+    act(() => view.rerender(<ToastProvider><RoutedPoints /></ToastProvider>));
+
+    const dialog = screen.getByRole("dialog", { name: "Anular corte" });
+    expect(within(dialog).getByRole("status")).toHaveTextContent(/ya tiene su cobro registrado/i);
+    expect(within(dialog).getByLabelText("Motivo")).toHaveValue("Se capturó dos veces");
+    expect(within(dialog).getByRole("button", { name: "Anular corte" })).toBeDisabled();
+  });
+
   it("un corte ya cobrado o sin cortes pendientes no ofrece anulación", () => {
     state.points = [
       { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
@@ -1559,6 +1579,18 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "0" } });
     expect(screen.getByText(/usa «Anular corte»/i)).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]).toBeDisabled();
+  });
+
+  it("#620 M2: un aumento que excede la disponibilidad no sugiere anular el corte", () => {
+    withCorteOf3();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "11" } });
+
+    expect(screen.queryByText(/Corregido: 0 piezas/)).toBeNull();
+    expect(screen.queryByText(/usa «Anular corte»/i)).toBeNull();
   });
 
   it("la ficha lista el corte concreto con fecha, estado e importe y ofrece corregirlo desde el registro", () => {
@@ -2721,6 +2753,7 @@ describe("#620 r2 — cortes navegables: orden por fecha efectiva, búsqueda y c
     openCortes();
     fireEvent.click(screen.getByRole("button", { name: "Anular corte" }));
     const dialog = screen.getByRole("dialog", { name: "Anular corte" });
+    expect(within(dialog).getByText(/Piezas que regresan al punto/)).toBeInTheDocument();
     expect(within(dialog).getByText(/2 vendidas · Café · Cartera de piel/)).toBeInTheDocument();
     expect(within(dialog).getByText(/1 de baja · Perfume Chanel Chance 100 ml/)).toBeInTheDocument();
   });

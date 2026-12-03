@@ -750,6 +750,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   useEffect(() => { setCorrectError(null); }, [correctQtyByRow, correctBajas, correctMotive]);
 
   const annulTarget = pointOperations.find((op) => op.id === annulling) ?? null;
+  const annulEligibility = annulTarget ? corteUndoImpediments(annulTarget, pointOperations, sealedPeriods) : null;
   const annulMonthSealed = annulTarget?.effectiveDate ? sealedPeriods.has(annulTarget.effectiveDate.slice(0, 7)) : false;
   const annulPieces = annulTarget ? annulSummary(annulTarget) : null;
   const payingCorteOp = pointOperations.find((op) => op.id === payingCorte) ?? null;
@@ -1092,7 +1093,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   async function confirmAnnul() {
-    if (!openPoint || !annulTarget || !annulMotive.trim() || !corteUndoImpediments(annulTarget, pointOperations, sealedPeriods).canUndo) return;
+    if (!openPoint || !annulTarget || !annulMotive.trim()) return;
+    const eligibility = corteUndoImpediments(annulTarget, pointOperations, sealedPeriods);
+    if (!eligibility.canUndo) {
+      setAnnulError(`${eligibility.reasons.join(" ")} Cierra este diálogo y revisa el corte en Cortes.`);
+      return;
+    }
     setBusy(true);
     try {
       const result = await annulPointCut({
@@ -2051,7 +2057,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           ) : (
             <>
               <Button variant="ghost" onClick={() => setAnnulling(null)}>Cancelar</Button>
-              <Button variant="secondary" disabled={busy || !annulMotive.trim()} onClick={() => void confirmAnnul()}>
+              <Button variant="secondary" disabled={busy || !annulEligibility?.canUndo || !annulMotive.trim()} onClick={() => void confirmAnnul()}>
                 Anular corte
               </Button>
             </>
@@ -2068,6 +2074,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             </div>
           ) : (
             <div className="space-y-2">
+              {!annulEligibility?.canUndo && (
+                <p role="status" className="text-sm text-danger">
+                  {(annulEligibility?.reasons ?? ["Este corte ya no se puede anular."]).join(" ")} Cierra este diálogo y revisa el corte en Cortes.
+                </p>
+              )}
               {annulError && <p role="alert" className="text-sm text-danger">{annulError}</p>}
               {/* #594: pieces and amounts of what goes back, before asking why. */}
               <p className="text-sm text-on-surface-soft">
@@ -2080,7 +2091,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               </p>
               {annulTarget.lines?.some((line) => line.soldQty > 0) || annulTarget.writeOffs?.some((line) => line.qty > 0) ? (
                 <div>
-                  <p className="text-xs font-semibold text-on-surface">Piezas que regresan al almacén</p>
+                  <p className="text-xs font-semibold text-on-surface">Piezas que regresan al punto</p>
                   <ul className="mt-1 space-y-1 text-sm text-on-surface-soft">
                     {(annulTarget.lines ?? []).filter((line) => line.soldQty > 0).map((line, index) => (
                       <li key={`sold-${index}`}>
@@ -2241,7 +2252,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             ) : null}
             {/* #620 M2: zero pieces is the annulment's job — say so instead of
                 leaving a disabled button with no way forward. */}
-            {!invalidCorrection && correctedPieces === 0 && correctedBajas === 0 && (
+            {!invalidCorrection && correctPlan?.errors.length === 0 && correctedPieces === 0 && correctedBajas === 0 && (
               <p className="text-xs text-on-surface-soft">Para quitar todas las piezas de este corte usa «Anular corte».</p>
             )}
             <TextField
