@@ -102,7 +102,7 @@ test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async 
   // A toast must not cover the controls in a real modal either. #664 r3:
   // pass-through pointer events do not make covered fields visible.
   await page.getByRole("button", { name: /^Ventas/ }).click();
-  await page.getByRole("menuitem", { name: "Pedidos", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Pedidos", exact: true }).or(page.getByRole("button", { name: "Pedidos", exact: true })).click();
   await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Cobros", exact: true }).first().click();
   const paymentsSheet = page.getByRole("dialog", { name: "Cobros del pedido" });
