@@ -11,7 +11,7 @@
 //      bumps — atomically. Admin transactions have no rules budget and no
 //      phases, so there is no interrupted state to recover: it commits or
 //      it throws, and the retry is idempotent by ledger id.
-// Zero-cost guardrails (mirrors importPurchasePdf): callable only, retry
+// Zero-cost guardrails: callable only, retry
 // disabled, no min instances, small memory, tight timeout.
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";

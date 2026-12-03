@@ -16,7 +16,7 @@ function exportedCallables(): Set<string> {
   const source = read("functions/src/index.mjs");
   const names = new Set<string>();
   // Both shapes exist in the index: re-exports (`export { a, b } from …`)
-  // and direct declarations (`export const importPurchasePdf = onCall(…)`).
+  // and direct declarations (`export const name = onCall(…)`).
   for (const match of source.matchAll(/export\s*\{([^}]+)\}/g)) {
     for (const name of match[1].split(",")) {
       const clean = name.trim();
@@ -44,6 +44,10 @@ function probeList(): string[] {
 }
 
 describe("#626: callables exportados ↔ publicación ↔ sondeo en CI", () => {
+  it("excludes the retained legacy OCR resource from export, deploy and probe", () => {
+    expect([...exportedCallables(), ...deployList(), ...probeList()]).not.toContain("importPurchasePdf");
+  });
+
   it("todo callable exportado está en la lista de publicación de deploy-functions", () => {
     const exported = exportedCallables();
     const published = new Set(deployList());
