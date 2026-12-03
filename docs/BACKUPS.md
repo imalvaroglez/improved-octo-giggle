@@ -248,6 +248,10 @@ Cada `run` exige completar este ciclo antes de anunciar éxito:
 5. Cerrar esos emuladores y enviar a la Papelera temporal, datos descifrados y clave temporal.
    Publicar el nombre final `backup-<fecha UTC>.tar.gz.age`, guardar el comprobante
    ligado al SHA-256 de ese archivo y sólo entonces registrar éxito local.
+   El nombre final se crea de forma atómica mediante un enlace del archivo
+   cifrado ya verificado en el mismo destino. Si el destino no admite la
+   operación o el nombre ya está ocupado, se conserva la copia anterior y el
+   intento falla. La limpieza se aplica sólo al `.partial` creado por el intento.
 
 Si descifrar, comparar o restaurar falla —incluidos puertos ocupados, falta de
 Java/Firebase o un verificador que termina sin comprobante— no se publica un

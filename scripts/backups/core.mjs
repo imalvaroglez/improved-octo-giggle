@@ -1,8 +1,8 @@
 import { trash } from './trash.mjs';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { chmod, lstat, mkdir, open, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { chmod, link, lstat, mkdir, open, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import { homedir } from 'node:os';
@@ -145,20 +145,29 @@ export async function decryptArchive(input, dir, identity, age = 'age') {
 export async function publish(encrypted, destination, name, verify) {
   if (!BACKUP_NAME.test(name)) throw new Error('INVALID_BACKUP_NAME');
   await privateDirectory(destination);
-  const encryptedHash = await fileHash(encrypted);
   const final = path.join(destination, name);
-  if (await exists(final)) throw new Error('ARCHIVE_ALREADY_EXISTS');
+  const existing = await lstat(final).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (existing) throw new Error('ARCHIVE_ALREADY_EXISTS');
+  const encryptedHash = await fileHash(encrypted);
   const partial = path.join(destination, `${name}.partial`);
+  const staged = await open(partial, 'wx', 0o600);
   try {
-    await pipeline(createReadStream(encrypted), createWriteStream(partial, { flags: 'wx', mode: 0o600 }));
+    await pipeline(createReadStream(encrypted), staged.createWriteStream());
     if (await fileHash(partial) !== encryptedHash) throw new Error('COPY_FAILED');
     const handle = await open(partial, 'r'); try { await handle.sync(); } finally { await handle.close(); }
     const verification = verify ? await verify(partial) : undefined;
     if (await fileHash(partial) !== encryptedHash) throw new Error('COPY_FAILED');
-    if (await exists(final)) throw new Error('ARCHIVE_ALREADY_EXISTS');
-    await rename(partial, final);
+    // Publish the verified inode atomically, without replacing any existing name.
+    await link(partial, final).catch(error => {
+      if (error.code === 'EEXIST') throw new Error('ARCHIVE_ALREADY_EXISTS');
+      throw error;
+    });
     return verification;
-  } finally { await trash(partial); }
+  } finally {
+    try { await staged.close(); } finally { await trash(partial); }
+  }
 }
 export async function prune(destination, ownedNames) {
   // Local ledger of this installation prevents deletion of unrelated or unowned iCloud files.

@@ -1,7 +1,7 @@
 import { trash } from './trash.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, chmod, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, chmod, mkdir, readFile, readdir, readlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import childProcess, { execFileSync, spawn } from 'node:child_process';
@@ -95,6 +95,32 @@ test('publication refuses to replace an already finalized archive with the same 
   await writeFile(source, 'different ciphertext');
   await assert.rejects(publish(source, dir, archive), /ARCHIVE_ALREADY_EXISTS/);
   assert.equal(await readFile(path.join(dir, archive), 'utf8'), 'previous ciphertext');
+});
+
+test('publication never removes a pending copy owned by another attempt', async t => {
+  const dir = await workspace(t);
+  const source = path.join(dir, 'source');
+  const archive = name(new Date('2026-11-04T03:00:00Z'));
+  const partial = path.join(dir, `${archive}.partial`);
+  await writeFile(source, 'new ciphertext');
+  await writeFile(partial, 'previous pending ciphertext');
+  await assert.rejects(publish(source, dir, archive));
+  assert.equal(await readFile(partial, 'utf8'), 'previous pending ciphertext');
+  assert.equal(await exists(path.join(dir, archive)), false);
+});
+
+test('publication preserves a destination entry created during verification', async t => {
+  const dir = await workspace(t);
+  const source = path.join(dir, 'source');
+  const archive = name(new Date('2026-11-04T03:00:00Z'));
+  const final = path.join(dir, archive);
+  const unmaterialized = path.join(dir, 'not-present');
+  await writeFile(source, 'new ciphertext');
+  await assert.rejects(publish(source, dir, archive, async () => {
+    await symlink(unmaterialized, final);
+  }), /ARCHIVE_ALREADY_EXISTS/);
+  assert.equal(await readlink(final), unmaterialized);
+  assert.equal(await exists(`${final}.partial`), false);
 });
 
 test('lock rejects concurrent runs; release permits subsequent execution', async t => {
