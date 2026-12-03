@@ -3532,7 +3532,12 @@ export async function saveCloseReconciliation(
     if (current.exists() && (current.get("revision") as number) !== doc_.revision) {
       throw new Error("CONFLICT: la conciliación cambió en otra sesión; recarga y vuelve a intentar.");
     }
-    const next = { ...doc_, revision: doc_.revision + 1 };
+    // #632: an older build (e.g. the one still serving production during a
+    // deploy) saves from ITS OWN document shape — a full replace would erase
+    // fields it does not know about, like the statement confirmation. Merge:
+    // keep every stored key this build does not manage, then overlay ours.
+    const currentData = current.exists() ? ((current.data() as Record<string, unknown>) ?? {}) : {};
+    const next = { ...currentData, ...doc_, revision: doc_.revision + 1 };
     tx.set(ref, next as unknown as Record<string, unknown>);
     return next;
   });
