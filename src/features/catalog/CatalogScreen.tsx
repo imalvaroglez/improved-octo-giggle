@@ -341,6 +341,7 @@ function ProductCard({
           <StatRow label="Disponible">{product.quantityOnHand}</StatRow>
           <StatRow
             label="Comprometido"
+            nowrapLabel
             tone={committed > 0 ? "danger" : "default"}
             {...(committed > 0
               ? {
@@ -422,7 +423,12 @@ export function CatalogScreen() {
     const committed = committedByProduct.get(product.id) ?? 0;
     const available = totalStock(product);
     const physical = available === null ? null : available + committed;
-    const terms = [product.name, product.sku, ...(product.variants ?? []).flatMap((variant) => [variant.color, variant.sku, variant.skuSuffix])];
+    const terms = [product.name, product.sku, ...(product.variants ?? []).flatMap((variant) => [
+      variant.color,
+      variant.sku,
+      variant.skuSuffix,
+      variantSku(product.sku, variant),
+    ])];
     const searchable = normalizeSearch(terms.filter(Boolean).join(" "));
     const price = publicPrice(product, defaultId);
     const minPrice = filters.priceMin.trim() === "" ? null : Number(filters.priceMin);
@@ -430,7 +436,7 @@ export function CatalogScreen() {
     const status = product.status ?? "published";
     const normalizedVariantQuery = normalizeSearch(filters.variantFilter);
     const variantMatch = !normalizedVariantQuery || (product.variants ?? []).some((variant) =>
-      normalizeSearch(`${variant.color} ${variant.sku ?? ""} ${variant.skuSuffix ?? ""}`).includes(normalizedVariantQuery)
+      normalizeSearch(`${variant.color} ${variant.sku ?? ""} ${variant.skuSuffix ?? ""} ${variantSku(product.sku, variant) ?? ""}`).includes(normalizedVariantQuery)
     );
     return (!normalizedQuery || searchable.includes(normalizedQuery)) &&
       (!categoryFilter || (product.categoryIds ?? []).includes(categoryFilter)) &&

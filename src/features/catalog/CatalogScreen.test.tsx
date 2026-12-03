@@ -201,6 +201,26 @@ describe("CatalogScreen filtro por categoría real", () => {
     expect(view.container.textContent).toContain("ANI-D");
   });
 
+  it("encuentra la clave compuesta que se muestra para una variante, en búsqueda y filtros", async () => {
+    const state = sortFilterState();
+    state.products[0] = {
+      ...state.products[0],
+      sku: "ANI-01",
+      variants: [{ ...variant("v1", "Dóral", 3), skuSuffix: "D" }],
+    };
+    const view = await renderCatalog(state);
+    const names = () => Array.from(view.container.querySelectorAll("h3")).map((h) => h.textContent ?? "");
+
+    expect(screen.getAllByText("Comprometido").some((label) => label.className.includes("whitespace-nowrap"))).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Buscar productos"), { target: { value: "ani-01-d" } });
+    await waitFor(() => expect(names()).toEqual(["Anillo Blossom"]));
+    fireEvent.change(screen.getByLabelText("Buscar productos"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Más filtros" }));
+    fireEvent.change(screen.getByLabelText("Color o clave de variante"), { target: { value: "ani-01-d" } });
+    await waitFor(() => expect(names()).toEqual(["Anillo Blossom"]));
+  });
+
   it("filtra disponible, comprometido y físico con las mismas reservas que muestra la ficha", async () => {
     const state = sortFilterState();
     state.products[0] = { ...state.products[0], quantityOnHand: 0 };

@@ -28,6 +28,7 @@ export function StatRow({
   tone,
   onClick,
   interactiveTitle,
+  nowrapLabel = false,
 }: {
   label: string;
   children: ReactNode;
@@ -38,7 +39,10 @@ export function StatRow({
    * editor, so the control must own its full area. */
   onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
   interactiveTitle?: string;
+  /** Keep short metric labels intact when a compact grid cell is narrow. */
+  nowrapLabel?: boolean;
 }) {
+  const labelClass = `text-on-surface-soft text-[11px] uppercase tracking-wide leading-tight ${nowrapLabel ? "whitespace-nowrap" : "wrap-break-word"} block`;
   const valueColor =
     tone === "danger"
       ? "font-bold text-danger"
@@ -51,7 +55,7 @@ export function StatRow({
           // #463 QA (menor): the clickable StatRow is a tap target — honor the
           // DS ~40px convention instead of the ~37.75px of bare text.
           className="text-left w-full min-w-0 min-h-10 touch-manipulation">
-        <span className="text-on-surface-soft text-[11px] uppercase tracking-wide leading-tight wrap-break-word block">
+        <span className={labelClass}>
           {label}
         </span>
         <span className={`serif-display tnum ${valueColor}`}>{children}</span>
@@ -60,7 +64,7 @@ export function StatRow({
   }
   return (
     <div className="min-w-0">
-      <span className="text-on-surface-soft text-[11px] uppercase tracking-wide leading-tight wrap-break-word block">
+      <span className={labelClass}>
         {label}
       </span>
       <span className={`serif-display tnum ${valueColor}`}>{children}</span>
