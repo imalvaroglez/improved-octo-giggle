@@ -129,7 +129,7 @@ test("create an order and advance its status", async ({ sharedPage: page }) => {
   await expect(page.locator("h3").first()).toBeVisible();
 });
 
-test("#568 entrega la última pieza desde Pedidos y la incorpora al primer surtido", async ({ sharedPage: page }) => {
+test("@functions #568 entrega la última pieza desde Pedidos y la incorpora al primer surtido", async ({ sharedPage: page }) => {
   await gotoSantiHome(page);
   await switchToStore(page, "Olivia");
   const suffix = Date.now();
