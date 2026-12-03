@@ -38,6 +38,11 @@ const heavy = (i: number): Record<string, unknown> => ({
     color: `Color ${v} ${"c".repeat(24)}`,
     imageUrl: `https://storage.googleapis.com/store-os-dev.appspot.com/products/s1/p${i}/v${v}/${"u".repeat(90)}.jpg`,
     stockSignal: v % 3 === 0 ? "pocas" : "disponible",
+    sizes: Array.from({ length: 4 }, (_, size) => ({
+      id: `s${size + 4}`,
+      size: String(size + 4),
+      stockSignal: size % 2 === 0 ? "disponible" : "agotado",
+    })),
   })),
 });
 
