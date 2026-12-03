@@ -75,6 +75,10 @@ export function ProductForm({
   // #124: color varieties — stock/cost/clave per color; prices stay shared.
   const [variantsEnabled, setVariantsEnabled] = useState((product.variants?.length ?? 0) > 0);
   const [variants, setVariants] = useState<ProductVariant[]>(product.variants ?? []);
+  // Keep the operator's in-progress text, especially a trailing decimal point.
+  // Parsing directly into `variants` on each keypress turns `26.` into `26`,
+  // so the next digits become `2625` instead of `26.25`.
+  const [variantCostDrafts, setVariantCostDrafts] = useState<Record<string, string>>({});
   const [variantStaged, setVariantStaged] = useState<Record<string, StagedImage[]>>({});
   const [variantPhotoError, setVariantPhotoError] = useState<string | null>(null);
   const [confirmDisableVariants, setConfirmDisableVariants] = useState(false);
@@ -315,10 +319,14 @@ export function ProductForm({
 
     // #124: upload each color's staged photos (variant id in the object path),
     // then materialize the full variant array with claves.
-    let finalVariants: ProductVariant[] = variants;
+    let finalVariants: ProductVariant[] = variants.map((variant) =>
+      Object.prototype.hasOwnProperty.call(variantCostDrafts, variant.id)
+        ? { ...variant, cost: parseAmount(variantCostDrafts[variant.id]) }
+        : variant
+    );
     if (variantsEnabled && cloud) {
       const withPhotos: ProductVariant[] = [];
-      for (const variant of variants) {
+      for (const variant of finalVariants) {
         const stagedList = variantStaged[variant.id] ?? [];
         let uploadedVariant: ProductImageType[] = [];
         if (stagedList.length > 0) {
@@ -708,8 +716,12 @@ export function ProductForm({
                         label="Costo del color"
                         inputMode="decimal"
                         placeholder={cost || "0"}
-                        value={variant.cost != null ? String(Math.round(variant.cost * 100) / 100) : ""}
-                        onChange={(e) => patchVariant(variant.id, { cost: parseAmount(e.target.value) })}
+                        value={variantCostDrafts[variant.id] ?? (variant.cost != null ? String(Math.round(variant.cost * 100) / 100) : "")}
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          setVariantCostDrafts((drafts) => ({ ...drafts, [variant.id]: value }));
+                          patchVariant(variant.id, { cost: parseAmount(value) });
+                        }}
                         hint="Hereda el costo del diseño; ajústalo si tu proveedor cobra distinto."
                       />
                       <TextField

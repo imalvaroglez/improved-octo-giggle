@@ -62,6 +62,33 @@ beforeEach(() => {
 });
 
 describe("ProductForm #124 — editor de colores", () => {
+  it("conserva el punto al capturar centavos en el costo de un color", async () => {
+    const { unmount } = render(
+      <ProductForm
+        product={{ ...design, status: "draft", cost: 0 }}
+        onDone={() => {}}
+      />
+    );
+    fireEvent.click(screen.getByLabelText(/Se vende por color/));
+    const cost = screen.getAllByLabelText(/Costo del color/)[0] as HTMLInputElement;
+    fireEvent.change(cost, { target: { value: "" } });
+    // Model real key-by-key entry: after the decimal separator, React must
+    // retain the trailing dot so the following digits remain cents.
+    for (const digit of "26.25") {
+      fireEvent.change(cost, { target: { value: `${cost.value}${digit}` } });
+    }
+    expect(cost.value).toBe("26.25");
+
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    await waitFor(() => expect(mocks.upsertProduct).toHaveBeenCalledTimes(1));
+    const saved = mocks.upsertProduct.mock.calls[0][0] as Product;
+    expect(saved.variants?.[0].cost).toBe(26.25);
+
+    unmount();
+    render(<ProductForm product={saved} onDone={() => {}} />);
+    expect((screen.getAllByLabelText(/Costo del color/)[0] as HTMLInputElement).value).toBe("26.25");
+  });
+
   it("activar por color: el primer color llega sembrado (sin acabado, sin existencias) y el sufijo se sugiere al nombrarlo; el costo hereda", async () => {
     render(<ProductForm product={{ ...design, cost: 100 }} onDone={() => {}} />);
     fireEvent.change(screen.getByLabelText("Costo"), { target: { value: "100" } });
