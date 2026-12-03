@@ -1,11 +1,11 @@
-import type { Order, Product, Purchase } from "../types";
+import type { Order, PointEntry, PointOperation, Product, Purchase } from "../types";
 
 export type ProductHistoryEvent = {
   id: string;
-  kind: "purchase" | "delivery" | "incident";
+  kind: "purchase" | "delivery" | "incident" | "point" | "cancellation";
   title: string;
-  quantity: number;
-  direction: "entrada" | "salida" | "cuarentena" | "baja";
+  quantity?: number;
+  direction: "entrada" | "salida" | "cuarentena" | "baja" | "estado";
   variantId?: string;
   variantLabel?: string;
   effectiveAt?: string;
@@ -26,7 +26,13 @@ function variantLabel(product: Product, variantId?: string, snapshot?: string): 
 }
 
 /** Builds only traceable source events. It deliberately does not infer stock adjustments or reservation transitions. */
-export function productHistoryEvents(product: Product, purchases: Purchase[], orders: Order[]): ProductHistoryEvent[] {
+export function productHistoryEvents(
+  product: Product,
+  purchases: Purchase[],
+  orders: Order[],
+  pointEntries: PointEntry[] = [],
+  pointOperations: PointOperation[] = [],
+): ProductHistoryEvent[] {
   const events: ProductHistoryEvent[] = [];
 
   for (const purchase of purchases) {
@@ -61,6 +67,22 @@ export function productHistoryEvents(product: Product, purchases: Purchase[], or
 
   for (const order of orders) {
     if (order.storeId !== product.storeId) continue;
+    if (order.orderStatus === "cancelled") {
+      for (const [index, item] of order.items.entries()) {
+        if (item.productId !== product.id) continue;
+        events.push({
+          id: `cancellation:${order.id}:${item.lineId ?? index}`,
+          kind: "cancellation",
+          title: "Pedido cancelado",
+          direction: "estado",
+          ...(item.variantId ? { variantId: item.variantId, variantLabel: variantLabel(product, item.variantId, item.variantColor) } : {}),
+          sourceId: order.id,
+          sourceLabel: `Pedido ${order.id.slice(0, 6)}`,
+          sourcePath: `/pedidos/${encodeURIComponent(order.id)}/ver`,
+          note: "El pedido conserva el estado cancelado, pero no registra el momento exacto ni si las piezas se liberaron; este dato no representa un movimiento físico.",
+        });
+      }
+    }
     const seenDeliveries = new Set<string>();
     for (const delivery of order.deliveries ?? []) {
       if (delivery.storeId !== product.storeId || seenDeliveries.has(delivery.id)) continue;
@@ -115,6 +137,77 @@ export function productHistoryEvents(product: Product, purchases: Purchase[], or
         if (event.kind === "provider_replacement") events.push({ ...base, title: "Reemplazo recibido del proveedor", direction: "entrada" });
         if (event.kind === "returned_to_sale") events.push({ ...base, title: "Pieza devuelta a existencia", direction: "entrada" });
         if (event.kind === "written_off") events.push({ ...base, title: "Pieza dada de baja", direction: "baja", note: "Se retiró de cuarentena; no modifica la existencia disponible." });
+      }
+    }
+  }
+
+  const entriesById = new Map(pointEntries.filter((entry) => entry.storeId === product.storeId).map((entry) => [entry.id, entry]));
+  for (const entry of entriesById.values()) {
+    if (entry.productId !== product.id) continue;
+    const fromOrder = entry.originOrderId ? orders.find((order) => order.id === entry.originOrderId && order.storeId === product.storeId) : undefined;
+    events.push({
+      id: `point-entry:${entry.id}`,
+      kind: "point",
+      title: "Surtido en punto",
+      quantity: entry.quantity,
+      direction: "salida",
+      ...(entry.variantId ? { variantId: entry.variantId, variantLabel: variantLabel(product, entry.variantId, entry.variantColor) } : {}),
+      effectiveAt: entry.entryDate || undefined,
+      recordedAt: entry.createdAt || undefined,
+      sourceId: fromOrder?.id ?? entry.id,
+      sourceLabel: fromOrder ? `Pedido ${fromOrder.id.slice(0, 6)}` : `Punto ${entry.pointId.slice(0, 6)}`,
+      sourcePath: fromOrder ? `/pedidos/${encodeURIComponent(fromOrder.id)}/ver` : `/ventas/puntos/${encodeURIComponent(entry.pointId)}`,
+      note: "Piezas trasladadas del inventario de la tienda al punto de venta; no se cuentan como venta al surtir.",
+    });
+  }
+
+  const replacedCuts = new Set(pointOperations.map((operation) => operation.replacesCorteId).filter((id): id is string => Boolean(id)));
+  const cutsById = new Map(pointOperations.filter((operation) => operation.kind === "corte").map((operation) => [operation.id, operation]));
+  const addPointEvent = (operation: PointOperation, id: string, title: string, quantity: number | undefined, direction: ProductHistoryEvent["direction"], variantId?: string, variantColor?: string, note?: string) => {
+    events.push({
+      id,
+      kind: "point",
+      title,
+      ...(quantity === undefined ? {} : { quantity }),
+      direction,
+      ...(variantId ? { variantId, variantLabel: variantLabel(product, variantId, variantColor) } : {}),
+      effectiveAt: operation.effectiveDate || operation.physicalDate || undefined,
+      recordedAt: operation.confirmedAt || undefined,
+      sourceId: operation.id,
+      sourceLabel: `Punto ${operation.pointId.slice(0, 6)} · ${operation.id.slice(0, 6)}`,
+      sourcePath: `/ventas/puntos/${encodeURIComponent(operation.pointId)}`,
+      ...(note ? { note } : {}),
+    });
+  };
+
+  for (const operation of pointOperations) {
+    if (operation.storeId !== product.storeId) continue;
+    if (operation.kind === "corte" && operation.status !== "anulado" && !operation.replacedByCorteId && !replacedCuts.has(operation.id)) {
+      for (const [index, line] of (operation.lines ?? []).entries()) {
+        if (line.productId === product.id && positiveQuantity(line.soldQty) !== null) {
+          addPointEvent(operation, `point-sale:${operation.id}:${index}`, "Venta en punto", line.soldQty, "salida", line.variantId);
+        }
+      }
+      for (const [index, writeOff] of (operation.writeOffs ?? []).entries()) {
+        if (writeOff.productId === product.id && positiveQuantity(writeOff.qty) !== null) {
+          addPointEvent(operation, `point-writeoff:${operation.id}:${index}`, "Baja en punto", writeOff.qty, "baja", writeOff.variantId, undefined, writeOff.reason);
+        }
+      }
+    }
+    if (operation.kind === "retiro") {
+      for (const [index, allocation] of (operation.entryAllocations ?? []).entries()) {
+        const entry = entriesById.get(allocation.entryId);
+        if (!entry || entry.productId !== product.id || positiveQuantity(allocation.quantity) === null) continue;
+        addPointEvent(operation, `point-withdrawal:${operation.id}:${index}`, "Retiro de punto", allocation.quantity, "entrada", entry.variantId, entry.variantColor, "Las piezas regresaron del punto al inventario de la tienda.");
+      }
+    }
+    if (operation.kind === "anulacion") {
+      const cancelledCut = operation.corteId ? cutsById.get(operation.corteId) : undefined;
+      if (!cancelledCut || cancelledCut.storeId !== product.storeId) continue;
+      const matchingLine = cancelledCut.lines?.find((line) => line.productId === product.id);
+      const matchingWriteOff = cancelledCut.writeOffs?.find((line) => line.productId === product.id);
+      if (matchingLine || matchingWriteOff) {
+        addPointEvent(operation, `point-annulment:${operation.id}:${product.id}`, "Corte anulado", undefined, "estado", matchingLine?.variantId ?? matchingWriteOff?.variantId, undefined, "El registro indica que el corte fue anulado; no se infiere una cantidad devuelta al inventario.");
       }
     }
   }

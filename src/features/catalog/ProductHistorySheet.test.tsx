@@ -16,7 +16,7 @@ const purchase: Purchase = {
   subtotal: 300, totalConfirmed: 300, createdAt: "2026-11-01", updatedAt: "2026-11-02",
 };
 const order: Order = {
-  id: "order-exact", storeId: "s1", customerId: "c1", items: [], deposit: 0, orderStatus: "delivered",
+  id: "order-exact", storeId: "s1", customerId: "c1", items: [{ productId: "p1", variantId: "gold", productName: "Anillo Aurora", quantity: 2, unitPrice: 100, subtotal: 200 }], deposit: 0, orderStatus: "confirmed",
   paymentStatus: "unpaid", createdAt: "2026-11-01", updatedAt: "2026-11-04",
   deliveries: [{ id: "delivery-1", orderId: "order-exact", storeId: "s1", deliveredAt: "2026-11-04", recordedAt: "2026-11-04T12:00:00Z", by: "u1", lines: [{ productId: "p1", variantId: "gold", quantity: 1 }] }],
 };
@@ -27,8 +27,8 @@ describe("ProductHistorySheet", () => {
   it("shows current stock separately from verified source events and links to each exact source", () => {
     render(<ProductHistorySheet product={product} purchases={[purchase]} orders={[order]} onClose={vi.fn()} />);
 
-    expect(screen.getByText("Físico").nextElementSibling).toHaveTextContent("3");
-    expect(screen.getByText("Comprometido").nextElementSibling).toHaveTextContent("0");
+    expect(screen.getByText("Físico").nextElementSibling).toHaveTextContent("4");
+    expect(screen.getByText("Comprometido").nextElementSibling).toHaveTextContent("1");
     expect(screen.getByText("Disponible").nextElementSibling).toHaveTextContent("3");
     expect(screen.getByText(/Cobertura parcial/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Compra purcha" })).toHaveAttribute("href", "/productos/compras?abrir=purchase-exact");
@@ -43,11 +43,22 @@ describe("ProductHistorySheet", () => {
     expect(screen.getByText("Entrega a clienta · Dorado")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Desde"), { target: { value: "2026-11-05" } });
     expect(screen.getByText("No hay movimientos que coincidan con estos filtros.")).toBeInTheDocument();
-    expect(screen.getByText("Físico").nextElementSibling).toHaveTextContent("3");
+    expect(screen.getByText("Físico").nextElementSibling).toHaveTextContent("4");
   });
 
   it("explains when the product has no verifiable history", () => {
     render(<ProductHistorySheet product={product} purchases={[]} orders={[]} onClose={vi.fn()} />);
     expect(screen.getByText("No hay movimientos verificables guardados para esta ficha.")).toBeInTheDocument();
+  });
+
+  it("keeps all three balance labels visible when physical stock is missing", () => {
+    const untracked = { ...product, quantityOnHand: undefined, variants: undefined };
+    render(<ProductHistorySheet product={untracked} purchases={[]} orders={[{
+      ...order, orderStatus: "confirmed", deliveries: undefined,
+    }]} onClose={vi.fn()} />);
+
+    expect(screen.getByText("Físico").nextElementSibling).toHaveTextContent("Sin dato");
+    expect(screen.getByText("Comprometido").nextElementSibling).toHaveTextContent("2");
+    expect(screen.getByText("Disponible").nextElementSibling).toHaveTextContent("No calculable");
   });
 });

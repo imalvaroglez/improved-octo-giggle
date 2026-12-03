@@ -168,11 +168,11 @@ function ProductCard({
           </div>
           <div className="flex flex-wrap items-center justify-between gap-1">
             <p className="text-xs text-ink-soft">{CATEGORY_LABELS[product.category]}</p>
-            {isTiered && <div onClick={(event) => event.stopPropagation()}>
+            <div onClick={(event) => event.stopPropagation()}>
               <Button variant="ghost" size="sm" className="px-1.5! py-0! text-on-surface-soft underline decoration-dotted underline-offset-2" onClick={onHistory}>
                 Historial
               </Button>
-            </div>}
+            </div>
           </div>
 
           {isTiered ? (
@@ -509,6 +509,8 @@ export function CatalogScreen() {
           product={historyFor}
           purchases={state.purchases}
           orders={state.orders}
+          pointEntries={state.pointEntries}
+          pointOperations={state.pointOperations}
           onClose={() => setHistoryFor(null)}
         />
       )}

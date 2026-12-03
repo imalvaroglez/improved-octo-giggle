@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Order, Product, Purchase } from "../types";
+import type { Order, PointEntry, PointOperation, Product, Purchase } from "../types";
 import { productHistoryEvents } from "./productHistory";
 
 const product: Product = {
@@ -74,5 +74,42 @@ describe("productHistoryEvents", () => {
       ["Pieza recibida en cuarentena", "cuarentena"],
     ]);
     expect(events[2].note).toContain("No se suma a existencia disponible");
+  });
+
+  it("includes point stocking, sales, write-offs and withdrawals from persisted point records", () => {
+    const entries: PointEntry[] = [{
+      id: "entry-1", storeId: "store-1", pointId: "point-1", productId: "watch-1", variantId: "gold",
+      productName: "Reloj Aurora", variantColor: "Dorado", entryDate: "2026-11-08", quantity: 5,
+      consumedQty: 3, markedPriceCents: 10000, createdAt: "2026-11-08T12:00:00Z", updatedAt: "2026-11-08T12:00:00Z",
+    }];
+    const operations: PointOperation[] = [
+      { id: "stock-1", storeId: "store-1", pointId: "point-1", kind: "surtido", units: 5, confirmedBy: "u1", confirmedAt: "2026-11-08T12:00:00Z" },
+      { id: "cut-1", storeId: "store-1", pointId: "point-1", kind: "corte", effectiveDate: "2026-11-09", status: "cobrado", lines: [{ productId: "watch-1", variantId: "gold", markedPriceCents: 10000, soldQty: 2 }], writeOffs: [{ productId: "watch-1", variantId: "gold", markedPriceCents: 10000, qty: 1, reason: "Dañado" }], confirmedBy: "u1", confirmedAt: "2026-11-09T12:00:00Z" },
+      { id: "withdraw-1", storeId: "store-1", pointId: "point-1", kind: "retiro", entryAllocations: [{ entryId: "entry-1", quantity: 1 }], confirmedBy: "u1", confirmedAt: "2026-11-10T12:00:00Z" },
+      { id: "foreign-cut", storeId: "store-2", pointId: "point-1", kind: "corte", lines: [{ productId: "watch-1", markedPriceCents: 1, soldQty: 99 }], confirmedBy: "u1", confirmedAt: "2026-11-09" },
+    ];
+
+    const events = productHistoryEvents(product, [], [], entries, operations);
+
+    expect(events.map(({ title, quantity, direction }) => [title, quantity, direction])).toEqual([
+      ["Retiro de punto", 1, "entrada"],
+      ["Venta en punto", 2, "salida"],
+      ["Baja en punto", 1, "baja"],
+      ["Surtido en punto", 5, "salida"],
+    ]);
+    expect(events.every((event) => event.sourcePath.includes("point-1"))).toBe(true);
+  });
+
+  it("shows a persisted cancellation as status evidence without inventing a movement or date", () => {
+    const events = productHistoryEvents(product, [], [order({
+      orderStatus: "cancelled",
+      items: [{ lineId: "line-1", productId: "watch-1", productName: "Reloj Aurora", quantity: 2, unitPrice: 100, subtotal: 200 }],
+    })]);
+
+    expect(events).toContainEqual(expect.objectContaining({
+      kind: "cancellation", title: "Pedido cancelado", sourceId: "order-1", sourcePath: "/pedidos/order-1/ver",
+    }));
+    expect(events[0]).not.toHaveProperty("quantity");
+    expect(events[0]).not.toHaveProperty("effectiveAt");
   });
 });

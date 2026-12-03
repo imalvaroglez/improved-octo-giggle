@@ -546,6 +546,16 @@ describe("CatalogScreen alertas de existencias (FER-09)", () => {
 });
 
 describe("CatalogScreen en tienda on_demand", () => {
+  it("offers product history for on-demand items", async () => {
+    const state = sortFilterState();
+    state.activeStoreId = SANTI;
+    state.products = [tieredProduct({ id: "s1", storeId: SANTI, name: "Perfume Alfa", price: 200, prices: undefined, quantityOnHand: undefined })];
+    const view = await renderCatalog(state);
+
+    fireEvent.click(within(view.container).getByRole("button", { name: "Historial" }));
+    expect(await screen.findByRole("dialog", { name: "Historial de existencias" })).toBeInTheDocument();
+  });
+
   it("no ofrece la opción Stock y ordena por precio del campo price", async () => {
     const state = sortFilterState();
     state.activeStoreId = SANTI;
