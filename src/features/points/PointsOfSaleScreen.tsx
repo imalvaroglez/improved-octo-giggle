@@ -44,10 +44,6 @@ function summaryHasStock(rows: Array<{ left: number }>): boolean {
  * and the variant reads IN FULL next to the row's own figure, so two
  * variants of the same long-named product are told apart at a glance
  * instead of by their piece count. */
-function pointVariantLabel(color?: string, size?: string) {
-  return [color, size ? `talla ${size}` : undefined].filter(Boolean).join(" · ") || undefined;
-}
-
 function PointRowIdentity({ name, variant, detail }: {
   name: string;
   variant?: string;
@@ -73,18 +69,14 @@ function sellableRows(entries: PointEntry[]): SellableRow[] {
   for (const entry of entries) {
     const left = Math.max(0, entry.quantity - entry.consumedQty);
     if (left <= 0) continue;
-    // #461: talla joins the dimension key — two tallas of one color stay
-    // apart even at the same marked price.
-    const key = `${entry.productId}|${entry.variantId ?? ""}|${entry.variantSizeId ?? ""}|${entry.markedPriceCents}`;
+    const key = `${entry.productId}|${entry.variantId ?? ""}|${entry.markedPriceCents}`;
     const existing = byKey.get(key);
     if (existing) existing.left += left;
     else
       byKey.set(key, {
         key,
         entry,
-        label: `${entry.productName}${entry.variantColor ? ` · ${entry.variantColor}` : ""}${
-          entry.variantSize ? ` · talla ${entry.variantSize}` : ""
-        }`,
+        label: `${entry.productName}${entry.variantColor ? ` · ${entry.variantColor}` : ""}`,
         left,
       });
   }
@@ -380,8 +372,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
 
   // #524 corte capture rows: one sellable row per product + color + marked
   // price with pieces remaining (coexisting prices stay separate rows so the
-  // operator sells at the price she actually charged; #461 keeps two tallas
-  // of one color apart even at the same price).
+  // operator sells at the price she actually charged).
   const cutRows = useMemo(() => sellableRows(pointEntries), [pointEntries]);
 
   const effectiveCommission = useMemo(() => {
@@ -403,7 +394,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       .map((item) => ({
         productId: item.row.entry.productId,
         ...(item.row.entry.variantId ? { variantId: item.row.entry.variantId } : {}),
-        ...(item.row.entry.variantSizeId ? { variantSizeId: item.row.entry.variantSizeId } : {}),
         markedPriceCents: item.row.entry.markedPriceCents,
         soldQty: Math.floor(item.sold),
       }));
@@ -415,7 +405,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         return {
           productId: row.entry.productId,
           ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
-          ...(row.entry.variantSizeId ? { variantSizeId: row.entry.variantSizeId } : {}),
           markedPriceCents: row.entry.markedPriceCents,
           qty: Math.floor(qty),
           reason: baja.reason.trim(),
@@ -434,13 +423,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // stocking dialog resolves each variant's own/shared price with it).
   const tierId = openPoint?.priceTierId ?? activeStore?.defaultTierId ?? "t_retail";
 
-  // Point rows for «Retirar»: per product + color + talla (any price), pieces
-  // left. #461: the withdrawal returns pieces to their EXACT combination.
+  // Point rows for «Retirar»: per product + color (any price), pieces left.
   const withdrawRows = useMemo(() => {
     if (!withdrawing) return [];
-    const byDimension = new Map<string, { key: string; productId: string; variantId?: string; variantSizeId?: string; label: string; productName: string; variantColor?: string; variantSize?: string; left: number }>();
+    const byDimension = new Map<string, { key: string; productId: string; variantId?: string; productName: string; variantColor?: string; left: number }>();
     for (const row of cutRows) {
-      const key = `${row.entry.productId}|${row.entry.variantId ?? ""}|${row.entry.variantSizeId ?? ""}`;
+      const key = `${row.entry.productId}|${row.entry.variantId ?? ""}`;
       const existing = byDimension.get(key);
       if (existing) existing.left += row.left;
       else
@@ -448,11 +436,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           key,
           productId: row.entry.productId,
           ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
-          ...(row.entry.variantSizeId ? { variantSizeId: row.entry.variantSizeId } : {}),
-          label: row.label,
           productName: row.entry.productName,
           ...(row.entry.variantColor ? { variantColor: row.entry.variantColor } : {}),
-          ...(row.entry.variantSize ? { variantSize: row.entry.variantSize } : {}),
           left: row.left,
         });
     }
@@ -544,7 +529,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const originalSaleQty = useMemo(() => {
     const amounts = new Map<string, number>();
     for (const line of correctTarget?.lines ?? []) {
-      const key = `${line.productId}|${line.variantId ?? ""}|${line.variantSizeId ?? ""}|${line.markedPriceCents}`;
+      const key = `${line.productId}|${line.variantId ?? ""}|${line.markedPriceCents}`;
       amounts.set(key, (amounts.get(key) ?? 0) + line.soldQty);
     }
     return amounts;
@@ -571,7 +556,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         .some((group) => group.allocations.some((allocation) => allocation.entryId === entry.id))
     )).filter((row) => !reductionOnly ||
       originalSaleQty.has(row.key) ||
-      correctTarget.writeOffs?.some((line) => row.key === `${line.productId}|${line.variantId ?? ""}|${line.variantSizeId ?? ""}|${line.markedPriceCents}`)
+      correctTarget.writeOffs?.some((line) => row.key === `${line.productId}|${line.variantId ?? ""}|${line.markedPriceCents}`)
     ) : [],
     [correctTarget, correctedEntries, reductionOnly, originalSaleQty]
   );
@@ -939,7 +924,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         .map((item) => ({
           productId: item.row.entry.productId,
           ...(item.row.entry.variantId ? { variantId: item.row.entry.variantId } : {}),
-          ...(item.row.entry.variantSizeId ? { variantSizeId: item.row.entry.variantSizeId } : {}),
           markedPriceCents: item.row.entry.markedPriceCents,
           soldQty: Math.floor(item.sold),
         }));
@@ -951,7 +935,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           return {
             productId: row.entry.productId,
             ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
-            ...(row.entry.variantSizeId ? { variantSizeId: row.entry.variantSizeId } : {}),
             markedPriceCents: row.entry.markedPriceCents,
             qty: Math.floor(qty),
             reason: baja.reason.trim(),
@@ -1020,24 +1003,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
 
   async function confirmWithdraw() {
     if (!openPoint) return;
-    const captured = withdrawRows
+    const lines = withdrawRows
       .map((row) => ({ row, qty: Number(withdrawQty[row.key] ?? "") }))
-      .filter((item) => Number.isFinite(item.qty) && item.qty > 0);
-    // Same rule as surtir: an over-captured qty is never a silent no-op —
-    // stop and name the row (code review #461, symmetric to the surtido guard).
-    const overshoot = captured.find((item) => item.qty > item.row.left);
-    if (overshoot) {
-      toast.error(
-        `${overshoot.row.label}: sólo hay ${overshoot.row.left} en el punto; revisa la cantidad antes de retirar.`
-      );
-      return;
-    }
-    const lines = captured.map((item) => ({
-      productId: item.row.productId,
-      ...(item.row.variantId ? { variantId: item.row.variantId } : {}),
-      ...(item.row.variantSizeId ? { variantSizeId: item.row.variantSizeId } : {}),
-      qty: Math.floor(item.qty),
-    }));
+      .filter((item) => Number.isFinite(item.qty) && item.qty > 0 && item.qty <= item.row.left)
+      .map((item) => ({
+        productId: item.row.productId,
+        ...(item.row.variantId ? { variantId: item.row.variantId } : {}),
+        qty: Math.floor(item.qty),
+      }));
     if (lines.length === 0) return;
     setBusy(true);
     try {
@@ -1085,19 +1058,17 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
    * motives) over the restored availability, and the intent is minted here
    * so a retry after a lost response reuses it. */
   function openCorrection(corte: PointOperation) {
-    // #461: the row key carries the talla dimension, same as sellableRows —
-    // a corrected corte recovers its capture per exact combination.
-    const keyOf = (productId: string, variantId: string | undefined, price: number | undefined, variantSizeId?: string) =>
-      `${productId}|${variantId ?? ""}|${variantSizeId ?? ""}|${price}`;
+    const keyOf = (productId: string, variantId: string | undefined, price: number) =>
+      `${productId}|${variantId ?? ""}|${price}`;
     const qty: Record<string, string> = {};
     for (const line of corte.lines ?? []) {
-      const key = keyOf(line.productId, line.variantId, line.markedPriceCents, line.variantSizeId);
+      const key = keyOf(line.productId, line.variantId, line.markedPriceCents);
       qty[key] = String(Number(qty[key] ?? 0) + line.soldQty);
     }
     setCorrectQtyByRow(qty);
     setCorrectBajas(
       (corte.writeOffs ?? []).map((writeOff) => ({
-        rowKey: keyOf(writeOff.productId, writeOff.variantId, writeOff.markedPriceCents, writeOff.variantSizeId),
+        rowKey: keyOf(writeOff.productId, writeOff.variantId, writeOff.markedPriceCents),
         qty: String(writeOff.qty),
         reason: writeOff.reason,
       }))
@@ -1425,7 +1396,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
                         <PointRowIdentity
                           name={row.entry.productName}
-                          variant={pointVariantLabel(row.entry.variantColor, row.entry.variantSize)}
+                          variant={row.entry.variantColor ?? undefined}
                           detail={<>{row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} /></>}
                         />
                         <div className="w-24">
@@ -1585,8 +1556,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                               <tr key={entry.id} className="border-b border-rule last:border-0">
                                 <td className="py-2 pr-3">
                                   <p className="font-medium text-on-surface">{entry.productName}</p>
-                                  {entry.variantColor || entry.variantSize ? (
-                                    <p className="text-xs text-on-surface-soft">{[entry.variantColor, entry.variantSize ? `talla ${entry.variantSize}` : undefined].filter(Boolean).join(" · ")}</p>
+                                  {entry.variantColor ? (
+                                    <p className="text-xs text-on-surface-soft">{entry.variantColor}</p>
                                   ) : null}
                                 </td>
                                 <td className="px-2 py-2 text-right text-on-surface">
@@ -1613,8 +1584,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         return (
                           <div key={entry.id} className="border-b border-rule pb-2 last:border-0">
                             <p className="text-sm font-medium text-on-surface">{entry.productName}</p>
-                            {entry.variantColor || entry.variantSize ? (
-                              <p className="text-xs text-on-surface-soft">{[entry.variantColor, entry.variantSize ? `talla ${entry.variantSize}` : undefined].filter(Boolean).join(" · ")}</p>
+                            {entry.variantColor ? (
+                              <p className="text-xs text-on-surface-soft">{entry.variantColor}</p>
                             ) : null}
                             <div className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs">
                               <p className="text-on-surface-soft">Disponibles</p>
@@ -1912,7 +1883,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   <span className="min-w-0 flex-1 truncate">
                     {entry.productName}
                     {entry.variantColor ? ` · ${entry.variantColor}` : ""}
-                    {entry.variantSize ? ` · talla ${entry.variantSize}` : ""}
                   </span>
                   <span className="text-on-surface-soft">{entry.quantity} pzas</span>
                   <span className="font-semibold text-on-surface"><Money exact amount={pesos(entry.markedPriceCents)} /></span>
@@ -2051,7 +2021,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
                     <PointRowIdentity
                       name={row.entry.productName}
-                      variant={pointVariantLabel(row.entry.variantColor, row.entry.variantSize)}
+                      variant={row.entry.variantColor ?? undefined}
                       detail={<>{reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} /></>}
                     />
                     <div className="w-28">
@@ -2157,7 +2127,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         <div className="max-h-80 space-y-1 overflow-y-auto">
           {withdrawRows.map((row) => (
             <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
-              <PointRowIdentity name={row.productName} variant={pointVariantLabel(row.variantColor, row.variantSize)} detail={<>{row.left} en el punto</>} />
+              <PointRowIdentity name={row.productName} variant={row.variantColor} detail={<>{row.left} en el punto</>} />
               <div className="w-24">
                 <TextField
                   label="Piezas"

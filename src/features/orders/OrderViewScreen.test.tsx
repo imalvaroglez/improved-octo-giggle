@@ -65,3 +65,4 @@ describe("OrderViewScreen — consulta sin edición (#668)", () => {
     expect(screen.getByText(/Pedido no encontrado/i)).toBeTruthy();
   });
 });
+

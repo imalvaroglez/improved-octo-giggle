@@ -335,73 +335,6 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     expect((await getDoc(doc(holder.db, "pointOperations/cobro_pay-sealed"))).exists()).toBe(false);
   });
 
-  // --- #461: tallas del mismo color en el corte. La venta y la baja de una
-  // combinación tocan SÓLO sus entradas; la anulación repone exactamente.
-  it("#461 el corte vende cada talla por separado y la baja consume su propia talla", async () => {
-    await env.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      await setDoc(doc(fs, "points/pt-store__vitrida"), {
-        id: "pt-store__vitrida", storeId: "pt-store", name: "Vitrina tallas", active: true,
-        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
-      });
-      await setDoc(doc(fs, "pointEntries/pe-t6"), {
-        id: "pe-t6", storeId: "pt-store", pointId: "pt-store__vitrida", productId: "p1", productName: "Anillo Sol",
-        variantId: "v-dorado", variantColor: "Dorado", variantSizeId: "s6", variantSize: "6",
-        entryDate: "2026-11-01", quantity: 2, consumedQty: 0, markedPriceCents: 50000, unitCostCents: 25000,
-        createdAt: NOW, updatedAt: NOW,
-      });
-      await setDoc(doc(fs, "pointEntries/pe-t5"), {
-        id: "pe-t5", storeId: "pt-store", pointId: "pt-store__vitrida", productId: "p1", productName: "Anillo Sol",
-        variantId: "v-dorado", variantColor: "Dorado", variantSizeId: "s5", variantSize: "5",
-        entryDate: "2026-11-01", quantity: 4, consumedQty: 0, markedPriceCents: 50000, unitCostCents: 25000,
-        createdAt: NOW, updatedAt: NOW,
-      });
-    });
-    const res = await callCut(operator.app, "registerPointCut", {
-      storeId: "pt-store", pointId: "pt-store__vitrida", intentId: "cut-size-1", effectiveDate: "2026-12-01",
-      commissionRate: 0.2,
-      lines: [
-        { productId: "p1", variantId: "v-dorado", variantSizeId: "s6", markedPriceCents: 50000, soldQty: 2 },
-        { productId: "p1", variantId: "v-dorado", variantSizeId: "s5", markedPriceCents: 50000, soldQty: 1 },
-      ],
-      writeOffs: [{ productId: "p1", variantId: "v-dorado", variantSizeId: "s5", markedPriceCents: 50000, qty: 1, reason: "Rayada en mostrador" }],
-    });
-    expect(res.data).toMatchObject({ registered: true });
-    const t6 = (await getDoc(doc(holder.db, "pointEntries/pe-t6"))).data()!;
-    expect(t6.consumedQty).toBe(2);
-    const t5 = (await getDoc(doc(holder.db, "pointEntries/pe-t5"))).data()!;
-    expect(t5.consumedQty).toBe(2); // venta 1 + baja 1, SOLO de la talla 5
-    const op = (await getDoc(doc(holder.db, "pointOperations/corte_cut-size-1"))).data()!;
-    expect(op.lines[0]).toMatchObject({ variantSizeId: "s6", soldQty: 2 });
-    // Venta bruta 3 × $500 = $1500; comisión 20% = $300; neto $1200.
-    expect(op.totals).toMatchObject({ grossSaleCents: 150000, commissionCents: 30000, netCents: 120000 });
-  });
-
-  it("#461 vender más tallas 6 de las que hay se rechaza nombrando la talla, sin consumos", async () => {
-    await expect(callCut(operator.app, "registerPointCut", {
-      storeId: "pt-store", pointId: "pt-store__vitrida", intentId: "cut-size-2", effectiveDate: "2026-12-02",
-      commissionRate: 0.2,
-      lines: [{ productId: "p1", variantId: "v-dorado", variantSizeId: "s6", markedPriceCents: 50000, soldQty: 1 }],
-    })).rejects.toThrow(/talla 6|faltan/i);
-    const t6 = (await getDoc(doc(holder.db, "pointEntries/pe-t6"))).data()!;
-    expect(t6.consumedQty).toBe(2); // sin cambios
-    const t5 = (await getDoc(doc(holder.db, "pointEntries/pe-t5"))).data()!;
-    expect(t5.consumedQty).toBe(2);
-    expect((await getDoc(doc(holder.db, "pointOperations/corte_cut-size-2"))).exists()).toBe(false);
-  });
-
-  it("#461 la anulación repone las piezas en las entradas de CADA talla", async () => {
-    const annul = await callCut(operator.app, "annulPointCut", {
-      storeId: "pt-store", pointId: "pt-store__vitrida", corteId: "corte_cut-size-1", intentId: "annul-size-1",
-      motive: "Se capturó la talla equivocada",
-    });
-    expect(annul.data).toMatchObject({ registered: true });
-    const t6 = (await getDoc(doc(holder.db, "pointEntries/pe-t6"))).data()!;
-    expect(t6.consumedQty).toBe(0);
-    const t5 = (await getDoc(doc(holder.db, "pointEntries/pe-t5"))).data()!;
-    expect(t5.consumedQty).toBe(0);
-  });
-
   // ── #594: cortes históricos ──────────────────────────────────────────────
   // An unpaid cut of an open month can be reduced or annulled even when later
   // cuts or withdrawals exist: its recorded lots are kept and only the excess
@@ -1029,7 +962,6 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
 // #617 — the idempotent answer must match store, point AND payload: a
 // repeated intent carrying a DIFFERENT load is refused, never answered as
 // "already applied" (which would silently bless a different movement).
-
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de una intención comprueba la carga", () => {
   let env2: RulesTestEnvironment;
   let operator: { app: FirebaseApp; uid: string };
