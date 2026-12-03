@@ -152,6 +152,16 @@ describe("#631 r2 — huella de los orígenes de la conciliación", () => {
     expect(collectionsSourcesFingerprint(a)).not.toBe(collectionsSourcesFingerprint(compensated));
   });
 
+  it("#631 QA: reemplazar un origen por otro con colisión de 32 bits invalida la conciliación", () => {
+    const first = baseClose();
+    first.details.collections = [collection("ad000000000000000000", 50000)];
+    const replacement = baseClose();
+    replacement.details.collections = [collection("bE000000000000000000", 50000)];
+    // El SHA de 32 bits de ambos JSON históricos colisiona: sólo identidad
+    // y cantidad cambian, los totales observados permanecen iguales.
+    expect(collectionsSourcesFingerprint(first)).not.toBe(collectionsSourcesFingerprint(replacement));
+  });
+
   it("un cobro excluido (sin fecha) también participa de la huella", () => {
     const a = baseClose();
     a.details.excludedCollections = [{ reference: "#X", orderId: "o9", amountCents: 5000, cause: "sin fecha verificable" }];

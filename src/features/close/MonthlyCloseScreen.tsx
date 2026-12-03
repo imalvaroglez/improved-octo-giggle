@@ -47,6 +47,11 @@ function shiftMonth(base: CloseMonth, offset: number): CloseMonth {
 
 const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 
+function readableReference(reference: string, date?: string): string {
+  if (/^corte_(?:corr_)?/i.test(reference)) return date ? `Corte del ${formatDate(date)}` : "Corte del punto";
+  return reference;
+}
+
 /** Signed, 2-decimal, es-MX — the formula's costs and expenses carry a minus. */
 function signedMoney(cents: number): string {
   const plain = formatMoneyExact(Math.abs(cents) / 100);
@@ -111,7 +116,7 @@ function FigureDetailSheet({
     if (kindFilter && kind !== "todos" && row.kind !== kind) return false;
     if (!query.trim()) return true;
     const needle = query.trim().toLowerCase();
-    return `${row.reference} ${row.concept} ${row.customerName ?? ""}`.toLowerCase().includes(needle);
+    return `${readableReference(row.reference, row.date)} ${row.concept} ${row.customerName ?? ""}`.toLowerCase().includes(needle);
   });
   const sum = rows.reduce((total, row) => total + row.amountCents, 0);
   return (
@@ -134,7 +139,7 @@ function FigureDetailSheet({
           <div key={`${row.reference}-${row.date}-${index}`} className="flex items-baseline justify-between gap-3 text-sm border-b border-rule/60 pb-1">
             <div className="min-w-0">
               <span className="tnum text-xs text-on-surface-soft">{row.date}</span>{" "}
-              <span className="text-ink">{row.reference}</span>
+              <span className="text-ink">{readableReference(row.reference, row.date)}</span>
               {row.customerName && <span className="text-on-surface-soft"> · {row.customerName}</span>}
               <span className="text-on-surface-soft"> · {row.concept}</span>
             </div>
@@ -168,7 +173,7 @@ function FigureDetailSheet({
             <p className="text-xs font-semibold text-on-surface">Fuera del total</p>
             {excluded.map((entry, index) => (
               <p key={index} className="text-xs text-on-surface-soft">
-                {entry.reference} · {signedMoney(entry.amountCents)} — {entry.cause}
+                {readableReference(entry.reference)} · {signedMoney(entry.amountCents)} — {entry.cause}
               </p>
             ))}
           </div>
@@ -604,8 +609,8 @@ export function MonthlyCloseScreen() {
         subtitle={`${monthName} · ${isCurrentMonth ? "Periodo en curso · " : existingClose ? "Cerrado · importes de la versión sellada" : "Vista preliminar"}`}
         action={
           <div className="flex items-center gap-1" aria-label="Cambio de mes">
-            <Button variant="ghost" aria-label="Mes anterior" onClick={() => setOffset((v) => v - 1)}>‹</Button>
-            <Button variant="ghost" aria-label="Mes siguiente" disabled={offset >= 0} onClick={() => setOffset((v) => Math.min(0, v + 1))}>›</Button>
+            <Button variant="ghost" aria-label="Mes anterior" className="min-w-10" onClick={() => setOffset((v) => v - 1)}>‹</Button>
+            <Button variant="ghost" aria-label="Mes siguiente" className="min-w-10" disabled={offset >= 0} onClick={() => setOffset((v) => Math.min(0, v + 1))}>›</Button>
           </div>
         }
         badge={pendings.length > 0 ? <Badge tone="warning">En revisión</Badge> : undefined}
@@ -895,7 +900,7 @@ export function MonthlyCloseScreen() {
               existingClose.totals.operatingResultCents !== close.operatingResultCents && (
                 <p className="text-xs text-warning mt-2">
                   El recálculo actual ({formatMoneyExact(close.operatingResultCents / 100)}) difiere del periodo sellado:
-                  los datos cambiaron tras el cierre. Las correcciones van por una nueva versión (#202), nunca editan ésta.
+                  los datos cambiaron tras el cierre.
                 </p>
               )}
             <p className="text-xs text-on-surface-soft mt-1">

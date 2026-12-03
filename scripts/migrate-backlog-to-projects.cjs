@@ -17,6 +17,7 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 
 const OWNER = "imalvaroglez";
+const REPOSITORY = `${OWNER}/store-os`;
 const PROJECT_TITLE = "Store OS";
 const BACKLOG_PATH = path.join(__dirname, "..", "docs", "backlog.json");
 // Immutable migration input, retained in Git after the live JSON is removed.
@@ -181,6 +182,62 @@ function ghJsonRetry(args) {
   return JSON.parse(ghRetry(args));
 }
 
+function repositoryCounts() {
+  const query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){issues(states:[OPEN,CLOSED],first:1){totalCount}pullRequests(states:OPEN,first:1){totalCount}}}";
+  const result = ghJson([
+    "api", "graphql", "-f", `query=${query}`,
+    "-F", `owner=${OWNER}`, "-F", "name=store-os",
+  ]);
+  const repository = result.data?.repository;
+  if (!repository) throw new Error("GitHub did not return repository issue/PR counts.");
+  return {
+    issues: repository.issues?.totalCount,
+    pullRequests: repository.pullRequests?.totalCount,
+  };
+}
+
+function listComplete(args, expectedCount, description) {
+  if (!Number.isSafeInteger(expectedCount) || expectedCount < 0 || expectedCount > 2147483647) {
+    throw new Error(`Invalid ${description} count; refusing a possibly incomplete listing.`);
+  }
+  const records = ghJson([...args, "--limit", String(Math.max(1, expectedCount))]);
+  if (!Array.isArray(records) || records.length !== expectedCount) {
+    throw new Error(`Incomplete ${description} listing: expected ${expectedCount}, received ${records?.length ?? "invalid response"}.`);
+  }
+  return records;
+}
+
+function repositoryRecords() {
+  const counts = repositoryCounts();
+  return {
+    issues: listComplete(
+      ["issue", "list", "--repo", REPOSITORY, "--state", "all", "--json", "number,title,url,state"],
+      counts.issues,
+      "issue"
+    ),
+    pullRequests: listComplete(
+      ["pr", "list", "--repo", REPOSITORY, "--state", "open", "--json", "number,title,url"],
+      counts.pullRequests,
+      "open PR"
+    ),
+  };
+}
+
+function completeProjectItems(project, projectData) {
+  const expectedCount = projectData.items?.totalCount;
+  if (!Number.isSafeInteger(expectedCount) || expectedCount < 0 || expectedCount > 2147483647) {
+    throw new Error("GitHub did not return a usable Projects item count; refusing an incomplete listing.");
+  }
+  const result = ghJson([
+    "project", "item-list", String(project), "--owner", OWNER,
+    "--format", "json", "--limit", String(Math.max(1, expectedCount)),
+  ]);
+  if (!Array.isArray(result.items) || result.items.length !== expectedCount) {
+    throw new Error(`Incomplete Projects listing: expected ${expectedCount}, received ${result.items?.length ?? "invalid response"}.`);
+  }
+  return result.items;
+}
+
 function readBacklog() {
   const source = fs.existsSync(BACKLOG_PATH)
     ? fs.readFileSync(BACKLOG_PATH, "utf8")
@@ -189,7 +246,7 @@ function readBacklog() {
 }
 
 function openPrs() {
-  const prs = ghJson(["pr", "list", "--state", "open", "--limit", "100", "--json", "number,title,url"]);
+  const prs = repositoryRecords().pullRequests;
   return { numbers: new Set(prs.map((p) => p.number)), list: prs };
 }
 
@@ -236,15 +293,23 @@ function summary(planned) {
 const MUTATION_PACE_MS = 4000;
 let projectMetadata;
 
-function setField(project, url, field, value) {
-  // Resolve metadata once; name-based edits otherwise repeat discovery calls.
+function loadProjectMetadata(project) {
   if (!projectMetadata) {
+    const projectData = ghJsonRetry(["project", "view", String(project), "--owner", OWNER, "--format", "json"]);
+    const items = completeProjectItems(project, projectData);
     projectMetadata = {
-      project: ghJson(["project", "view", String(project), "--owner", OWNER, "--format", "json"]),
+      project: projectData,
       fields: ghJson(["project", "field-list", String(project), "--owner", OWNER, "--format", "json"]).fields,
-      items: new Map(ghJson(["project", "item-list", String(project), "--owner", OWNER, "--format", "json", "--limit", "200"]).items.map((i) => [i.content?.url, i.id])),
+      items: new Map(items.map((item) => [item.content?.url, item.id])),
+      boardItems: items,
     };
   }
+  return projectMetadata;
+}
+
+function setField(project, url, field, value) {
+  // Resolve complete metadata once; name-based edits otherwise repeat discovery calls.
+  loadProjectMetadata(project);
   const definition = projectMetadata.fields.find((f) => f.name === (field === "Estado" ? "Status" : field));
   const option = definition?.options.find((o) => o.name === value);
   const itemId = projectMetadata.items.get(url);
@@ -325,15 +390,16 @@ function main() {
 
 function runMigrate(project) {
   const items = readBacklog();
-  const prs = openPrs();
+  const repository = repositoryRecords();
+  const prs = { numbers: new Set(repository.pullRequests.map((p) => p.number)), list: repository.pullRequests };
   const planned = planIssues(items, prs);
   // Idempotencia: issues existentes se detectan por su título exacto "[<id>] <título>".
-  const existing = ghJson(["issue", "list", "--state", "all", "--limit", "300", "--json", "number,title,url,state"]);
+  const existing = repository.issues;
   const existingByTitle = new Map(existing.map((i) => [i.title, i]));
 
   for (const label of ["congelado"]) {
     try {
-      gh(["label", "create", label, "--color", "bfd4f2", "--description", "Item congelado (decisión PO)"]);
+      gh(["label", "create", label, "--repo", REPOSITORY, "--color", "bfd4f2", "--description", "Item congelado (decisión PO)"]);
     } catch {
       /* ya existe */
     }
@@ -344,9 +410,10 @@ function runMigrate(project) {
   // Board snapshot: skip item-add for items already present and field edits
   // whose value already matches (fewer mutations, fewer secondary-limit trips).
   // item-list exposes custom fields flattened as lowercase keys (estado, tipo…).
+  loadProjectMetadata(project);
   const board = new Map(
-    ghJsonRetry(["project", "item-list", String(project), "--owner", OWNER, "--format", "json", "--limit", "200"])
-      .items.map(normalizeBoardItem).map((i) => [((i.content || {}).url || ""), { estado: i.estado, prioridad: i.prioridad, tipo: i.tipo, ciclo: i.ciclo }])
+    projectMetadata.boardItems.map(normalizeBoardItem)
+      .map((i) => [((i.content || {}).url || ""), { estado: i.estado, prioridad: i.prioridad, tipo: i.tipo, ciclo: i.ciclo }])
   );
   for (const issue of planned.issues) {
     try {
@@ -354,7 +421,7 @@ function runMigrate(project) {
       if (!rec) {
         const bodyFile = path.join(require("node:os").tmpdir(), `backlog-${issue.id}.md`);
         fs.writeFileSync(bodyFile, issue.body);
-        const args = ["issue", "create", "--title", issue.title, "--body-file", bodyFile];
+        const args = ["issue", "create", "--repo", REPOSITORY, "--title", issue.title, "--body-file", bodyFile];
         if (issue.frozen) args.push("--label", "congelado");
         const url = ghRetry(args).trim();
         fs.unlinkSync(bodyFile);
@@ -377,7 +444,7 @@ function runMigrate(project) {
       }
       if (issue.done && rec.state !== "CLOSED") {
         sleep(MUTATION_PACE_MS);
-        ghRetry(["issue", "close", String(rec.number), "--reason", "completed"]);
+        ghRetry(["issue", "close", String(rec.number), "--repo", REPOSITORY, "--reason", "completed"]);
       }
       console.log(`issue ${issue.estado.padEnd(13)} ${issue.title}`);
     } catch (err) {
@@ -409,10 +476,10 @@ function runMigrate(project) {
 }
 
 function runVerify(project) {
-  const res = ghJson(["project", "item-list", String(project), "--owner", OWNER, "--format", "json", "--limit", "200"]);
-  res.items = res.items.map(normalizeBoardItem);
-  const issues = res.items.filter((i) => ((i.content || {}).type || "") === "Issue");
-  const prs = res.items.filter((i) => ((i.content || {}).type || "") === "PullRequest");
+  const projectData = ghJson(["project", "view", String(project), "--owner", OWNER, "--format", "json"]);
+  const items = completeProjectItems(project, projectData).map(normalizeBoardItem);
+  const issues = items.filter((i) => ((i.content || {}).type || "") === "Issue");
+  const prs = items.filter((i) => ((i.content || {}).type || "") === "PullRequest");
   const estados = {};
   for (const i of issues) {
     const name = i.estado || "(sin estado)";
@@ -420,9 +487,12 @@ function runVerify(project) {
   }
   const sinCiclo = issues.filter((i) => !i.ciclo).length;
   console.log(JSON.stringify({ issues: issues.length, prs: prs.length, estados, sinCiclo }, null, 2));
-  const planned = planIssues(readBacklog(), openPrs());
-  const records = ghJson(["issue", "list", "--state", "all", "--limit", "300", "--json", "number,state"]);
-  const problems = validateBoard(planned, res.items, records);
+  const repository = repositoryRecords();
+  const planned = planIssues(readBacklog(), {
+    numbers: new Set(repository.pullRequests.map((p) => p.number)),
+    list: repository.pullRequests,
+  });
+  const problems = validateBoard(planned, items, repository.issues.map(({ number, state }) => ({ number, state })));
   if (problems.length) {
     console.error(problems.join("\n"));
     process.exit(1);

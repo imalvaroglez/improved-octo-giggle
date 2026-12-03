@@ -1,21 +1,31 @@
-# Modelo operativo multiagente — Store OS
+# Modelo operativo Lean SDLC — Store OS
 
-**Acuerdo del Product Owner (2026-11-18).** Aplica a trabajo nuevo y a la continuidad de issues existentes. El objetivo es conservar la intención de negocio de principio a fin, delegar con autonomía y separar implementación de verificación.
+La issue es el contrato de negocio. El [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) registra el estado y [LOOPS.md](../LOOPS.md) define las transiciones y la evidencia del desarrollo de producto.
 
-Esta política **complementa** `AGENTS.md`, `CLAUDE.md`, `LOOPS.md` y el README vigente del tablero [Store OS](https://github.com/users/imalvaroglez/projects/1). **No reemplaza** las reglas del tablero sobre estados, responsables y evidencias; ni modifica permisos de merge/producción, gates de CI, revisión independiente, decisiones explícitas del PO/Fer o restricciones de Firebase, privacidad y cero costos. Ante discrepancias operativas prevalecen las fuentes vigentes indicadas en esos documentos. La **issue es la fuente de verdad de sus requisitos aprobados**; las conversaciones de agentes no lo son.
+## Clasificación y vigencia — decisión del PO, 2 de diciembre de 2026
 
-## Roles y límites de responsabilidad
+Antes de elegir el proceso, distingue **gobierno/administración**, **operación/mantenimiento/incidentes** y **desarrollo del producto**. Las decisiones explícitas del PO sobre gobierno rigen de inmediato. Los archivos versionados usan el control de cambios del repositorio, pero una integración o release de la aplicación no es condición para aplicarlas. En incidentes, separa contención/recuperación inmediata, diagnóstico, corrección permanente y prevención; no detengas una recuperación segura y autorizada por esperar un PR de mejora. El código de herramientas operativas conserva control de versiones y pruebas/revisiones proporcionales al riesgo. Solo desarrollo de producto sigue automáticamente el Lean SDLC completo. Seguridad, privacidad, permisos, integridad de datos y cero costos rigen en las tres categorías.
 
-| Rol | Asignación habitual | Responsabilidad principal | No debe |
-| --- | --- | --- | --- |
-| **Product Owner (PO)** | Persona responsable de Store OS; Fer interviene donde exista una compuerta explícita de negocio | Define intención, prioridades, reglas sensibles y aceptación de decisiones no resueltas | Delegar sin registrar una nueva regla crítica ni tratar una hipótesis como hecho |
-| **Tech Lead / Product Architect** | **Codex** | Descubre necesidades reales, revisa contexto previo, cuestiona supuestos, diseña el recorrido, arquitectura, criterios y contrato de la issue | Inventar precios, dinero, existencias, permisos o decisiones comerciales; dar por aceptado código solo porque coincide con su propuesta |
-| **Implementador** | **ZCode**, sesión de desarrollo | Toma una issue `Listo`, implementa con TDD, prepara commits, pruebas técnicas y draft PR | Reinterpretar unilateralmente las reglas aprobadas ni declararse su propio QA independiente |
-| **QA / Testing** | **ZCode**, **sesión independiente** de la que implementó | Verifica la entrega contra la issue desde el punto de vista de la operadora; ejecuta casos positivos, negativos, regresiones, UX y pruebas necesarias en dev/emuladores | Heredar la defensa del autor, aprobar sin evidencia ni alterar el código de la feature en la sesión de verificación |
-| **Release Manager** | **ZCode**, sesión o ejecución independiente de entrega | Comprueba gates, prepara/promueve la liberación autorizada mediante CI, verifica producción y registra versión/evidencia | Saltar las revisiones, hacer push directo a `main`, desplegar manualmente o manipular datos productivos |
-| **Sistema de despliegue** | GitHub Actions | Ejecuta las validaciones y el deploy bajo los workflows existentes | Ser sustituido por comandos manuales de un agente |
+## Roles
 
-Los nombres de herramientas son la **asignación preferida**, no una garantía de capacidad, una identidad personal ni una exclusividad técnica. Si otro agente asume un rol, debe recibir el contrato y respetar exactamente la misma separación, permisos y compuertas. **Para una misma entrega no se fusionan la sesión de implementación y la sesión de QA.** TDD del autor es obligatorio cuando aplica, pero **no reemplaza** el Testing independiente. Tampoco reemplaza los **dos revisores read-only, sin contexto mutuo (Code y UX)** ya exigidos por `AGENTS.md`/`LOOPS.md`.
+| Rol | Asignación habitual | Responsabilidad |
+| --- | --- | --- |
+| Product Owner (PO) | Álvaro, con Fer en las validaciones acordadas | Define intención, prioridades, reglas de negocio y compuertas explícitas. |
+| Tech Lead / Product Architect | Codex | Aterriza necesidades en una issue verificable, comprueba trabajos previos y resuelve decisiones técnicas de rutina. |
+| Development | Codex | Diseña la solución operativa y visual, implementa con TDD, inspecciona la interfaz antes del handoff y entrega con draft PR, comprobaciones enfocadas y CI iniciado. |
+| Revisión de Código | Revisor independiente de solo lectura | Revisa el diff y SHA exactos por bugs, regresiones, reglas de negocio, seguridad, integridad y pruebas insuficientes; entrega hallazgos reproducibles. No implementa ni hereda la conclusión del autor. |
+| Testing | ZCode, en sesión independiente de Development | Ejecuta pruebas funcionales/regresión y la misión de operadora; evalúa UX y contrato visual, recoge la revisión independiente de Código y deja un veredicto integral por issue y SHA. No implementa ni diseña la solución. |
+| Release | ZCode, en una sesión separada | Comprueba aprobación de Testing, CI y compuertas, integra lo aprobado y verifica la publicación por GitHub Actions. |
+
+Estas asignaciones son la preferencia vigente del PO, no una restricción de modelo. La misma entrega exige sesiones distintas de Development, Testing y Release. Testing recibe la issue, sus criterios, el diff y el contexto técnico imprescindible, sin conclusiones del autor. La revisión de Código es independiente y de solo lectura; la revisión UX se ejecuta dentro de Testing mediante la misión de operadora.
+
+Development puede delegar diseño, tareas independientes y revisión de Código cuando ayude. Aclara responsabilidades y evita dos implementadores simultáneos sobre los mismos archivos. Si la plataforma no permite un revisor separado, usa otra sesión; no presentes dos perspectivas del mismo agente como independientes y deja la limitación explícita.
+
+## Entornos de Testing
+
+Para misiones de operadora, pruebas integrales y regresiones entre módulos, Testing prefiere Firebase conectado en `store-os-dev` y la tienda permanente Olivia QA, preparada con datos sintéticos representativos, historial comercial y escenarios complejos reutilizables. Los emuladores se reservan principalmente para TDD, CI, pruebas deterministas, concurrencia controlada y pruebas de volumen. La validación recorre ciclos comerciales completos y verifica efectos en dinero, inventario, obligaciones e historial. Conserva privacidad, aislamiento de producción, compatibilidad de versiones y estructura entre ambientes y cero costos; ningún dato sintético se copia a producción.
+
+Las consultas del tablero y de GitHub deben paginar resultados completos: GraphQL hasta `hasNextPage=false`, REST con `--paginate` o enlaces `Link`. Para `gh project item-list`, fija `--limit` con `items.totalCount` de `gh project view` y coteja el total devuelto; una respuesta truncada o que alcance el límite no acredita una consulta completa. Descubre los IDs actuales desde la API antes de usarlos.
 
 ## Contrato de entrega en la issue
 
@@ -31,39 +41,15 @@ La profundidad es **proporcional al riesgo y tamaño**: no convertir un ajuste t
 6. **Restricciones y alcance:** dependencias, no objetivos, seguridad, aislamiento multitienda, dinero/inventario, Firestore, costos, migración y consecuencias sobre datos existentes cuando corresponda.
 7. **Puertas de decisión:** qué ya resolvió el PO, qué sigue pendiente, si Fer debe validar algo, y qué condición bloquea desarrollo, merge o publicación.
 
-Si la issue es pequeña, basta el conjunto mínimo de objetivo, regla/resultado esperado y casos de aceptación inequívocos. La **spec de archivo** continúa siendo excepcional para arquitectura o reglas de negocio y debe viajar en el mismo PR del código cuando aplique; no se crea un PR documental por cada feedback. Los estados y el significado de `Testing`, `Por liberar` y `Hecho` son los del tablero/LOOPS vigentes.
+Si la issue es pequeña, basta el conjunto mínimo de objetivo, regla/resultado esperado y casos de aceptación inequívocos. La **spec de archivo** continúa siendo excepcional para arquitectura o reglas de negocio y debe viajar en el mismo PR del código cuando aplique; no se crea un PR documental por cada feedback. Los estados y el significado de `Testing`, `Por liberar` y `Done` son los del tablero/LOOPS vigentes.
 
-## Transferencias y ejecución
+Antes de escribir UI, Development define composición, jerarquía, estados y recomposición responsive; antes de Testing, abre la aplicación, inspecciona las superficies afectadas y corrige problemas visuales observables. Los patrones concretos reutilizables viven en [la guía de diseño](DESIGN.md).
 
-### 1. Descubrimiento y diseño — Tech Lead
+## Continuidad y handoffs
 
-- Revisa guías, issues/PRs relacionados, código, incidentes y decisiones previas antes de proponer duplicados.
-- Traduce el lenguaje de negocio a un contrato verificable; contrapone recorrido actual y propuesto, propone alternativas con sus riesgos y registra la decisión válida en la issue.
-- Si hay ambigüedad material sobre importes, existencias, reparto, acceso, privacidad o cambios irreversibles, no inventa la regla: señala exactamente la decisión necesaria. Lo no bloqueado sigue avanzando.
-- No manda a implementar como `Listo` un requisito que aún depende de una compuerta explícita del PO.
-
-### 2. Implementación con TDD — Developer
-
-- Toma únicamente trabajo elegible según el tablero; registra asignación y worktree.
-- Respeta una issue/cambio por rama desde `main` y draft PR; mantiene commits atómicos. Primero observa fallar los tests que correspondan, luego implementa y los deja verdes.
-- Sigue el contrato visual y funcional aprobado, además del sistema de diseño, sin sustituirlo por una interfaz "parecida". Los cambios de alcance o contradicciones vuelven a la issue/Tech Lead con evidencia, no se deciden a escondidas.
-- Ejecuta y documenta validaciones técnicas aplicables; no representa pruebas pendientes como realizadas. El implementador corrige hallazgos, pero no emite su propio veredicto de QA.
-
-### 3. Testing independiente — QA
-
-- Comienza en **otra sesión** y recibe **solo** issue/criterios vigentes, diff/PR, guías y entorno técnico necesario; no las explicaciones o conclusiones de la sesión que implementó.
-- Prueba el resultado como persona operadora con datos sintéticos en dev/emuladores: objetivo de extremo a extremo, casos negativos, regresiones y volumen representativo; móvil/escritorio si aplica.
-- Publica escenarios efectivamente ejecutados, resultado esperado/observado, evidencias, defectos reproducibles con severidad y veredicto **APROBADO**, **BLOQUEADO** o **NO APLICA justificado**. Lo no verificable se marca pendiente, no aprobado.
-- Se preservan **además** la revisión independiente de código y la de UX descritas en los documentos vigentes. QA puede organizar evidencias, pero no convertir revisores en defensores del implementador.
-- Hallazgos bloqueantes regresan a Development; corregidos, se repite la comprobación afectada en sesión independiente antes del merge.
-
-### 4. Integración y liberación — Release Manager
-
-- Comprueba que la issue/PR contiene trazabilidad y evidencias requeridas, CI completo verde, revisiones independientes sin bloqueantes, y cualquier aprobación explícita pendiente.
-- QA mueve la historia de **Testing** a **Por liberar** tras aprobarla. La publicación verificada permite moverla a **Hecho**. Conserva las excepciones Sev-1 y autorizaciones vigentes exactamente como están escritas en los runbooks, no crea nuevas excepciones.
-- Coordina el release con los workflows actuales de **GitHub Actions** y el release guard (versión/notas), sin operaciones manuales sobre Firebase productivo.
-- Verifica la ejecución y el commit/versión realmente publicados, registra evidencia de producción y actualiza el tablero conforme al README vigente. Solo después de publicar exitosamente pasa la historia de producto a **Hecho**. Cuando corresponda, prepara el mensaje conciso para Fer usando la plantilla existente.
-- Un fallo o bloqueo de release no convierte una publicación en éxito ni detiene otros frentes independientes ejecutables.
+- Development retoma En progreso y toma Por iniciar dentro del objetivo. Usa la [Definition of Done de Development](../LOOPS.md#development) y sigue con la cola mientras corre CI. Una consulta, diagnóstico o plan de implementación no basta para pasar a Testing. Registra en la issue los bloqueos verificables y sigue con el trabajo independiente.
+- Testing usa la issue y el PR para registrar su evidencia. Devuelve los defectos bloqueantes a En progreso con el caso reproducible. Las correcciones viajan en el PR original. Testing promueve a Por liberar con aprobación independiente para el SHA vigente, CI completo en verde y las validaciones explícitas satisfechas.
+- Release consume Por liberar y comprueba que la evidencia sigue vigente. El despliegue ordinario usa GitHub Actions con CI completo, paridad, release guard y verificación de producción. Solo la publicación verificada cierra la historia de producto.
 
 ## Memoria técnica y reflexiones editoriales (acuerdo del PO, 2026-11-18)
 
@@ -72,19 +58,9 @@ El MCP `store-os-memory` de Codex/ZCode sirve ante todo para **continuidad y apr
 - **Cuándo registrar:** solo si surge una decisión de arquitectura con alternativas reales, un experimento, un error corregido, un incidente con lección transferible, una mejora de calidad/UX o una hipótesis refutada. Evitar notas repetitivas, logros triviales y conclusiones prematuras.
 - **Qué registrar:** fecha, proyecto y rol que observó el hecho; contexto/problema, opciones consideradas, decisión y motivo, evidencia verificable (issue/PR/test/commit cuando corresponda), resultado efectivamente observado, incertidumbres y aprendizaje reutilizable. Separar hechos comprobados de expectativas. Puede identificarse como `candidato editorial — pendiente de revisión`, usando texto o etiquetas compatibles con el servidor, sin suponer un esquema o API que no exista.
 - **Cómo preservar el trabajo:** usar el `store-os-memory` ya configurado, **si está disponible y autorizado para esos datos**. No presuponer que las instancias de Codex y ZCode apuntan al mismo almacenamiento: verificarlo antes de depender de memoria compartida. Si falla, no bloquear el desarrollo, QA ni release. La memoria no sustituye el contrato de la issue, evidencia de PR, pruebas ni tablero.
-- **Independencia del QA:** las reflexiones del implementador acerca de la entrega en revisión **no se pasan como contexto al QA independiente** ni a los reviewers read-only. El QA puede documentar después sus hallazgos propios, manteniendo la distinción entre evidencia y opinión.
+- **Independencia del QA:** las reflexiones del implementador acerca de la entrega en revisión **no se pasan como contexto al QA independiente** ni a quienes Testing convoque como apoyo. El QA puede documentar después sus hallazgos propios, manteniendo la distinción entre evidencia y opinión.
 - **Seguridad y privacidad:** no introducir en reflexiones destinadas a reutilización editorial secretos, credenciales, tokens, información personal de clientas o terceros, importes o estrategias comerciales privadas, datos productivos, vulnerabilidades no divulgadas, detalles internos del empleador (incluido IBM), clientes o arquitectura no pública. La memoria privada **no implica permiso de publicación**. Cuando un aprendizaje parta de información sensible, abstraerlo hasta un principio general no identificable; si no es posible, no marcarlo como candidato.
 - **Selección editorial:** aproximadamente **cada 2–3 días**, y solo cuando haya material relevante, se podrán seleccionar aprendizajes y preparar hasta **tres propuestas** de publicaciones personales en primera persona. Preferir problema → decisión/experimento → resultado verificable → lección. No atribuirse acciones no ejecutadas ni inventar métricas; diferenciar proyectos personales de trabajo profesional. Cualquier referencia a IBM será a alto nivel, a título personal y sujeta a sus políticas aplicables.
 - **Control humano:** preparar borradores **no equivale a publicar**. Ningún agente enviará publicaciones, conectará cuentas sociales, expondrá memorias o compartirá contenido externamente sin autorización expresa del PO para el contenido concreto. El PO revisa redacción, exactitud y confidencialidad antes de publicar.
 
-Esta práctica es **no bloqueante y subordinada al flujo operativo**: TDD, QA independiente, reviewers, gates de CI y releases conservan las mismas responsabilidades y criterios de aceptación.
-
-## Comunicación y criterios de calidad
-
-- **Handoff legible sin chat previo:** cada agente parte del estado documentado de la issue y deja un resumen corto con hechos, pruebas, enlaces y el único bloqueo real, si existe.
-- **No autovalidación:** quien implementó no hace pasar sus propios tests TDD por el testing independiente; la revisión read-only de código/UX sigue vigente.
-- **No confundir evidencia:** "tests verdes", "PR merged", "release despachado" y "confirmado en producción" son estados diferentes.
-- **Economía de contexto:** usar el nivel de razonamiento/modelo adecuado al trabajo, sin comprometer los gates. Como preferencia operativa actual: Codex con un modelo Sol para descubrimiento y diseño; ZCode con GLM High para implementación y QA complejos, y menor esfuerzo para comprobaciones mecánicas de release. Son referencias modificables, **no versiones obligatorias** ni excusa para omitir validaciones.
-- **Prioridad de producto:** reducir trabajo real de la operadora sin perder precisión, permisos, auditabilidad, confiabilidad ni calidad visual. Una feature técnicamente correcta con mala experiencia no está terminada.
-
-**Regla de cierre:** una entrega solo está completa cuando su resultado de negocio está implementado, verificado con independencia, liberado conforme a los gates aplicables y respaldado por evidencia en la issue/PR.
+Esta práctica es **no bloqueante y subordinada al flujo operativo**: las reflexiones son breves y no condicionan el handoff, la aprobación ni el release.

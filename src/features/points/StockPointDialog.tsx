@@ -288,16 +288,18 @@ export function StockPointDialog({
   return (
     <Dialog
       open={open}
-      onClose={onClose}
+      // #627: a cold-start surtido can take seconds — the capture is not
+      // abandoned (nor the dialog closed) while it travels.
+      onClose={() => { if (!busy) onClose(); }}
       title="Surtir del almacén"
       wide
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>
             Cancelar
           </Button>
           <Button disabled={busy || lines.length === 0} onClick={() => void confirm()}>
-            Surtir piezas
+            {busy ? "Surtiendo…" : "Surtir piezas"}
           </Button>
         </>
       }

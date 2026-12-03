@@ -6,9 +6,6 @@
 // platform address gets permission-denied (it falls to plain membership),
 // the same account VERIFIED gets past the gate (a non-permission error
 // from the deeper store/point checks proves the platform path opened).
-// importPurchasePdf is NOT here: it resolves membership only (G-P02, a
-// super_admin who is not a member must not reach supplier PDFs), so it has
-// no platform path to harden.
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
 import { initializeApp, deleteApp, type FirebaseApp } from "firebase/app";

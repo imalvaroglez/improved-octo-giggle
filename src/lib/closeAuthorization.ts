@@ -131,22 +131,23 @@ export function nextCloseVersion(latest?: number): number {
   return (latest ?? 0) + 1;
 }
 
-/** #631 r2: stable fingerprint of the COLLECTION SOURCES a saved
- * reconciliation cotejó — every dated movement that feeds the by-medium
- * totals plus the undated ones held out of the cotejo. The hash changes when
- * ANY origin changes, even when per-medium totals compensate (a moved $100
- * is not the same money), so a stale verification can be detected. */
+/** #631 r3: canonical exact signature of the COLLECTION SOURCES a saved
+ * reconciliation cotejó. It records each source identity and its date,
+ * medium, and cents, including undated sources. Do not replace this with a
+ * short non-cryptographic hash: a collision could approve a changed source. */
 export function collectionsSourcesFingerprint(close: MonthlyClose): string {
-  const source = JSON.stringify({
-    m: close.collectionsByMedium,
-    c: close.details.collections,
-    x: close.details.excludedCollections,
-  });
-  let hash = 0;
-  for (let i = 0; i < source.length; i++) {
-    hash = (hash * 31 + source.charCodeAt(i)) | 0;
-  }
-  return `fp_${(hash >>> 0).toString(36)}`;
+  const stableOrder = (a: unknown[], b: unknown[]) => {
+    const left = JSON.stringify(a);
+    const right = JSON.stringify(b);
+    return left < right ? -1 : left > right ? 1 : 0;
+  };
+  const collections = close.details.collections
+    .map((row) => [row.sourceId ?? row.reference, row.orderId ?? "", row.date, row.collectionMethod ?? "", row.amountCents])
+    .sort(stableOrder);
+  const excluded = close.details.excludedCollections
+    .map((row) => [row.sourceId ?? row.reference, row.orderId, row.amountCents, row.cause])
+    .sort(stableOrder);
+  return `sources:v2:${JSON.stringify({ collections, excluded })}`;
 }
 
 /** Stable fingerprint of the close's sources — changes when the underlying

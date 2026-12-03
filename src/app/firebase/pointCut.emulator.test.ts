@@ -694,16 +694,36 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     it("a withdrawal racing the reduction: both land and the entry reconciles", async () => {
       const point = await seedPoint("pt594k", [{ id: "pe594k", entryDate: "2026-12-01", quantity: 10 }]);
       await sell(point, "k0", "2026-12-10", 3);
-      const [withdrawn, corrected] = await Promise.allSettled([
+      const correct = () => callCut(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_k0", intentId: "k_reduce", motive: "Carrera",
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 2 }], writeOffs: [],
+      });
+      // #618: under load the emulator can kill the racing transaction —
+      // "Transaction is invalid or closed" or a bare INTERNAL [500] —
+      // read-then-write contention over the same entry; the production SDK
+      // retries with backoff. Retry THAT signature only (up to twice, like
+      // the SDK): any business refusal still fails the test, and the
+      // business outcome must hold — both land, the entry reconciles.
+      const emulatorContention = (reason: unknown) => {
+        const code = String((reason as { code?: unknown })?.code ?? "");
+        const message = String((reason as { message?: unknown })?.message ?? "");
+        return /INTERNAL|invalid or closed/i.test(`${code} ${message}`);
+      };
+      const [withdrawn, firstCorrection] = await Promise.allSettled([
         callCut(operator.app, "withdrawFromPoint", {
           storeId: point.storeId, pointId: point.pointId, intentId: "k_withdraw", lines: [{ productId: point.productId, qty: 4 }],
         }),
-        callCut(operator.app, "correctPointCut", {
-          storeId: point.storeId, pointId: point.pointId, corteId: "corte_k0", intentId: "k_reduce", motive: "Carrera",
-          lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 2 }], writeOffs: [],
-        }),
+        correct(),
       ]);
       expect(withdrawn.status).toBe("fulfilled");
+      let corrected = firstCorrection;
+      for (let attempt = 0; attempt < 2 && corrected.status === "rejected" && emulatorContention(corrected.reason); attempt++) {
+        corrected = await correct().then(
+          (value) => ({ status: "fulfilled" as const, value }),
+          (reason) => ({ status: "rejected" as const, reason })
+        );
+      }
+      if (corrected.status === "rejected") throw corrected.reason;
       expect(corrected.status).toBe("fulfilled");
       // Whichever landed first: the reduced cut (2) + the withdrawal (4).
       expect((await entryOf("pe594k")).consumedQty).toBe(6);
@@ -936,5 +956,74 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(resData(await annul(point, "corte_s0", "s_annul"))).toMatchObject({ registered: true });
       expect((await entryOf("pe594s")).consumedQty).toBe(1);
     });
+  });
+});
+
+// #617 — the idempotent answer must match store, point AND payload: a
+// repeated intent carrying a DIFFERENT load is refused, never answered as
+// "already applied" (which would silently bless a different movement).
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de una intención comprueba la carga", () => {
+  let env2: RulesTestEnvironment;
+  let operator: { app: FirebaseApp; uid: string };
+  const PT2 = "pt-store__seis17";
+  const NOW2 = "2026-12-01T12:00:00.000Z";
+
+  beforeAll(async () => {
+    env2 = await initializeTestEnvironment({
+      projectId: "store-os-dev",
+      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+    });
+    operator = await emulatedClientApp(`idem-op-${Date.now()}`);
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "users/tx-user617"), { role: "member" });
+      await setDoc(doc(fs, "adminStores/pt-store"), { ownerUid: "tx-user617", memberUids: ["tx-user617", operator.uid] });
+      await setDoc(doc(fs, "points/" + PT2), {
+        id: PT2, storeId: "pt-store", name: "Mostrador 617", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW2, updatedAt: NOW2,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-617"), {
+        id: "pe-617", storeId: "pt-store", pointId: PT2, productId: "p1", productName: "Reloj",
+        entryDate: "2026-11-01", quantity: 10, consumedQty: 0, markedPriceCents: 10000,
+        unitCostCents: 5000, createdAt: NOW2, updatedAt: NOW2,
+      });
+    });
+  });
+  afterAll(async () => { await env2?.cleanup(); });
+
+  const cut = (intentId: string, soldQty: number) => callCut(operator.app, "registerPointCut", {
+    storeId: "pt-store", pointId: PT2, intentId, effectiveDate: "2026-12-05", commissionRate: 0.2,
+    lines: [{ productId: "p1", markedPriceCents: 10000, soldQty }],
+  });
+
+  it("cobro: la misma carga responde idempotente; otra carga con el mismo intento se rechaza", async () => {
+    await cut("cut-617-pay", 5);
+    const pay = (method: string, date: string) => callCut(operator.app, "registerPointCutPayment", {
+      storeId: "pt-store", pointId: PT2, corteId: "corte_cut-617-pay", intentId: "pay-617", method, date,
+    });
+    expect((await pay("cash", "2026-12-06")).data).toMatchObject({ registered: true });
+    expect((await pay("cash", "2026-12-06")).data).toMatchObject({ registered: false, alreadyRegistered: true });
+    await expect(pay("transfer", "2026-12-07")).rejects.toMatchObject({ code: "functions/already-exists" });
+  });
+
+  it("anulación: el mismo motivo responde idempotente; otro motivo con el mismo intento se rechaza", async () => {
+    await cut("cut-617-ann", 2);
+    const annul = (motive: string) => callCut(operator.app, "annulPointCut", {
+      storeId: "pt-store", pointId: PT2, corteId: "corte_cut-617-ann", intentId: "ann-617", motive,
+    });
+    expect((await annul("Me equivoqué")).data).toMatchObject({ registered: true });
+    expect((await annul("Me equivoqué")).data).toMatchObject({ registered: false, alreadyRegistered: true });
+    await expect(annul("Otro motivo")).rejects.toMatchObject({ code: "functions/already-exists" });
+  });
+
+  it("corrección: la misma captura responde idempotente; otra captura con el mismo intento se rechaza", async () => {
+    await cut("cut-617-cor", 3);
+    const correct = (soldQty: number) => callCut(operator.app, "correctPointCut", {
+      storeId: "pt-store", pointId: PT2, corteId: "corte_cut-617-cor", intentId: "cor-617", motive: "Eran menos",
+      lines: [{ productId: "p1", markedPriceCents: 10000, soldQty }],
+    });
+    expect((await correct(2)).data).toMatchObject({ corrected: true });
+    expect((await correct(2)).data).toMatchObject({ corrected: false, alreadyApplied: true });
+    await expect(correct(1)).rejects.toMatchObject({ code: "functions/already-exists" });
   });
 });
