@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore, newPurchase } from "../../app/StoreProvider";
 import { Button, Screen, ScreenHeader } from "../../design-system";
 import { navigate } from "../../lib/router";
@@ -10,29 +10,43 @@ import { effectivePurchaseStatus, type Purchase } from "../../types";
 
 // The editor is inline so purchases with many lines can be reviewed comfortably.
 export function PurchasesScreen() {
-  const { activeStore } = useStore();
+  const { activeStore, state } = useStore();
   const [editing, setEditing] = useState<Purchase | null>(null);
+  const openedFromQuery = useRef<string | null>(null);
   // #233: return from a purchase review to the same scroll position.
   const { restoreScroll } = useListRestore("purchases", {});
   useEffect(() => {
     restoreScroll();
   }, [restoreScroll]);
 
+  useEffect(() => {
+    const purchaseId = new URLSearchParams(window.location.search).get("abrir");
+    if (!purchaseId || openedFromQuery.current === purchaseId || !activeStore) return;
+    const purchase = state.purchases.find((item) => item.id === purchaseId && item.storeId === activeStore.id);
+    if (!purchase) return;
+    openedFromQuery.current = purchaseId;
+    setEditing(purchase);
+  }, [activeStore, state.purchases]);
+
   if (!activeStore) return null;
 
   if (editing) {
+    const closePurchase = () => {
+      setEditing(null);
+      if (new URLSearchParams(window.location.search).has("abrir")) navigate("/productos/compras", {}, true);
+    };
     return (
       <Screen>
         <ScreenHeader
           title={effectivePurchaseStatus(editing) === "received" ? "Compra recibida" : editing.status === undefined ? "Compra" : "Editar compra"}
           subtitle="Revisa, vincula la mercancía y recibe el inventario"
           action={
-            <Button size="sm" variant="secondary" onClick={() => setEditing(null)}>
+            <Button size="sm" variant="secondary" onClick={closePurchase}>
               ← Compras
             </Button>
           }
         />
-        <PurchaseForm purchase={editing} onDone={() => setEditing(null)} />
+        <PurchaseForm purchase={editing} onDone={closePurchase} />
       </Screen>
     );
   }
