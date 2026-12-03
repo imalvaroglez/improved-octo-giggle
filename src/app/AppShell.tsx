@@ -24,6 +24,7 @@ import { CatalogScreen } from "../features/catalog/CatalogScreen";
 import { CategoriesScreen } from "../features/catalog/CategoriesScreen";
 import { OrdersScreen } from "../features/orders/OrdersScreen";
 import { OrderEditorScreen } from "../features/orders/OrderEditorScreen";
+import { OrderViewScreen } from "../features/orders/OrderViewScreen";
 import { CustomersScreen } from "../features/customers/CustomersScreen";
 import { PurchasesScreen } from "../features/inventory/PurchasesScreen";
 import { ExpensesScreen } from "../features/expenses/ExpensesScreen";
@@ -59,6 +60,8 @@ export function AppShell() {
   const seg = route.name === "admin" ? route.params.tab ?? "" : "";
   const sub = route.name === "admin" ? route.params.sub ?? "" : "";
   const pointId = route.name === "admin" ? route.params.pointId ?? null : null;
+  // #668: the read-only order consultation route carries the order id.
+  const routeOrderId = route.name === "admin" ? route.params.orderId ?? null : null;
   const storeSettingsRoute = seg === "tienda" && sub === "configuracion";
   // The productos parent renders the list by default and resolves to a child
   // tab when a sub-route is present (/productos/categorias). Legacy
@@ -205,7 +208,10 @@ export function AppShell() {
     case "pedidos":
       // key={sub}: back/forward between two editors must remount the form, or
       // the frozen useState draft of order A would edit/save over order B.
-      screen = sub ? <OrderEditorScreen key={sub} /> : <OrdersScreen />;
+      // #668: sub "ver" is the read-only consultation of the order in params.
+      screen = sub === "ver" && routeOrderId
+        ? <OrderViewScreen key={`ver-${routeOrderId}`} orderId={routeOrderId} />
+        : sub ? <OrderEditorScreen key={sub} /> : <OrdersScreen />;
       break;
     case "clientes":
       screen = <CustomersScreen />;
