@@ -70,6 +70,17 @@ test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async 
   await confirm.click();
   await expect(page.getByRole("status").filter({ hasText: "avanzado a «Preparando»" })).toBeVisible();
 
+  // Contrato r2 (#664): la ausencia de solape se defiende para el escenario
+  // canónico, pero a mitad de scroll el aviso PUEDE quedar sobre una acción —
+  // el toque debe atravesar la píldora. Se verifica el estilo efectivo que
+  // gobierna el hit-testing en el navegador real (jsdom no lo computa).
+  const pillPointerEvents = await page
+    .getByRole("status")
+    .filter({ hasText: "avanzado a" })
+    .last()
+    .evaluate((node) => getComputedStyle(node).pointerEvents);
+  expect(pillPointerEvents).toBe("none");
+
   const markReady = page.getByRole("button", { name: "Marcar listo", exact: true }).first();
   await expect(markReady).toBeVisible();
   const assertDoesNotOverlapToast = async (action: typeof markReady) => {

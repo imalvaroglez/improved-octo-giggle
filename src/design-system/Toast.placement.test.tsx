@@ -55,7 +55,9 @@ describe("Toast colocación (#664)", () => {
     expect(toasts.length).toBeLessThanOrEqual(3);
   });
 
-  it("el contenedor nunca intercepta toques fuera de los avisos mismos", () => {
+  it("el contenedor y el CUERPO del aviso dejan pasar toques: solo su botón de acción los captura", () => {
+    // Contrato r2 (#664): a mitad de scroll un aviso puede quedar encima del
+    // botón de una tarjeta; el toque debe atravesar la píldora hacia ese botón.
     render(
       <ToastProvider>
         <FireToasts messages={[{ kind: "info", text: "Hola" }]} />
@@ -64,7 +66,35 @@ describe("Toast colocación (#664)", () => {
     fireEvent.click(screen.getByRole("button", { name: "disparar" }));
     const host = document.querySelector(".pointer-events-none") as HTMLElement;
     expect(host.className).toContain("pointer-events-none");
-    expect(screen.getByRole("status").className).toContain("pointer-events-auto");
+    expect(screen.getByRole("status").className).toContain("pointer-events-none");
+  });
+
+  it("un aviso CON acción conserva interactividad sólo en su botón", () => {
+    const acted = vi.fn();
+    function FireActionToast() {
+      const toast = useToast();
+      return (
+        <button
+          onClick={() =>
+            toast.success("Cobro registrado.", { action: { label: "Ver pedido", onClick: acted } })
+          }
+        >
+          disparar con acción
+        </button>
+      );
+    }
+    render(
+      <ToastProvider>
+        <FireActionToast />
+      </ToastProvider>
+    );
+    fireEvent.click(screen.getByRole("button", { name: "disparar con acción" }));
+    const pill = screen.getByRole("status");
+    expect(pill.className).toContain("pointer-events-none");
+    const action = screen.getByRole("button", { name: "Ver pedido" });
+    expect(action.className).toContain("pointer-events-auto");
+    fireEvent.click(action);
+    expect(acted).toHaveBeenCalledTimes(1);
   });
 
   it("reserva el espacio de la pila sin mover el foco ni desplazar la página", () => {

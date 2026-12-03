@@ -102,7 +102,7 @@ function Toast({ item, onClose }: { item: ToastItem; onClose: () => void }) {
   return (
     <div
       {...a11y}
-      className="pointer-events-auto flex items-center gap-3 rounded-lg bg-ink text-paper px-4 py-3 shadow-lift max-w-sm w-full md:w-auto"
+      className="pointer-events-none flex items-center gap-3 rounded-lg bg-ink text-paper px-4 py-3 shadow-lift max-w-sm w-full md:w-auto"
       style={{ animation: "toastIn var(--motion-base) var(--ease-spring)" }}
     >
       <span className={`h-2 w-2 shrink-0 rounded-full ${TONE[item.variant]}`} />
@@ -115,7 +115,7 @@ function Toast({ item, onClose }: { item: ToastItem; onClose: () => void }) {
             action.onClick();
             onClose();
           }}
-          className="text-sm font-semibold text-terracotta hover:underline py-2 -my-2 px-1 rounded"
+          className="pointer-events-auto text-sm font-semibold text-terracotta hover:underline py-2 -my-2 px-1 rounded"
         >
           {item.action.label}
         </button>
