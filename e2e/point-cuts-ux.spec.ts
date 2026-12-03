@@ -94,7 +94,7 @@ test("60 cortes: filas distinguibles, acciones alineadas y diálogo de anulació
 
   await page.getByRole("button", { name: "Anular corte" }).last().click();
   const annulDialog = page.getByRole("dialog", { name: "Anular corte" });
-  await expect(annulDialog.getByText("Piezas que regresan al almacén")).toBeVisible();
+  await expect(annulDialog.getByText("Piezas que regresan al punto")).toBeVisible();
   await expect(annulDialog.getByText(/1 vendida · Café · Collar de prueba/)).toBeVisible();
   await page.getByRole("button", { name: "Cancelar" }).click();
 
