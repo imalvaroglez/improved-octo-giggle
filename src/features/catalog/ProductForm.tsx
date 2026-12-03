@@ -14,7 +14,7 @@ import {
   MultiPhotoPicker,
   type GalleryTile,
 } from "../../design-system";
-import { parseAmount, formatMoney, sanitizeDecimalInput, sanitizeSignedIntegerInput , sanitizeIntegerInput } from "../../lib/money";
+import { parseAmount, formatMoney, sanitizeDecimalInput, sanitizeMoneyInput, sanitizeSignedIntegerInput, sanitizeIntegerInput } from "../../lib/money";
 import { DEFAULT_LOW_STOCK_AT } from "../../lib/inventory";
 import { defaultTier, suggestedPrice, tiersForStore } from "../../lib/pricing";
 import { baseCostForTier, resolveRule, suggestedPriceFor, hasRules } from "../../lib/pricingRules";
@@ -718,7 +718,7 @@ export function ProductForm({
                         placeholder={cost || "0"}
                         value={variantCostDrafts[variant.id] ?? (variant.cost != null ? String(Math.round(variant.cost * 100) / 100) : "")}
                         onChange={(e) => {
-                          const value = e.target.value;
+                          const value = sanitizeMoneyInput(e.target.value).replace(/^-/, "");
                           setVariantCostDrafts((drafts) => ({ ...drafts, [variant.id]: value }));
                           patchVariant(variant.id, { cost: parseAmount(value) });
                         }}
