@@ -34,7 +34,8 @@ export class PublicCatalogVerifyError extends Error {
  * diagnostic, never activating stale data. */
 export class PublicCatalogConflictError extends Error {
   constructor(readonly changedSlugs: string[]) {
-    super(`El catálogo cambió mientras se publicaba (${changedSlugs.slice(0, 3).join(", ")}${changedSlugs.length > 3 ? "…" : ""}); vuelve a publicar.`);
+    const affected = changedSlugs.slice(0, 3).join(", ");
+    super(`El catálogo cambió mientras se publicaba${affected ? ` (${affected}${changedSlugs.length > 3 ? "…" : ""})` : ""}; vuelve a publicar.`);
     this.name = "PublicCatalogConflictError";
   }
 }

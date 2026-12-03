@@ -7,6 +7,7 @@ import {
   segmentDocId,
   serializedBytes,
   verifySegmentReadback,
+  PublicCatalogConflictError,
   PublicCatalogPieceTooLargeError,
   PublicCatalogVerifyError,
   type SegmentLimits,
@@ -25,6 +26,12 @@ const summary = (i: number, bytesSeed = "x"): Record<string, unknown> => ({
   price: 100 + i,
   sortOrder: i,
   stockSignal: "disponible",
+});
+
+describe("conflicto de catálogo (#547)", () => {
+  it("da un mensaje legible cuando la publicación perdió una carrera sin slugs identificables", () => {
+    expect(new PublicCatalogConflictError([]).message).not.toContain("()");
+  });
 });
 
 const heavySummary = (i: number): Record<string, unknown> => ({

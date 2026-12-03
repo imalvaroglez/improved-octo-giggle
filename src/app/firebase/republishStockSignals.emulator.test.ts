@@ -4,11 +4,13 @@ import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Product, Store } from "../../types";
 import { FIREBASE_DEV_PROJECT_ID } from "./projectIds";
+import { segmentDocId } from "../../lib/publicCatalogSegments";
 
 type TestFirestore = ReturnType<RulesTestContext["firestore"]>;
 const config = vi.hoisted(() => ({ db: null as TestFirestore | null, auth: { currentUser: { uid: "stock-member" } } }));
 vi.mock("./config", () => ({ getFirebase: () => config }));
 import {
+  PublicCatalogConflictError,
   PurchaseAlreadyReceived,
   projectPublicForStore,
   receivePurchaseTx,
@@ -82,6 +84,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     });
     expect(detail).not.toHaveProperty("cost");
     expect(detail).not.toHaveProperty("quantityOnHand");
+  });
+
+  it("does not activate a staged version when canonical input changes before activation", async () => {
+    const options = {
+      injectFaults: {
+        afterVerify: async () => updateDoc(doc(db, productPath), { updatedAt: "changed-during-publication" }),
+      },
+    } as any;
+
+    await expect(projectPublicForStore(store, [product], [], options)).rejects.toBeInstanceOf(PublicCatalogConflictError);
+    expect((await getDoc(doc(db, "publicCatalogs", store.slug))).exists()).toBe(false);
   });
 
   it("uses fresh stock and preserves the existing detail when retrying with stale input", async () => {
@@ -351,6 +364,40 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     await expect(republishStockSignals(store, [], [], [foreign.id])).rejects.toThrow();
     expect((await getDoc(doc(db, "publicProducts", `${store.id}__ajena`))).exists()).toBe(false);
     expect((await getDoc(doc(db, "publicCatalogs", store.slug))).exists()).toBe(false);
+  });
+
+  it("updates an active segmented catalog in place instead of writing a stale legacy array", async () => {
+    const updated = { ...product, name: "Reloj actualizado", prices: { t_retail: 95 }, quantityOnHand: 4 };
+    const segmentId = segmentDocId(store.slug, "v1", 0);
+    await env.withSecurityRulesDisabled(async (context) => {
+      const admin = context.firestore();
+      await setDoc(doc(admin, productPath), updated);
+      await setDoc(doc(admin, "publicCatalogs", store.slug), {
+        storeId: store.id,
+        storeSlug: store.slug,
+        version: "v1",
+        categories: [],
+        segments: [{ id: segmentId, index: 0, count: 1, bytes: 120 }],
+        segmentOf: { [product.slug!]: 0 },
+        fingerprint: "before",
+      });
+      await setDoc(doc(admin, "publicCatalogSegments", segmentId), {
+        index: 0,
+        storeId: store.id,
+        storeSlug: store.slug,
+        version: "v1",
+        products: [{ productSlug: product.slug, name: product.name, price: 80, stockSignal: "agotado" }],
+      });
+    });
+
+    await rebuildPublicCatalog(store.slug, store.id, [updated], store, [updated.id]);
+
+    const manifest = (await getDoc(doc(db, "publicCatalogs", store.slug))).data();
+    const segment = (await getDoc(doc(db, "publicCatalogSegments", segmentId))).data();
+    expect(manifest?.version).toBe("v1");
+    expect(manifest?.products).toBeUndefined();
+    expect(manifest?.segments).toHaveLength(1);
+    expect(segment?.products[0]).toMatchObject({ productSlug: product.slug, name: "Reloj actualizado", price: 95 });
   });
 
   it("preserves per-color signals of untouched products when rebuilding after a delete", async () => {

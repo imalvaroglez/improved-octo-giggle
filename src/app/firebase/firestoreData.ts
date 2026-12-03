@@ -34,6 +34,7 @@ export { PublicCatalogConflictError, PublicCatalogPieceTooLargeError, PublicCata
 import {
   DEFAULT_SEGMENT_LIMITS,
   PublicCatalogConflictError,
+  PublicCatalogVerifyError,
   buildCatalogManifest,
   originFingerprint,
   packCatalogSegments,
@@ -2468,7 +2469,7 @@ export type PublicationOptions = {
   limits?: SegmentLimits;
   /** #547 AC: inject a mid-publication failure to prove the previous version
    * keeps serving and a retry of the same execution converges. */
-  injectFaults?: { failAt?: "details" | "segments" | "activation" };
+  injectFaults?: { failAt?: "details" | "segments" | "activation"; afterVerify?: () => Promise<void> };
   /** Retry of a lost-response run: the SAME version id rewrites the same
    * deterministic doc ids (idempotent batches). */
   versionId?: string;
@@ -2594,6 +2595,7 @@ export async function projectPublicForStore(
     })
   );
   verifySegmentReadback(manifest, readSegments, limits);
+  await options.injectFaults?.afterVerify?.();
 
   // 7. ACTIVATE in ONE transaction: the pointer flips only if the prior
   // version is still the one this publication started from.
@@ -2602,10 +2604,29 @@ export async function projectPublicForStore(
   }
   onProgress("activación", 0, 1);
   await runTransaction(db, async (tx) => {
-    const live = await tx.get(doc(db, "publicCatalogs", store.slug));
+    const [live, productSnaps, categorySnaps] = await Promise.all([
+      tx.get(doc(db, "publicCatalogs", store.slug)),
+      Promise.all(current.map((product) => tx.get(doc(db, "products", product.id)))),
+      Promise.all(categories.filter((category) => category.storeId === store.id).map((category) => tx.get(doc(db, "categories", category.id)))),
+    ]);
     const liveVersion = typeof live.get("version") === "string" ? (live.get("version") as string) : null;
     if (liveVersion !== priorVersion) {
       throw new PublicCatalogConflictError([]);
+    }
+    const latestProducts = productSnaps
+      .filter((snapshot) => snapshot.exists())
+      .map((snapshot) => ({ ...snapshot.data(), id: snapshot.id } as Product))
+      .filter((product) => product.storeId === store.id && isPublished(product));
+    const latestCategories = categorySnaps
+      .filter((snapshot) => snapshot.exists())
+      .map((snapshot) => ({ ...snapshot.data(), id: snapshot.id } as Category))
+      .filter((category) => category.storeId === store.id);
+    if (originFingerprint(latestProducts, latestCategories) !== fingerprint) {
+      const initialIds = new Set(current.map((product) => product.id));
+      const changedSlugs = latestProducts
+        .filter((product) => !initialIds.has(product.id) || current.find((initial) => initial.id === product.id)?.updatedAt !== product.updatedAt)
+        .map((product) => product.slug ?? product.id);
+      throw new PublicCatalogConflictError(changedSlugs);
     }
     tx.set(doc(db, "publicCatalogs", store.slug), manifest as unknown as Record<string, unknown>);
   });
@@ -2638,7 +2659,7 @@ export async function readActiveCatalogManifest(storeSlug: string): Promise<Cata
   return { ...(snap.data() as CatalogManifest), storeSlug };
 }
 
-/** Remove a store's entire public projection (storefront + catalog + products + slug). */
+/** Remove a store's entire public projection (storefront + manifest + segments + details + slug). */
 export async function unprojectPublicForStore(store: Store): Promise<void> {
   const { db } = getFirebase();
   const writes: Promise<unknown>[] = [];
@@ -2647,8 +2668,12 @@ export async function unprojectPublicForStore(store: Store): Promise<void> {
   writes.push(deleteDoc(doc(db, "publicStores", store.slug)).catch(() => {}));
   writes.push(deleteDoc(doc(db, "publicCatalogs", store.slug)).catch(() => {}));
   writes.push(releaseSlug(store.slug));
-  const snap = await getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug)));
-  for (const d of snap.docs) writes.push(deleteDoc(d.ref).catch(() => {}));
+  const [details, segments] = await Promise.all([
+    getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug))),
+    getDocs(query(collection(db, "publicCatalogSegments"), where("storeSlug", "==", store.slug))),
+  ]);
+  for (const d of details.docs) writes.push(deleteDoc(d.ref).catch(() => {}));
+  for (const segment of segments.docs) writes.push(deleteDoc(segment.ref).catch(() => {}));
   await Promise.all(writes);
 }
 
@@ -2710,6 +2735,72 @@ export async function rebuildPublicCatalog(
   const published = products.filter((p) => p.storeId === storeId && isPublished(p));
   const touched = new Set(touchedProductIds);
   const catalogRef = doc(db, "publicCatalogs", storeSlug);
+  const existingManifest = await getDoc(catalogRef);
+  if (existingManifest.exists() && Array.isArray(existingManifest.data().segments)) {
+    const initial = existingManifest.data() as CatalogManifest;
+    await runTransaction(db, async (tx) => {
+      const manifestSnap = await tx.get(catalogRef);
+      if (!manifestSnap.exists() || manifestSnap.data().version !== initial.version) {
+        throw new PublicCatalogConflictError([]);
+      }
+      const currentManifest = manifestSnap.data() as CatalogManifest;
+      const [segmentSnaps, productSnaps] = await Promise.all([
+        Promise.all(currentManifest.segments.map((meta) => tx.get(doc(db, "publicCatalogSegments", meta.id)))),
+        Promise.all(published.filter((p) => touched.has(p.id)).map((p) => tx.get(doc(db, "products", p.id)))),
+      ]);
+      const prior = new Map<string, Record<string, unknown>>();
+      for (const snap of segmentSnaps) {
+        if (!snap.exists()) throw new PublicCatalogVerifyError(`falta el segmento activo ${snap.id}`);
+        const summaries = snap.data().products;
+        if (!Array.isArray(summaries)) throw new PublicCatalogVerifyError(`el segmento activo ${snap.id} no contiene fichas`);
+        for (const summary of summaries) {
+          if (summary && typeof summary.productSlug === "string") prior.set(summary.productSlug, summary);
+        }
+      }
+      const canonical = new Map<string, Product>();
+      published.filter((p) => touched.has(p.id)).forEach((candidate, index) => {
+        const snapshot = productSnaps[index];
+        if (!snapshot.exists()) return;
+        const current = { ...snapshot.data(), id: snapshot.id } as Product;
+        if (current.storeId === storeId && current.slug === candidate.slug && isPublished(current)) canonical.set(candidate.id, current);
+      });
+      const next = published
+        .filter((p) => !touched.has(p.id) || canonical.has(p.id))
+        .map((p) => {
+          const source = touched.has(p.id) ? canonical.get(p.id)! : p;
+          const summary = projectPublicProductSummary(source, storeSlug, pricing) as Record<string, unknown>;
+          const existing = prior.get(source.slug!);
+          return !touched.has(p.id) && existing ? preservePublicAvailability(summary, existing, pricing?.type) : summary;
+        })
+        .sort((a, b) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0));
+      const packed = packCatalogSegments(next);
+      const updatedManifest = buildCatalogManifest({
+        storeSlug,
+        storeId,
+        version: currentManifest.version,
+        categories: currentManifest.categories,
+        segments: packed,
+        fingerprint: currentManifest.fingerprint,
+        publishedAt: new Date().toISOString(),
+      });
+      const nextIds = new Set(updatedManifest.segments.map((meta) => meta.id));
+      for (const segment of packed) {
+        const id = segmentDocId(storeSlug, currentManifest.version, segment.index);
+        tx.set(doc(db, "publicCatalogSegments", id), {
+          index: segment.index,
+          storeId,
+          storeSlug,
+          version: currentManifest.version,
+          products: segment.products,
+        });
+      }
+      for (const meta of currentManifest.segments) {
+        if (!nextIds.has(meta.id)) tx.delete(doc(db, "publicCatalogSegments", meta.id));
+      }
+      tx.set(catalogRef, updatedManifest);
+    });
+    return;
+  }
   // #353: availability (stockSignal, per-variant signals) must never regress to
   // a stale in-memory snapshot. Content comes from the caller's list; untouched
   // products carry their availability over from the live public catalog, and

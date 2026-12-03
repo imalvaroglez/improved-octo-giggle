@@ -918,8 +918,8 @@ service cloud.firestore {
       // and blocked every first publication. Signed-in get matches the
       // existing list exposure; anonymous reads keep requiring the manifest
       // to exist AND name this segment's version as active.
-      allow get: if isSignedIn()
-        || (resource.data.version is string
+      allow get: if (isSignedIn() && canOperateStore(resource.data.storeId))
+        || (!isSignedIn() && resource.data.version is string
           && exists(/databases/$(database)/documents/publicCatalogs/$(resource.data.storeSlug))
           && get(/databases/$(database)/documents/publicCatalogs/$(resource.data.storeSlug)).data.version == resource.data.version);
       allow list: if isSignedIn();

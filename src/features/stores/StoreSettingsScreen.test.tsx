@@ -133,6 +133,17 @@ describe("mínimos de nivel: captura de decimales (#188)", () => {
 
 
 // #547 — la republicación narra su etapa y cada clase de fallo dice SU causa.
+describe("#547 tienda eliminada mientras está abierta", () => {
+  it("no cambia la cantidad de hooks al desaparecer la tienda", () => {
+    const state = fixtureState();
+    mocks.state = state;
+    const view = render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    mocks.state = { ...state, stores: [] };
+    expect(() => view.rerender(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>)).not.toThrow();
+    expect(screen.getByText("Tienda no encontrada.")).toBeTruthy();
+  });
+});
+
 describe("Republicar catálogo: progreso y errores por causa (#547)", () => {
   it("muestra la etapa con conteo mientras publica y confirma al terminar", async () => {
     let reportProgress!: (stage: string, processed: number, total: number) => void;

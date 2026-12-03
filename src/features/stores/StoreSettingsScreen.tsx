@@ -64,6 +64,7 @@ export function StoreSettingsScreen({
   const [skuPrefix, setSkuPrefix] = useState(store?.skuPrefix ?? "");
   const [confirmSkuPrefix, setConfirmSkuPrefix] = useState(false);
   const [showSuppliers, setShowSuppliers] = useState(false);
+  const [catalogStage, setCatalogStage] = useState<string | null>(null);
   // ── Niveles de precio (scalable-pricing) ──
   const [tiersDraft, setTiersDraft] = useState<PriceTierDef[]>(() => (store?.priceTiers ?? CANONICAL_TIERS).map((t) => ({ ...t })));
   const [defaultTierDraft, setDefaultTierDraft] = useState<string>(store?.defaultTierId ?? "t_retail");
@@ -86,8 +87,6 @@ export function StoreSettingsScreen({
   // Owners and platform super_admins can manage the store. Other members keep
   // the read-only view and cannot submit business-content writes.
   const isOwnerOrAdmin = user?.role === "super_admin" || store.ownerUid === user?.uid;
-
-  const [catalogStage, setCatalogStage] = useState<string | null>(null);
 
   async function republish() {
     setCatalogBusy(true);

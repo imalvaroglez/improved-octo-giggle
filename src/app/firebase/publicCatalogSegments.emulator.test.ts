@@ -56,6 +56,16 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#547 segmentos del catál
     await expect(getDoc(doc(anon, "publicCatalogSegments/olivia__v2__000"))).rejects.toThrow();
   });
 
+  it("una sesión autenticada de otra tienda no puede leer segmentos activos", async () => {
+    const owner = env.authenticatedContext("fer-uid").firestore();
+    await setDoc(doc(owner, "publicCatalogs/olivia"), {
+      storeId: "olivia", storeSlug: "olivia", version: "v1", categories: [], segments: [], segmentOf: {}, fingerprint: "fp",
+    });
+    await setDoc(doc(owner, "publicCatalogSegments/olivia__v1__000"), segDoc("v1"));
+    const foreign = env.authenticatedContext("foreign-uid").firestore();
+    await expect(getDoc(doc(foreign, "publicCatalogSegments/olivia__v1__000"))).rejects.toThrow();
+  });
+
   it("al activar la versión nueva, el segmento viejo deja de leerse y el nuevo sí", async () => {
     const owner = env.authenticatedContext("fer-uid").firestore();
     await updateDoc(doc(owner, "publicCatalogs/olivia"), { version: "v2" });

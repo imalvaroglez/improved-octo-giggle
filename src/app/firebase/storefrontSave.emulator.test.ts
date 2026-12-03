@@ -8,7 +8,7 @@ const holder = vi.hoisted(() => ({ db: null as any, uid: undefined as string | u
 vi.mock("./config", () => ({
   getFirebase: () => ({ db: holder.db, auth: { currentUser: holder.uid ? { uid: holder.uid } : null } }),
 }));
-import { projectPublicForStore, saveStorefrontBatch } from "./firestoreData";
+import { projectPublicForStore, saveStorefrontBatch, unprojectPublicForStore } from "./firestoreData";
 
 let env: RulesTestEnvironment;
 
@@ -47,6 +47,29 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("storefront save + public 
       expect(pub.shipping).toBeUndefined();
       expect(pub.hours).toBeUndefined();
       expect(pub.notice).toBe("Queda");
+    });
+  });
+
+  it("al despublicar una tienda elimina también todos sus segmentos activos", async () => {
+    const store = { id: "sf-segments", slug: "sf-segments", name: "Segmentos" } as Store;
+    const segmentId = "sf-segments__v1__000";
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      holder.db = db;
+      holder.uid = "sf-admin";
+      await setDoc(doc(db, "slugs/sf-segments"), { storeId: store.id });
+      await setDoc(doc(db, "publicCatalogs/sf-segments"), {
+        storeId: store.id, storeSlug: store.slug, version: "v1", categories: [],
+        segments: [{ id: segmentId, index: 0, count: 1, bytes: 100 }], segmentOf: { reloj: 0 }, fingerprint: "fp",
+      });
+      await setDoc(doc(db, "publicCatalogSegments", segmentId), {
+        index: 0, storeId: store.id, storeSlug: store.slug, version: "v1", products: [{ productSlug: "reloj" }],
+      });
+
+      await unprojectPublicForStore(store);
+
+      expect((await getDoc(doc(db, "publicCatalogSegments", segmentId))).exists()).toBe(false);
+      expect((await getDoc(doc(db, "publicCatalogs/sf-segments"))).exists()).toBe(false);
     });
   });
 
