@@ -183,7 +183,7 @@ test('status reveals that a legacy production ledger blocks the next capture', a
   assert.equal(view.suspensionReason, 'QUOTA_MIGRATION_REQUIRED');
 });
 
-test('Firestore rejects an unexpected skipped result instead of certifying an incomplete page', async t => {
+test('Firestore rejects skipped results or invalid timestamps instead of certifying an incomplete page', async t => {
   const previous = Object.fromEntries(Object.keys(EMULATORS).map(key => [key, process.env[key]]));
   Object.assign(process.env, EMULATORS);
   t.after(() => {
@@ -194,10 +194,13 @@ test('Firestore rejects an unexpected skipped result instead of certifying an in
   });
   const client = await connect({ projectId: DEV, bucket: `${DEV}.firebasestorage.app` });
   t.after(() => client.close());
-  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify([
-    { readTime: '2026-12-01T12:00:00Z', skippedResults: 12 },
-  ])));
+  let row = { readTime: '2026-12-01T12:00:00Z', skippedResults: 12 };
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify([row])));
   await assert.rejects(client.documents({ maxReads: 50 }), /INVALID_FIRESTORE_PAGE/);
+  for (const readTime of ['not-a-time', '2026-02-31T12:00:00Z', '2026-12-01T12:00:00.1234567890Z']) {
+    row = { readTime, skippedResults: 0 };
+    await assert.rejects(client.documents({ maxReads: 50 }), /INVALID_FIRESTORE_PAGE/);
+  }
 });
 
 test('Firestore accepts a terminal marker following a document with a read timestamp', async t => {
@@ -250,6 +253,7 @@ test('Firestore runs its quota guard before dispatching the request', async t =>
   const client = await connect({ projectId: DEV, bucket: `${DEV}.firebasestorage.app` });
   t.after(() => client.close());
   const fetch = t.mock.method(globalThis, 'fetch');
+  assert.equal(client.bucket.storage.retryOptions.autoRetry, false);
   await assert.rejects(client.documents({
     maxReads: 50,
     beforePage: () => { throw new Error('QUOTA_RESET_PENDING'); },

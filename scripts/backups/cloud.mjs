@@ -42,6 +42,13 @@ function compareDocumentNames(left, right) {
   return leftSegments.length - rightSegments.length;
 }
 
+function isFirestoreReadTime(value) {
+  // Firestore emits Z-normalized RFC 3339 with 0, 3, 6 or 9 fractional digits.
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(?:\d{3}|\d{6}|\d{9}))?Z$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 19) === value.slice(0, 19);
+}
+
 export async function connect(config, restore = false) {
   validateTarget(config, restore);
   let credential;
@@ -55,6 +62,8 @@ export async function connect(config, restore = false) {
   }
   const app = initializeApp({ projectId: config.projectId, storageBucket: config.bucket, ...(credential ? { credential } : {}) }, `backup-${Date.now()}`);
   const auth = getAuth(app); const bucket = getStorage(app).bucket();
+  // Keep each scheduled attempt bounded. Storage SDK retries are enabled by default.
+  bucket.storage.retryOptions.autoRetry = false;
   const hosts = config.localVerification === true ? VERIFICATION_EMULATORS : EMULATORS;
   const base = config.projectId === DEV ? `http://${hosts.FIRESTORE_EMULATOR_HOST}/v1` : 'https://firestore.googleapis.com/v1';
   const root = `projects/${config.projectId}/databases/(default)/documents`;
@@ -82,11 +91,11 @@ export async function connect(config, restore = false) {
           ...(cursor ? { startAt: { values: [{ referenceValue: cursor }], before: false } } : {}),
         },
       }, 'POST', beforePage);
-      if (!Array.isArray(rows) || !rows.some(row => row?.readTime) || rows.some((row, index) => {
+      if (!Array.isArray(rows) || !rows.some(row => isFirestoreReadTime(row?.readTime)) || rows.some((row, index) => {
         if (!row || row.error || (row.skippedResults ?? 0) !== 0 ||
             (row.done === true && index !== rows.length - 1)) return true;
-        const terminal = row.done === true && !row.document;
-        return !terminal && !row.readTime;
+        const terminal = row.done === true && !row.document && row.readTime === undefined;
+        return !terminal && !isFirestoreReadTime(row.readTime);
       })) {
         throw new Error('INVALID_FIRESTORE_PAGE');
       }

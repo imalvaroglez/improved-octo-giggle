@@ -24,9 +24,19 @@ export async function privateDirectory(dir) {
   // iCloud can deny a redundant chmod even when the directory is already private.
   if (((await stat(dir)).mode & 0o7777) !== 0o700) await chmod(dir, 0o700);
 }
-export async function json(file, value) { await writeFile(file, JSON.stringify(value, null, 2), { mode: 0o600 }); }
+export async function json(file, value, { flush = false } = {}) {
+  await writeFile(file, JSON.stringify(value, null, 2), { mode: 0o600, flush });
+}
 export async function readJson(file) { return JSON.parse(await readFile(file, 'utf8')); }
-export async function atomicJson(file, value) { await json(`${file}.new`, value); await rename(`${file}.new`, file); }
+export async function atomicJson(file, value, { durable = false } = {}) {
+  const staging = `${file}.new`;
+  await json(staging, value, { flush: durable });
+  await rename(staging, file);
+  if (durable) {
+    const directory = await open(path.dirname(file), 'r');
+    try { await directory.sync(); } finally { await directory.close(); }
+  }
+}
 export async function exists(file) { try { await stat(file); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } }
 export function localDate(now, timeZone = ZONE) {
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);

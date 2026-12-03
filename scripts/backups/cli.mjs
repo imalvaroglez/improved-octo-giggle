@@ -193,7 +193,7 @@ export async function runBackup(config, clientFactory = connect, now = new Date(
     // Reserve the whole attempt before cloud access, including crashes and retries.
     state.readBudgetDate = budgetDate; state.readBudgetTimeZone = QUOTA_ZONE;
     state.reservedReads = usedBudget + config.maxFirestoreReads;
-    await atomicJson(stateFile, state);
+    await atomicJson(stateFile, state, { durable: true });
     // A failed or interrupted previous run never becomes a successful archive.
     await command(config.age, ['--version']);
     workspace = await mkdtemp(path.join(config.home, 'capture-'));
