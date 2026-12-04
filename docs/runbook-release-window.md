@@ -45,6 +45,10 @@ contra lo servido + tag `release/last`.
 
 ## Fallas y recuperación
 
+Para diagnosticar y decidir ante versiones parciales, usa el procedimiento
+de solo lectura [Diagnóstico y recuperación de una publicación parcial](partial-release-recovery.md).
+No reintentes ni despliegues desde una estación.
+
 | Síntoma | Acción |
 |---|---|
 | Gate del run en rojo (suite/deploy) | La ventana se detiene sola (fail-closed). Revisar el run; si es un flake conocido (ver #291), `gh run rerun <id> --failed` y luego **despacho manual** (abajo). Si es real: corregir en rama+PR; la historia queda Por liberar para la siguiente ventana. |

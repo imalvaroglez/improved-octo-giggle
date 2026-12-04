@@ -33,6 +33,8 @@ contención, y pausa de features nuevas mientras exista daño activo.
 3. Comprueba que el parche es compatible con las reglas, índices y esquema que ya están en producción. Si necesita cambiar alguno, usa el flujo de CI correspondiente. No leas ni escribas datos de producción desde desarrollo.
 4. **No existe publicación productiva directa fuera de GitHub Actions.** Despacha `ci.yml` desde `main` con `release_production=true` y, para la vía Sev-1, `sev1_reuse_ci=true`. Cron de ventana, despacho manual y Sev-1 convergen en `deploy-functions`; su verificador #693 debe aprobar antes de la primera mutación Firebase. Reglas y web dependen de ese gate. Ausencia, expiración o firma inválida detiene toda la cadena. No ejecutes `firebase deploy`, `vercel deploy --prod` ni `vercel promote` desde una estación local. La excepción debe incluir SHA, ventana, motivo, vencimiento y `GITHUB_RUN_ID`/`GITHUB_RUN_ATTEMPT` del único intento autorizado; un nuevo intento requiere autorización firmada nueva.
 
+Si un Sev-1 deja componentes en SHAs distintos, conserva el run y usa el [procedimiento de recuperación parcial](partial-release-recovery.md). La matriz orienta evidencia y decisión; no sustituye la autorización del PO ni el gate #693.
+
 5. Comprueba la versión en el dominio público y pide a la operadora que reintente su tarea conservando el borrador. Si la comprobación falla, vuelve al despliegue previo identificado y registra el resultado.
 6. Registra commit, versión, despliegue y evidencia. Abre o actualiza el PR que incorpora el parche a `main`. Incorpóralo antes de cualquier otra publicación que pudiera retirar la corrección. La integración sigue las revisiones del repositorio.
 

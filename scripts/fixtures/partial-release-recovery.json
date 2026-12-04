@@ -1,0 +1,128 @@
+[
+  {
+    "id": "after-functions",
+    "title": "Functions candidate with previous rules and frontend proposes forward-fix only after approval",
+    "expectedPath": "forward-fix-pending-po-approval",
+    "evidence": {
+      "candidateSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previousSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "releaseWindow": "2026-12-04:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "components": {
+        "functions": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verified": true, "evidenceRef": "synthetic-functions-candidate" },
+        "firestoreRules": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verified": true, "evidenceRef": "synthetic-firestore-previous" },
+        "storageRules": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verified": true, "evidenceRef": "synthetic-storage-previous" },
+        "frontend": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verified": true, "evidenceRef": "synthetic-frontend-previous" }
+      },
+      "releaseTagSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "frontendCache": { "status": "compatible", "evidenceRef": "synthetic-cache-compatibility" },
+      "recoveryGate": { "ok": true, "candidateSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "releaseWindow": "2026-12-04:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      "compatibility": { "status": "compatible", "evidenceRef": "synthetic-compatibility-review" },
+      "rollback": { "reversible": true, "evidenceRef": "synthetic-reversibility-review" }
+    }
+  },
+  {
+    "id": "after-rules",
+    "title": "Functions and Rules candidate with previous frontend holds when compatibility is unknown",
+    "expectedPath": "hold-compatibility-unknown",
+    "evidence": {
+      "candidateSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previousSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "releaseWindow": "2026-12-04:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "components": {
+        "functions": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verified": true, "evidenceRef": "synthetic-functions-candidate" },
+        "firestoreRules": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verified": true, "evidenceRef": "synthetic-firestore-candidate" },
+        "storageRules": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verified": true, "evidenceRef": "synthetic-storage-candidate" },
+        "frontend": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verified": true, "evidenceRef": "synthetic-frontend-previous" }
+      },
+      "releaseTagSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "frontendCache": { "status": "compatible", "evidenceRef": "synthetic-cache-compatibility" },
+      "recoveryGate": { "ok": true, "candidateSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "releaseWindow": "2026-12-04:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      "compatibility": { "status": "unknown", "evidenceRef": "synthetic-missing-compatibility" },
+      "rollback": { "reversible": false, "evidenceRef": "synthetic-not-proven" }
+    }
+  },
+  {
+    "id": "cache-unknown",
+    "title": "Unknown cached frontend compatibility blocks a mixed deployment path",
+    "expectedPath": "hold-cache-compatibility-unknown",
+    "evidence": {
+      "candidateSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previousSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "releaseWindow": "2026-12-04:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "components": {
+        "functions": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verified": true, "evidenceRef": "synthetic-functions-candidate" },
+        "firestoreRules": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verified": true, "evidenceRef": "synthetic-firestore-candidate" },
+        "storageRules": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verified": true, "evidenceRef": "synthetic-storage-candidate" },
+        "frontend": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verified": true, "evidenceRef": "synthetic-frontend-previous" }
+      },
+      "releaseTagSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "frontendCache": { "status": "unknown", "evidenceRef": "synthetic-cache-unknown" },
+      "recoveryGate": { "ok": true, "candidateSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "releaseWindow": "2026-12-04:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      "compatibility": { "status": "compatible", "evidenceRef": "synthetic-compatibility-review" },
+      "rollback": { "reversible": false, "evidenceRef": "synthetic-not-proven" }
+    }
+  },
+  {
+    "id": "tag-pending",
+    "title": "All components candidate but release tag previous requires traceability reconciliation",
+    "expectedPath": "reconcile-release-metadata",
+    "evidence": {
+      "candidateSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previousSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "releaseWindow": "2026-12-04:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "components": {
+        "functions": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verified": true, "evidenceRef": "synthetic-functions-candidate" },
+        "firestoreRules": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verified": true, "evidenceRef": "synthetic-firestore-candidate" },
+        "storageRules": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verified": true, "evidenceRef": "synthetic-storage-candidate" },
+        "frontend": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verified": true, "evidenceRef": "synthetic-frontend-candidate" }
+      },
+      "releaseTagSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "frontendCache": { "status": "compatible", "evidenceRef": "synthetic-cache-compatibility" },
+      "recoveryGate": { "ok": true, "candidateSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "releaseWindow": "2026-12-04:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      "compatibility": { "status": "compatible", "evidenceRef": "synthetic-compatibility-review" },
+      "rollback": { "reversible": true, "evidenceRef": "synthetic-reversibility-review" }
+    }
+  },
+  {
+    "id": "rollback-eligible",
+    "title": "Incompatible partial state with verified reversibility recommends rollback but requires approval",
+    "expectedPath": "rollback-pending-po-approval",
+    "evidence": {
+      "candidateSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previousSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "releaseWindow": "2026-12-04:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "components": {
+        "functions": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verified": true, "evidenceRef": "synthetic-functions-candidate" },
+        "firestoreRules": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verified": true, "evidenceRef": "synthetic-firestore-previous" },
+        "storageRules": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verified": true, "evidenceRef": "synthetic-storage-previous" },
+        "frontend": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verified": true, "evidenceRef": "synthetic-frontend-previous" }
+      },
+      "releaseTagSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "frontendCache": { "status": "incompatible", "evidenceRef": "synthetic-cache-incompatibility" },
+      "recoveryGate": { "ok": true, "candidateSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "releaseWindow": "2026-12-04:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      "compatibility": { "status": "incompatible", "evidenceRef": "synthetic-compatibility-review" },
+      "rollback": { "reversible": true, "evidenceRef": "synthetic-reversibility-review" }
+    }
+  },
+  {
+    "id": "recovery-evidence-missing",
+    "title": "Missing #693 recovery evidence blocks any production path",
+    "expectedPath": "stop-recovery-gate",
+    "evidence": {
+      "candidateSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previousSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "releaseWindow": "2026-12-04:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "components": {
+        "functions": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verified": true, "evidenceRef": "synthetic-functions-candidate" },
+        "firestoreRules": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verified": true, "evidenceRef": "synthetic-firestore-previous" },
+        "storageRules": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verified": true, "evidenceRef": "synthetic-storage-previous" },
+        "frontend": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verified": true, "evidenceRef": "synthetic-frontend-previous" }
+      },
+      "releaseTagSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "frontendCache": { "status": "compatible", "evidenceRef": "synthetic-cache-compatibility" },
+      "recoveryGate": { "ok": false, "candidateSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "releaseWindow": "2026-12-04:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      "compatibility": { "status": "compatible", "evidenceRef": "synthetic-compatibility-review" },
+      "rollback": { "reversible": true, "evidenceRef": "synthetic-reversibility-review" }
+    }
+  }
+]
