@@ -3,8 +3,7 @@
 # Storage rules. The production rules file is never modified by tests.
 set -euo pipefail
 
-# Functions deps (tesseract/mupdf load lazily, after the auth guards) — same
-# flow for CI and local runs.
+# Install the same functions dependencies in CI and local runs.
 npm --prefix functions ci --silent
 # Session 1: the app suite WITHOUT the Functions emulator.
 firebase emulators:exec --project store-os-dev --config firebase.emulator.json --only auth,firestore,storage \

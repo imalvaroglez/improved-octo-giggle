@@ -357,7 +357,7 @@ type UndoOperation = {
  * own ids come back so its steps never count as later movements of one
  * another.
  */
-function cutChain(
+export function cutChain(
   corteId: string,
   corte: { replacesCorteId?: string },
   operationsById: ReadonlyMap<string, UndoOperation>

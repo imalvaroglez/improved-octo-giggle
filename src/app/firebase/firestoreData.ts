@@ -1,4 +1,5 @@
 import { publicAvailabilitySignal, publicAvailabilityValue } from "../../lib/publicAvailability";
+import { closeReconciliationDocId, type CloseReconciliationDoc } from "../../lib/collectionReconciliation";
 import {
   arrayRemove,
   arrayUnion,
@@ -540,6 +541,17 @@ export async function loadClosesForStore(storeId: string): Promise<Array<CloseSn
 }
 
 /** #459: the period's authorized profit distributions (history + cap). */
+/** #631 r2: ALL of the store's repartos (any period) — resolving a
+ * prior-distribution transfer needs the period it pays out, not just the
+ * current one. Read-only, store-scoped by rule. */
+export async function loadStoreProfitDistributions(
+  storeId: string
+): Promise<Array<ProfitDistributionDoc & { id: string }>> {
+  const { db } = getFirebase();
+  return getDocs(query(collection(db, "profitDistributions"), where("storeId", "==", storeId)))
+    .then((snap) => snap.docs.map((d) => ({ ...(d.data() as ProfitDistributionDoc), id: d.id })));
+}
+
 export async function loadProfitDistributions(
   storeId: string,
   period: string
@@ -3425,6 +3437,47 @@ export async function revokeSupplierLinkTx(storeId: string, supplierId: string, 
  * the monthly close preview collects cobros by their real date. One getDocs
  * per order (no listener); only the preview's own action pays for it.
  */
+// ─── #630 r2: adopted (frozen) transition cost bases ─────────────────────────
+
+/** #630: a store's ADOPTED transition cost base for one (product, variant)
+ * dimension — the catalog cost that governed when the recognized line first
+ * adopted it. Deterministic id `${storeId}__${productId}__${variantId ?? "-"}`;
+ * create-only and immutable by rule: the base never tracks the live catalog
+ * afterwards (a later catalog edit must not rewrite historical utility). */
+export type AdoptedCostBaseDoc = {
+  id: string;
+  storeId: string;
+  productId: string;
+  variantId: string | null;
+  unitCost: number;
+  provenance: "catalog_at_adoption";
+  adoptedAt: string;
+  adoptedBy: string;
+};
+
+export function adoptedCostBaseDocId(storeId: string, productId: string, variantId?: string): string {
+  return `${storeId}__${productId}__${variantId ?? "-"}`;
+}
+
+export async function loadAdoptedCostBases(storeId: string): Promise<Array<AdoptedCostBaseDoc & { id: string }>> {
+  const { db } = getFirebase();
+  const snap = await getDocs(query(collection(db, "costBases"), where("storeId", "==", storeId)));
+  return snap.docs.map((entry) => ({ ...(entry.data() as AdoptedCostBaseDoc), id: entry.id }));
+}
+
+/** Seal the adoption ONCE — idempotent: when the doc already exists (another
+ * session raced) the EXISTING frozen base returns untouched, never edited. */
+export async function adoptCostBase(base: AdoptedCostBaseDoc): Promise<AdoptedCostBaseDoc & { id: string }> {
+  const { db } = getFirebase();
+  const ref = doc(db, "costBases", base.id);
+  return runTransaction(db, async (tx) => {
+    const current = await tx.get(ref);
+    if (current.exists()) return { ...(current.data() as AdoptedCostBaseDoc), id: current.id };
+    tx.set(ref, base as unknown as Record<string, unknown>);
+    return base;
+  });
+}
+
 export async function loadOrderPaymentsDocs(orderIds: string[]): Promise<Record<string, OrderPayment[]>> {
   const { db } = getFirebase();
   const result: Record<string, OrderPayment[]> = {};
@@ -3497,4 +3550,35 @@ export async function convertOrderToFirstSurtidoTx(params: {
     throw new Error("La fecha física de entrega no es válida.");
   }
   return convertOrderTrusted({ storeId, pointId, orderId, physicalDate, intentId, piecesStayedAtPoint });
+}
+
+/** #631: load the period's reconciliation (null = sin cotejar todavía). */
+export async function loadCloseReconciliation(
+  storeId: string,
+  period: string
+): Promise<CloseReconciliationDoc | null> {
+  const { db } = getFirebase();
+  const snap = await getDoc(doc(db, "closeReconciliations", closeReconciliationDocId(storeId, period)));
+  if (!snap.exists()) return null;
+  return { ...(snap.data() as CloseReconciliationDoc), id: snap.id };
+}
+
+/** #631: save the reconciliation with optimistic concurrency (#373 idiom) —
+ * a save from a stale clone throws a typed conflict instead of silently
+ * winning. Rules enforce owner-only writes for the store. */
+export async function saveCloseReconciliation(
+  doc_: CloseReconciliationDoc
+): Promise<CloseReconciliationDoc> {
+  const { db } = getFirebase();
+  const ref = doc(db, "closeReconciliations", doc_.id);
+  const saved = await runTransaction(db, async (tx) => {
+    const current = await tx.get(ref);
+    if (current.exists() && (current.get("revision") as number) !== doc_.revision) {
+      throw new Error("CONFLICT: la conciliación cambió en otra sesión; recarga y vuelve a intentar.");
+    }
+    const next = { ...doc_, revision: doc_.revision + 1 };
+    tx.set(ref, next as unknown as Record<string, unknown>);
+    return next;
+  });
+  return saved as CloseReconciliationDoc;
 }

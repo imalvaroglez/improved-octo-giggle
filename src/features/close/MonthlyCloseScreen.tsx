@@ -1,10 +1,31 @@
 import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Card, Screen, ScreenHeader, Sheet, TextField } from "../../design-system";
 import { navigate } from "../../lib/router";
-import { authorizeMonthlyClose, loadLatestClose, loadOrderPaymentsDocs } from "../../app/firebase/firestoreData";
+import {
+  adoptCostBase,
+  authorizeMonthlyClose,
+  loadAdoptedCostBases,
+  loadCloseReconciliation,
+  loadStoreProfitDistributions,
+  loadLatestClose,
+  loadOrderPaymentsDocs,
+  saveCloseReconciliation,
+  type AdoptedCostBaseDoc,
+} from "../../app/firebase/firestoreData";
+import {
+  closeReconciliationDocId,
+  reconcileCollections,
+  type CloseReconciliationDoc,
+  type PersonalCardCharge,
+  type PriorDistributionTransfer,
+} from "../../lib/collectionReconciliation";
+import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
+import { parseAmount } from "../../lib/money";
+import { uid } from "../../lib/ids";
+import { formatDate, todayIso } from "../../lib/dates";
 import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth } from "../../lib/monthlyClose";
 import { pendingQueues, type Queue } from "../../lib/closeQueues";
-import { buildCloseSnapshot, closeStatus, nextCloseVersion, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import { buildCloseSnapshot, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { Dialog } from "../../design-system/Dialog";
 import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact } from "../../lib/money";
@@ -28,6 +49,11 @@ function shiftMonth(base: CloseMonth, offset: number): CloseMonth {
 }
 
 const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+
+function readableReference(reference: string, date?: string): string {
+  if (/^corte_(?:corr_)?/i.test(reference)) return date ? `Corte del ${formatDate(date)}` : "Corte del punto";
+  return reference;
+}
 
 /** Signed, 2-decimal, es-MX — the formula's costs and expenses carry a minus. */
 function signedMoney(cents: number): string {
@@ -93,7 +119,7 @@ function FigureDetailSheet({
     if (kindFilter && kind !== "todos" && row.kind !== kind) return false;
     if (!query.trim()) return true;
     const needle = query.trim().toLowerCase();
-    return `${row.reference} ${row.concept} ${row.customerName ?? ""}`.toLowerCase().includes(needle);
+    return `${readableReference(row.reference, row.date)} ${row.concept} ${row.customerName ?? ""}`.toLowerCase().includes(needle);
   });
   const sum = rows.reduce((total, row) => total + row.amountCents, 0);
   return (
@@ -116,7 +142,7 @@ function FigureDetailSheet({
           <div key={`${row.reference}-${row.date}-${index}`} className="flex items-baseline justify-between gap-3 text-sm border-b border-rule/60 pb-1">
             <div className="min-w-0">
               <span className="tnum text-xs text-on-surface-soft">{row.date}</span>{" "}
-              <span className="text-ink">{row.reference}</span>
+              <span className="text-ink">{readableReference(row.reference, row.date)}</span>
               {row.customerName && <span className="text-on-surface-soft"> · {row.customerName}</span>}
               <span className="text-on-surface-soft"> · {row.concept}</span>
             </div>
@@ -150,7 +176,7 @@ function FigureDetailSheet({
             <p className="text-xs font-semibold text-on-surface">Fuera del total</p>
             {excluded.map((entry, index) => (
               <p key={index} className="text-xs text-on-surface-soft">
-                {entry.reference} · {signedMoney(entry.amountCents)} — {entry.cause}
+                {readableReference(entry.reference)} · {signedMoney(entry.amountCents)} — {entry.cause}
               </p>
             ))}
           </div>
@@ -226,7 +252,90 @@ function QueueSheet({
   );
 }
 
+/** #631: one personal card charge — date, amount, motive; stamped on add. */
+function PersonalChargeForm({ onAdd }: { onAdd: (charge: PersonalCardCharge) => void }) {
+  const [date, setDate] = useState(todayIso());
+  const [amountText, setAmountText] = useState("");
+  const [motive, setMotive] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[9rem_8rem_1fr_auto] sm:items-end">
+      <TextField label="Fecha" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+      <TextField label="Importe" inputMode="decimal" placeholder="0.00" value={amountText} onChange={(event) => setAmountText(event.target.value)} />
+      <TextField label="Motivo" placeholder="p. ej. compra personal" value={motive} onChange={(event) => setMotive(event.target.value)} />
+      <Button
+        variant="ghost"
+        onClick={() => {
+          const amount = parseAmount(amountText);
+          if (!date || amount == null || amount <= 0 || !motive.trim()) {
+            setError("Completa fecha, importe y motivo.");
+            return;
+          }
+          setError(null);
+          onAdd({
+            id: `pc_${uid()}`,
+            date,
+            amountCents: Math.round(amount * 100),
+            motive: motive.trim(),
+            confirmedBy: "owner",
+            confirmedAt: new Date().toISOString(),
+          });
+          setAmountText("");
+          setMotive("");
+        }}
+      >
+        Agregar
+      </Button>
+      {error && <p role="alert" className="text-xs text-danger sm:col-span-4">{error}</p>}
+    </div>
+  );
+}
+
+/** #631: one transfer that pays a PRIOR profit distribution. */
+function PriorTransferForm({ onAdd }: { onAdd: (transfer: PriorDistributionTransfer) => void }) {
+  const [date, setDate] = useState(todayIso());
+  const [amountText, setAmountText] = useState("");
+  const [distributionId, setDistributionId] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[9rem_8rem_1fr_auto] sm:items-end">
+      <TextField label="Fecha" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+      <TextField label="Importe" inputMode="decimal" placeholder="0.00" value={amountText} onChange={(event) => setAmountText(event.target.value)} />
+      <TextField label="Reparto enlazado (opcional)" placeholder="id del reparto" value={distributionId} onChange={(event) => setDistributionId(event.target.value)} />
+      <Button
+        variant="ghost"
+        onClick={() => {
+          const amount = parseAmount(amountText);
+          if (!date || amount == null || amount <= 0) {
+            setError("Completa fecha e importe.");
+            return;
+          }
+          setError(null);
+          onAdd({
+            id: `tr_${uid()}`,
+            date,
+            amountCents: Math.round(amount * 100),
+            medium: "transfer",
+            ...(distributionId.trim() ? { distributionId: distributionId.trim() } : {}),
+            confirmedBy: "owner",
+            confirmedAt: new Date().toISOString(),
+          });
+          setAmountText("");
+          setDistributionId("");
+        }}
+      >
+        Agregar
+      </Button>
+      {error && <p role="alert" className="text-xs text-danger sm:col-span-4">{error}</p>}
+    </div>
+  );
+}
+
 export function MonthlyCloseScreen() {
+
+function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: string): string {
+  return `${storeId}__${productId}__${variantId ?? "-"}`;
+}
   const { state, activeStore, stateStatus, draftOwnerId } = useStore();
   const [offset, setOffset] = useState(0);
   // #456: which figure's drilldown sheet is open (null = none).
@@ -293,6 +402,68 @@ export function MonthlyCloseScreen() {
     return () => { alive = false; };
   }, [activeStoreId, periodKey]);
 
+  // #630 r2: the store's ADOPTED (frozen) transition bases — loaded once per
+  // store; a recognized line seals its base the FIRST time it adopts so a
+  // later catalog edit never rewrites the historical utility.
+  const [adoptedBases, setAdoptedBases] = useState<Array<AdoptedCostBaseDoc & { id: string }>>([]);
+  useEffect(() => {
+    let alive = true;
+    if (!activeStoreId) return;
+    loadAdoptedCostBases(activeStoreId)
+      .then((bases) => { if (alive) setAdoptedBases(bases); })
+      .catch(() => { if (alive) setAdoptedBases([]); });
+    return () => { alive = false; };
+  }, [activeStoreId]);
+
+  // #631: the period's collections reconciliation — Fer's observed totals per
+  // medium plus personal-card/prior-distribution annotations (owner writes).
+  const [reconciliation, setReconciliation] = useState<CloseReconciliationDoc | null>(null);
+  const [reconError, setReconError] = useState(false);
+  const [observedCashText, setObservedCashText] = useState("");
+  const [observedTransferText, setObservedTransferText] = useState("");
+  const [personalCharges, setPersonalCharges] = useState<PersonalCardCharge[]>([]);
+  const [priorTransfers, setPriorTransfers] = useState<PriorDistributionTransfer[]>([]);
+  const [savingRecon, setSavingRecon] = useState(false);
+  const [reconSaveError, setReconSaveError] = useState<string | null>(null);
+  const [reconLoadedId, setReconLoadedId] = useState<string | null>(null);
+  const [distributions, setDistributions] = useState<ProfitDistributionDoc[]>([]);
+  useEffect(() => {
+    let alive = true;
+    if (!activeStoreId) return;
+    loadStoreProfitDistributions(activeStoreId)
+      .then((docs) => { if (alive) setDistributions(docs); })
+      .catch(() => { if (alive) setDistributions([]); });
+    return () => { alive = false; };
+  }, [activeStoreId]);
+  useEffect(() => {
+    let alive = true;
+    const identity = `${activeStoreId}__${periodKey}`;
+    if (!activeStoreId) return;
+    setReconError(false);
+    setReconciliation(null);
+    setObservedCashText("");
+    setObservedTransferText("");
+    setPersonalCharges([]);
+    setPriorTransfers([]);
+    setReconLoadedId(null);
+    loadCloseReconciliation(activeStoreId, periodKey)
+      .then((doc_) => {
+        if (!alive) return;
+        setReconciliation(doc_);
+        setObservedCashText(typeof doc_?.observed?.cashCents === "number" ? String(doc_.observed.cashCents / 100) : "");
+        setObservedTransferText(typeof doc_?.observed?.transferCents === "number" ? String(doc_.observed.transferCents / 100) : "");
+        setPersonalCharges(doc_?.personalCardCharges ?? []);
+        setPriorTransfers(doc_?.priorDistributionTransfers ?? []);
+        setReconLoadedId(identity);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setReconError(true);
+        setReconLoadedId(identity);
+      });
+    return () => { alive = false; };
+  }, [activeStoreId, periodKey]);
+
   if (!activeStore) return null;
   const close = monthlyClose({
     storeId: activeStore.id,
@@ -305,6 +476,11 @@ export function MonthlyCloseScreen() {
     // effective/real dates, with their channel subtotal.
     pointOperations: state.pointOperations,
     points: state.points,
+    // #630: catalog cost + registration date — ONLY to resolve the transition
+    // base of merchandise registered before the historical-cost policy.
+    products: state.products,
+    // #630 r2: frozen bases govern over the live catalog.
+    adoptedCostBases: adoptedBases.map((base) => ({ productId: base.productId, variantId: base.variantId ?? undefined, unitCost: base.unitCost })),
   });
 
   // #455: skeleton of stable structure while anything is still loading — a
@@ -364,6 +540,54 @@ export function MonthlyCloseScreen() {
       explanation: "Un dato dañado impide leer este pedido; no se rompe el periodo.",
     });
   }
+  // #630 r2: seal every UNSEEN adopted dimension the close just used —
+  // idempotent (create-only doc id); a race with another session returns the
+  // existing frozen base. Failure is non-fatal: the live base still computes.
+  const inheritedSignature = close.coverage.linesWithInheritedCost
+    .map((line) => `${line.productId ?? "?"}|${line.variantId ?? "-"}|${line.unitCost}`)
+    .sort()
+    .join(";");
+  useEffect(() => {
+    if (loading || !activeStoreId || !inheritedSignature) return;
+    let alive = true;
+    (async () => {
+      for (const line of close.coverage.linesWithInheritedCost) {
+        if (!line.productId) continue;
+        const id = adoptedCostBaseDocIdOf(activeStoreId, line.productId, line.variantId);
+        if (adoptedBases.some((base) => base.id === id)) continue;
+        try {
+          const sealed = await adoptCostBase({
+            id,
+            storeId: activeStoreId,
+            productId: line.productId,
+            variantId: line.variantId ?? null,
+            unitCost: line.unitCost,
+            provenance: "catalog_at_adoption",
+            adoptedAt: new Date().toISOString(),
+            adoptedBy: draftOwnerId ?? "",
+          });
+          if (alive) setAdoptedBases((prev) => (prev.some((base) => base.id === sealed.id) ? prev : [...prev, sealed]));
+        } catch {
+          // Best-effort seal: retry on the next computation.
+        }
+      }
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeStoreId, inheritedSignature, loading]);
+
+  // #630: transition bases are INFORMATIONAL — the merchandise predates the
+  // historical-cost policy, so no captured cost is ever coming. One note with
+  // the count and the reason (NOT a pending: it never blocks the official
+  // close nor lights the «En revisión» badge); the per-line cost detail
+  // carries the adopted base.
+  const inheritedPieces = c.linesWithInheritedCost.reduce((sum, entry) => sum + entry.quantity, 0);
+
+  // #631 r2: modifying an origin invalidates the affected verification — the
+  // saved doc stores the fingerprint of the cobros it cotejó; a mismatch (or
+  // a pre-fix doc without one) reads as INVALIDADA, never as «Guardada».
+  const sourcesFingerprint = collectionsSourcesFingerprint(close);
+  const reconciliationStale = !!reconciliation && reconciliation.sourceFingerprint !== sourcesFingerprint;
 
   // #458 r2: CDMX date (never the UTC slice — the UTC day rolls 6h early)
   // and the store's activation date: a mid-month activation makes the period
@@ -374,11 +598,58 @@ export function MonthlyCloseScreen() {
     close,
     existing: existingClose ?? undefined,
     activationDate: activeStore.createdAt?.slice(0, 10),
+    // #631 r2: a saved reconciliation over OTHER sources is stale — the
+    // period cannot be declared íntegro on top of a dead verification.
+    reconciliationStale,
   });
   const isOwner = !!activeStore.ownerUid && activeStore.ownerUid === draftOwnerId;
   // Actor display: the owner reads as «la dueña» (platform users are not in
   // the store's state); any other actor keeps its UID (auditable).
   const ownerName = existingClose?.authorizedByUid === activeStore.ownerUid ? "la dueña" : existingClose?.authorizedByUid ?? "";
+
+  // #631: pure derivation over the loaded doc + the drafts in the inputs.
+  const observedCash = parseAmount(observedCashText);
+  const observedTransfer = parseAmount(observedTransferText);
+  const reconciliationView = reconcileCollections({
+    registered: close.collectionsByMedium,
+    observed: {
+      ...(observedCash != null ? { cashCents: Math.round(observedCash * 100) } : {}),
+      ...(observedTransfer != null ? { transferCents: Math.round(observedTransfer * 100) } : {}),
+    },
+    personalCardCharges: personalCharges,
+    priorDistributionTransfers: priorTransfers,
+    distributions,
+  });
+
+  async function saveReconciliation() {
+    if (!activeStore || !isOwner) return;
+    setSavingRecon(true);
+    setReconSaveError(null);
+    const cash = parseAmount(observedCashText) ?? null;
+    const transfer = parseAmount(observedTransferText) ?? null;
+    try {
+      const saved = await saveCloseReconciliation({
+        id: closeReconciliationDocId(activeStore.id, periodKey),
+        storeId: activeStore.id,
+        period: periodKey,
+        ...(cash !== null || transfer !== null
+          ? { observed: { ...(cash !== null ? { cashCents: Math.round(cash * 100) } : {}), ...(transfer !== null ? { transferCents: Math.round(transfer * 100) } : {}) } }
+          : {}),
+        ...(personalCharges.length > 0 ? { personalCardCharges: personalCharges } : {}),
+        ...(priorTransfers.length > 0 ? { priorDistributionTransfers: priorTransfers } : {}),
+        sourceFingerprint: collectionsSourcesFingerprint(close),
+        revision: reconciliation?.revision ?? 0,
+        updatedBy: draftOwnerId ?? "",
+        updatedAt: new Date().toISOString(),
+      });
+      setReconciliation(saved);
+      setReconLoadedId(`${activeStore.id}__${periodKey}`);
+    } catch (error) {
+      setReconSaveError(error instanceof Error ? error.message : "No se pudo guardar la conciliación.");
+    } finally {
+      setSavingRecon(false);
+    }
+  }
 
   const resultCents = close.operatingResultCents;
   // #455 r2 (revisión): a partial estimate is indeterminate — even a positive
@@ -394,8 +665,8 @@ export function MonthlyCloseScreen() {
         subtitle={`${monthName} · ${isCurrentMonth ? "Periodo en curso · " : existingClose ? "Cerrado · importes de la versión sellada" : "Vista preliminar"}`}
         action={
           <div className="flex items-center gap-1" aria-label="Cambio de mes">
-            <Button variant="ghost" aria-label="Mes anterior" onClick={() => setOffset((v) => v - 1)}>‹</Button>
-            <Button variant="ghost" aria-label="Mes siguiente" disabled={offset >= 0} onClick={() => setOffset((v) => Math.min(0, v + 1))}>›</Button>
+            <Button variant="ghost" aria-label="Mes anterior" className="min-w-10" onClick={() => setOffset((v) => v - 1)}>‹</Button>
+            <Button variant="ghost" aria-label="Mes siguiente" className="min-w-10" disabled={offset >= 0} onClick={() => setOffset((v) => Math.min(0, v + 1))}>›</Button>
           </div>
         }
         badge={pendings.length > 0 ? <Badge tone="warning">En revisión</Badge> : undefined}
@@ -489,6 +760,114 @@ export function MonthlyCloseScreen() {
           )}
         </Card>
 
+        {/* #631: guided collections reconciliation — registered vs observed per
+            medium. A difference STAYS a difference; personal card charges and
+            prior-distribution transfers annotate without inventing moves. */}
+        {!loading && (
+          <Card>
+            <h3 className="text-sm font-semibold text-ink">Conciliación de cobros</h3>
+            <p className="text-xs text-on-surface-soft mt-0.5">
+              Contrasta lo registrado con lo que observaste en tu estado de cuenta o arqueo, por medio. Una diferencia queda pendiente: no se clasifica sola.
+            </p>
+            {reconError && <p role="alert" className="text-sm text-danger mt-2">No se pudo cargar la conciliación del periodo.</p>}
+            <div className="mt-2 space-y-2">
+              {reconciliationView.media.map((row) => (
+                <div key={row.medium} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule/60 pb-2 last:border-0">
+                  <div>
+                    <p className="text-sm text-ink">{row.label}</p>
+                    <p className="text-xs text-on-surface-soft">Registrado: <span className="tnum">{formatMoneyExact(row.registeredCents / 100)}</span></p>
+                  </div>
+                  <div className="flex items-end gap-2">
+                    {isOwner ? (
+                      <div className="w-36">
+                        <TextField
+                          label={`Observado (${row.label.toLowerCase()})`}
+                          inputMode="decimal"
+                          placeholder="0.00"
+                          value={row.medium === "cash" ? observedCashText : observedTransferText}
+                          onChange={(event) => (row.medium === "cash" ? setObservedCashText(event.target.value) : setObservedTransferText(event.target.value))}
+                        />
+                      </div>
+                    ) : (
+                      <p className="text-xs tnum text-on-surface-soft">
+                        Observado: {row.observedCents === null ? "sin cotejar" : formatMoneyExact(row.observedCents / 100)}
+                      </p>
+                    )}
+                    <span className="pb-2 text-xs">
+                      {row.status === "cuadra" && <Badge tone="success">{row.attributedCents > 0 ? `cuadra · ${signedMoney(row.attributedCents)} de repartos previos` : "cuadra"}</Badge>}
+                      {row.status === "diferencia_pendiente" && <Badge tone="warning">diferencia {signedMoney(row.differenceCents ?? 0)}{row.attributedCents > 0 ? ` · ${signedMoney(row.attributedCents)} de repartos previos` : ""}</Badge>}
+                      {row.status === "sin_cotejar" && <Badge>sin cotejar</Badge>}
+                    </span>
+                  </div>
+                </div>
+              ))}
+              {close.collectionsByMedium.undatedCents > 0 && (
+                <p className="text-xs text-on-surface-soft">
+                  Cobros «Fecha por confirmar» por {formatMoneyExact(close.collectionsByMedium.undatedCents / 100)} quedan fuera del cotejo hasta registrar su fecha.
+                </p>
+              )}
+              {(close.collectionsByMedium.adjustmentsCents ?? 0) !== 0 && (
+                <p className="text-xs text-on-surface-soft">
+                  Ajustes correctivos sin medio por {signedMoney(close.collectionsByMedium.adjustmentsCents)} participan en el total registrado.
+                </p>
+              )}
+              {reconciliationView.notes
+                .filter((note) => note.includes("reparto") || note.includes("ajustes correctivos sin medio"))
+                .map((note) => (
+                  <p key={note} className="text-xs text-on-surface-soft">{note}</p>
+                ))}
+            </div>
+
+            {isOwner && (
+              <div className="mt-3 space-y-2">
+                <p className="text-sm font-semibold text-ink">Cargo personal de la tarjeta</p>
+                <PersonalChargeForm onAdd={(charge) => setPersonalCharges((prev) => [...prev, charge])} />
+                {personalCharges.map((charge) => (
+                  <p key={charge.id} className="text-xs text-on-surface-soft">
+                    {formatDate(charge.date)} · <span className="tnum">{formatMoneyExact(charge.amountCents / 100)}</span> fuera de gastos de tienda — {charge.motive}
+                  </p>
+                ))}
+                {reconciliationView.personalCardChargesCents > 0 && (
+                  <p className="text-xs text-on-surface-soft">
+                    Total personal: <span className="tnum">{formatMoneyExact(reconciliationView.personalCardChargesCents / 100)}</span>
+                  </p>
+                )}
+
+                <p className="pt-2 text-sm font-semibold text-ink">Transferencia de reparto previo</p>
+                <PriorTransferForm onAdd={(transfer) => setPriorTransfers((prev) => [...prev, transfer])} />
+                {priorTransfers.map((transfer) => (
+                  <p key={transfer.id} className="text-xs text-on-surface-soft">
+                    {formatDate(transfer.date)} · <span className="tnum">{formatMoneyExact(transfer.amountCents / 100)}</span> de un reparto previo
+                    {transfer.distributionId ? ` (${transfer.distributionId})` : ""} — no es gasto ni venta de este periodo.
+                  </p>
+                ))}
+              </div>
+            )}
+
+            {isOwner && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={savingRecon || reconLoadedId !== `${activeStoreId}__${periodKey}`}
+                  onClick={saveReconciliation}
+                >
+                  {savingRecon ? "Guardando…" : "Guardar conciliación"}
+                </Button>
+                {reconSaveError && <p role="alert" className="text-sm text-danger">{reconSaveError}</p>}
+                {!reconSaveError && reconciliationStale && (
+                  <p className="text-xs text-warning">
+                    Invalidada · los cobros cambiaron después de cotejarse (revisión {reconciliation?.revision}). Vuelve a cotejar y guarda.
+                  </p>
+                )}
+                {!reconSaveError && !reconciliationStale && reconciliation && (
+                  <p className="text-xs text-on-surface-soft">Guardada · revisión {reconciliation.revision}</p>
+                )}
+              </div>
+            )}
+          </Card>
+        )}
+
         {paymentsFailed && (
           <Card className="bg-terracotta-soft/60! ring-terracotta/20">
             <p className="text-sm font-semibold text-terracotta">No se pudieron cargar los cobros.</p>
@@ -499,6 +878,14 @@ export function MonthlyCloseScreen() {
           </Card>
         )}
 
+        {/* #630: the transition bases this period adopted — a visible note,
+            never a pending nor a blocked close. */}
+        {inheritedPieces > 0 && (
+          <p className="text-xs text-on-surface-soft">
+            {inheritedPieces} {inheritedPieces === 1 ? "línea usa el costo de catálogo como base heredada de transición" : "líneas usan el costo de catálogo como base heredada de transición"}
+            (piezas registradas antes de la política de costos históricos). El detalle de costos muestra la base adoptada.
+          </p>
+        )}
         {/* Grouped pendings: one row per cause. No empty warning container. */}
         {pendings.length > 0 ? (
           <Card>
@@ -563,7 +950,7 @@ export function MonthlyCloseScreen() {
               existingClose.totals.operatingResultCents !== close.operatingResultCents && (
                 <p className="text-xs text-warning mt-2">
                   El recálculo actual ({formatMoneyExact(close.operatingResultCents / 100)}) difiere del periodo sellado:
-                  los datos cambiaron tras el cierre. Las correcciones van por una nueva versión (#202), nunca editan ésta.
+                  los datos cambiaron tras el cierre.
                 </p>
               )}
             <p className="text-xs text-on-surface-soft mt-1">

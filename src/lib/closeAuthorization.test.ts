@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCloseSnapshot, closeStatus, closeDocId, nextCloseVersion, snapshotFingerprint } from "./closeAuthorization";
+import { buildCloseSnapshot, closeStatus, closeDocId, collectionsSourcesFingerprint, nextCloseVersion, snapshotFingerprint } from "./closeAuthorization";
 import type { MonthlyClose } from "./monthlyClose";
 import { cdmxToday } from "./monthlyClose";
 
@@ -15,10 +15,12 @@ const baseClose = (over: Partial<MonthlyClose> = {}): MonthlyClose => ({
   coverage: {
     deliveredWithoutDate: [], linesWithoutCost: [], unconfirmedCollections: [],
     deliveredWithoutLine: [], unreadableData: [],
+    linesWithInheritedCost: [],
     pointCortesWithoutCost: [], complete: true,
   },
   details: { sales: [], costs: [], expenses: [], collections: [], excludedCollections: [] },
   collectionGroups: [], costCoverage: { partialByMissingCost: false },
+  collectionsByMedium: { cashCents: 35000, transferCents: 0, undatedCents: 0, adjustmentsCents: 0 },
   salesByChannel: [
     { channel: "pedidos", label: "Pedidos entregados", totalCents: 50000 },
     { channel: "puntos_fisicos", label: "Puntos de venta", totalCents: 0 },
@@ -122,7 +124,8 @@ describe("#524 M2 — costo de punto pendiente impide el cierre", () => {
       coverage: {
         deliveredWithoutDate: [], linesWithoutCost: [], unconfirmedCollections: [],
         deliveredWithoutLine: [], unreadableData: [],
-        pointCortesWithoutCost: [{ corteId: "corte_x", pointName: "Mostrador centro", pendingUnits: 3 }],
+        linesWithInheritedCost: [],
+    pointCortesWithoutCost: [{ corteId: "corte_x", pointName: "Mostrador centro", pendingUnits: 3 }],
         complete: false,
       },
       costCoverage: { partialByMissingCost: true },
@@ -131,5 +134,54 @@ describe("#524 M2 — costo de punto pendiente impide el cierre", () => {
     expect(status.state).toBe("en_revision");
     expect(status.canClose).toBe(false);
     expect(status.impediments.some((i) => /costo de punto|cortes de puntos/i.test(i.reason) && i.queue === "costo")).toBe(true);
+  });
+});
+
+describe("#631 r2 — huella de los orígenes de la conciliación", () => {
+  const collection = (orderId: string, amountCents: number) => ({
+    date: "2026-11-02", kind: "collection" as const, reference: `#${orderId}`, orderId,
+    customerName: "Clienta", concept: "Liquidación del mes", amountCents, evidence: "verified" as const,
+  });
+
+  it("mismas fuentes → misma huella; un cobro que cambia la huella aunque los totales por medio se compensen", () => {
+    const a = baseClose();
+    a.details.collections = [collection("o1", 10000), collection("o2", 25000)];
+    const same = baseClose();
+    same.details.collections = [collection("o1", 10000), collection("o2", 25000)];
+    const compensated = baseClose(); // mismos totales por medio (35000), orígenes distintos
+    compensated.details.collections = [collection("o1", 20000), collection("o2", 15000)];
+    expect(collectionsSourcesFingerprint(a)).toBe(collectionsSourcesFingerprint(same));
+    expect(collectionsSourcesFingerprint(a)).not.toBe(collectionsSourcesFingerprint(compensated));
+  });
+
+  it("#631 QA: reemplazar un origen por otro con colisión de 32 bits invalida la conciliación", () => {
+    const first = baseClose();
+    first.details.collections = [collection("ad000000000000000000", 50000)];
+    const replacement = baseClose();
+    replacement.details.collections = [collection("bE000000000000000000", 50000)];
+    // El SHA de 32 bits de ambos JSON históricos colisiona: sólo identidad
+    // y cantidad cambian, los totales observados permanecen iguales.
+    expect(collectionsSourcesFingerprint(first)).not.toBe(collectionsSourcesFingerprint(replacement));
+  });
+
+  it("un cobro excluido (sin fecha) también participa de la huella", () => {
+    const a = baseClose();
+    a.details.excludedCollections = [{ reference: "#X", orderId: "o9", amountCents: 5000, cause: "sin fecha verificable" }];
+    const b = baseClose();
+    b.details.excludedCollections = [{ reference: "#X", orderId: "o9", amountCents: 6000, cause: "sin fecha verificable" }];
+    expect(collectionsSourcesFingerprint(a)).not.toBe(collectionsSourcesFingerprint(b));
+  });
+
+  it("conciliación desactualizada: en revisión, sin CTA y con la razón humana", () => {
+    const status = closeStatus({ month: NOV, today: "2026-12-01", close: baseClose(), reconciliationStale: true });
+    expect(status.state).toBe("en_revision");
+    expect(status.canClose).toBe(false);
+    expect(status.impediments.map((i) => i.reason).join(" ")).toMatch(/conciliaci[oó]n de cobros.*desactualizada/i);
+  });
+
+  it("sin conciliación guardada el impedimento no aparece", () => {
+    const status = closeStatus({ month: NOV, today: "2026-12-01", close: baseClose() });
+    expect(status.canClose).toBe(true);
+    expect(status.impediments).toHaveLength(0);
   });
 });
