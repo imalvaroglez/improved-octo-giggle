@@ -64,6 +64,9 @@ export interface ConvertOrderParams {
   /** Physical delivery date (YYYY-MM-DD) the pieces entered the point. */
   physicalDate: string;
   intentId: string;
+  /** #568 (PO 28-nov): required when the order carries a delivery ledger —
+   * Fer's explicit confirmation that every piece stayed at the point. */
+  piecesStayedAtPoint?: boolean;
 }
 
 export interface ConvertOrderResult {
