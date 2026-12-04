@@ -432,6 +432,18 @@ jobs:
           # verification loop below: #583 shipped correctPointCut in neither.
           firebase deploy --only functions:applyCredit,functions:releaseCredit,functions:convertOrderToFirstSurtido,functions:savePointIdentity,functions:stockPointFromWarehouse,functions:withdrawFromPoint,functions:registerPointCut,functions:registerPointCutPayment,functions:annulPointCut,functions:correctPointCut,functions:deliverPointExhibitors,functions:confirmPointExhibitorCost,functions:withdrawPointExhibitors \
             --token "$FIREBASE_TOKEN" --non-interactive --force --project "$P"
+      - name: Reconcile Cloud Run invoker IAM for deployed callables
+        # firebase-tools#8984: updating an existing Gen 2 onCall does not
+        # restore a missing allUsers roles/run.invoker binding. Reconcile
+        # idempotently ONLY for the explicitly deployed callables.
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: |
+          P=store-os-dev
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.release_production }}" = "true" ]; then
+            P=store-os-f7cf8
+          fi
+          node scripts/reconcile-callable-invokers.mjs --project "$P" --region us-east1 --functions applyCredit,releaseCredit,importPurchasePdf,convertOrderToFirstSurtido,savePointIdentity,stockPointFromWarehouse,withdrawFromPoint,registerPointCut,registerPointCutPayment,annulPointCut,correctPointCut,deliverPointExhibitors,confirmPointExhibitorCost,withdrawPointExhibitors
       - name: Verify the trusted callables answer before rules harden
         # An onCall endpoint that EXISTS rejects a session-less probe with a
         # client error (401 UNAUTHENTICATED in production; 400 INVALID_ARGUMENT
