@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { StorePickerScreen } from "./StorePickerScreen";
 import { fixtureState } from "../../lib/testFixtures";
@@ -78,5 +78,22 @@ describe("StorePickerScreen gear de Administrar", () => {
     // no debe colarse cuando user es null (review F1).
     expect(screen.queryByLabelText("Administrar Santi")).toBeNull();
     expect(screen.queryByLabelText("Administrar Joyería")).toBeNull();
+  });
+});
+
+// #713 (misión B1): la tarjeta de tienda se elige también con teclado.
+describe("StorePickerScreen accesible con teclado (#713)", () => {
+  it("Enter y Espacio sobre la tarjeta activan la tienda", () => {
+    mocks.user = null as unknown as AppUser;
+    mocks.state = fixtureState();
+    render(<StorePickerScreen />);
+    const tarjeta = screen.getByText(fixtureState().stores[0].name).closest('[role="button"]');
+    expect(tarjeta).toBeTruthy();
+    fireEvent.keyDown(tarjeta!, { key: "Enter" });
+    expect(mocks.setActiveStore).toHaveBeenCalledWith(fixtureState().stores[0].id);
+    fireEvent.keyDown(tarjeta!, { key: " " });
+    expect(mocks.setActiveStore).toHaveBeenCalledTimes(2);
+    // Anillo con el token del sistema.
+    expect(tarjeta!.className).toContain("focus-visible:outline-terracotta");
   });
 });

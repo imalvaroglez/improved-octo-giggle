@@ -58,7 +58,7 @@ export function Sidebar({
         {onChangeStore && (
           <button
             onClick={onChangeStore}
-            className="w-full text-left px-3 py-2 rounded-md text-xs font-semibold text-ink-soft hover:bg-surface-2 hover:text-on-surface transition-colors"
+            className="w-full text-left px-3 py-2 rounded-md text-xs font-semibold text-ink-soft hover:bg-surface-2 hover:text-on-surface transition-colors focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta"
           >
             ← Cambiar tienda
           </button>
@@ -75,8 +75,8 @@ export function Sidebar({
               aria-current={f.id === active ? "page" : undefined}
               className={`w-full text-left px-3 py-2.5 rounded-md text-sm font-semibold transition-colors ${
                 f.id === active
-                  ? "bg-terracotta text-on-accent"
-                  : "text-on-surface-soft hover:bg-surface-2 hover:text-on-surface"
+                  ? "bg-terracotta text-on-accent focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2"
+                  : "text-on-surface-soft hover:bg-surface-2 hover:text-on-surface focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta"
               }`}
             >
               {f.label}
@@ -92,8 +92,8 @@ export function Sidebar({
                 onClick={() => toggleArea(area.id)}
                 className={`w-full flex items-center justify-between px-3 py-2.5 rounded-md text-sm font-semibold transition-colors ${
                   areaOn
-                    ? "bg-terracotta text-on-accent"
-                    : "text-on-surface-soft hover:bg-surface-2 hover:text-on-surface"
+                    ? "bg-terracotta text-on-accent focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2"
+                    : "text-on-surface-soft hover:bg-surface-2 hover:text-on-surface focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta"
                 }`}
               >
                 {area.label}
@@ -110,9 +110,9 @@ export function Sidebar({
                         aria-current={leafOn ? "page" : undefined}
                         className={`w-full text-left px-3 py-2 rounded-md text-sm transition-colors border-l-2 ${
                           leafOn
-                            ? "border-terracotta text-ink font-semibold bg-surface-2"
-                            : "border-rule text-on-surface-soft hover:bg-surface-2 hover:text-on-surface"
-                        }`}
+                            ? "border-terracotta text-ink font-semibold bg-surface-2 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta"
+                            : "border-rule text-on-surface-soft hover:bg-surface-2 hover:text-on-surface focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta"
+                          }`}
                       >
                         {leaf.label}
                       </button>
@@ -131,9 +131,9 @@ export function Sidebar({
             onClick={onOpenStoreSettings}
             className={`w-full text-left px-3 py-2.5 rounded-md text-sm font-semibold transition-colors ${
               active === "tienda"
-                ? "bg-terracotta text-on-accent"
-                : "text-on-surface-soft hover:bg-surface-2 hover:text-on-surface"
-            }`}
+                ? "bg-terracotta text-on-accent focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2"
+                : "text-on-surface-soft hover:bg-surface-2 hover:text-on-surface focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta"
+              }`}
           >
             Tienda
           </button>
@@ -147,8 +147,8 @@ export function Sidebar({
               aria-current={f.id === active ? "page" : undefined}
               className={`w-full text-left px-3 py-2.5 rounded-md text-sm font-semibold transition-colors ${
                 f.id === active
-                  ? "bg-terracotta text-on-accent"
-                  : "text-on-surface-soft hover:bg-surface-2 hover:text-on-surface"
+                  ? "bg-terracotta text-on-accent focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2"
+                  : "text-on-surface-soft hover:bg-surface-2 hover:text-on-surface focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta"
               }`}
             >
               {f.label}
@@ -156,7 +156,7 @@ export function Sidebar({
           ))}
         <button
           onClick={onOpenSettings}
-          className="w-full text-left px-3 py-2.5 rounded-md text-sm font-semibold text-on-surface-soft hover:bg-surface-2 hover:text-on-surface transition-colors"
+          className="w-full text-left px-3 py-2.5 rounded-md text-sm font-semibold text-on-surface-soft hover:bg-surface-2 hover:text-on-surface transition-colors focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta"
         >
           ⚙️ Opciones
         </button>
