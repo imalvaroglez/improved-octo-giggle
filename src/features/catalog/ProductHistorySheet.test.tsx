@@ -31,8 +31,8 @@ describe("ProductHistorySheet", () => {
     expect(screen.getByText("Comprometido").nextElementSibling).toHaveTextContent("1");
     expect(screen.getByText("Disponible").nextElementSibling).toHaveTextContent("3");
     expect(screen.getByText(/Cobertura parcial/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Compra purcha" })).toHaveAttribute("href", "/productos/compras?abrir=purchase-exact");
-    expect(screen.getByRole("link", { name: "Pedido order-" })).toHaveAttribute("href", "/pedidos/order-exact/ver");
+    expect(screen.getByRole("link", { name: "Compra sin folio" })).toHaveAttribute("href", "/productos/compras?abrir=purchase-exact");
+    expect(screen.getByRole("link", { name: "Pedido #REXACT" })).toHaveAttribute("href", "/pedidos/order-exact/ver");
   });
 
   it("filters the timeline by type and date without changing the current balances", () => {

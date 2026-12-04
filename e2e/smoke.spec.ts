@@ -235,6 +235,7 @@ test("product history opens the exact received purchase without reading another 
   const suffix = Date.now().toString();
   const productId = `history_product_${suffix}`;
   const purchaseId = `history_purchase_${suffix}`;
+  const orderIds = [`order_history_a_${suffix}_DC1597`, `order_history_b_${suffix}_AB1077`];
   const auth = await adminToken("admin@store.os", "password123");
   const writes = [
     { update: { name: `projects/${PROJECT}/databases/(default)/documents/products/${productId}`, fields: toFields({
@@ -249,7 +250,13 @@ test("product history opens the exact received purchase without reading another 
   const seeded = await fetch(`${FIRESTORE_REST}:commit`, {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.token}` }, body: JSON.stringify({ writes }),
   });
-  expect(seeded.ok).toBe(true);
+  expect(seeded.ok, await seeded.text()).toBe(true);
+  await Promise.all(orderIds.map((id, index) => writeEmulatorDocAsOwner("orders", id, {
+    id, storeId: "store_joyeria", customerId: `history_customer_${index}`, customerName: `Clienta ${index + 1}`,
+    items: [{ lineId: `line_${index}`, productId, productName: "Reloj historial E2E", quantity: 1, unitPrice: 100, subtotal: 100 }],
+    deposit: 0, orderStatus: "delivered", paymentStatus: "unpaid", createdAt: "2026-12-02T12:00:00Z", updatedAt: "2026-12-02T12:00:00Z",
+    deliveries: [{ id: `delivery_${index}`, orderId: id, storeId: "store_joyeria", deliveredAt: "2026-12-02", recordedAt: "2026-12-02T12:00:00Z", by: auth.uid, lines: [{ productId, quantity: 1 }] }],
+  })));
 
   await gotoSantiHome(page);
   await switchToStore(page, "Joyería");
@@ -258,6 +265,8 @@ test("product history opens the exact received purchase without reading another 
   await card.getByRole("button", { name: "Historial" }).click();
   const purchaseLink = page.getByRole("link", { name: "Recepción de reloj E2E" });
   await expect(purchaseLink).toHaveAttribute("href", `/productos/compras?abrir=${purchaseId}`);
+  await expect(page.getByRole("link", { name: "Pedido #DC1597" })).toHaveAttribute("href", `/pedidos/${orderIds[0]}/ver`);
+  await expect(page.getByRole("link", { name: "Pedido #AB1077" })).toHaveAttribute("href", `/pedidos/${orderIds[1]}/ver`);
   const historyWidth = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
   expect(historyWidth.document).toBeLessThanOrEqual(historyWidth.viewport);
   const [purchasePage] = await Promise.all([page.context().waitForEvent("page"), purchaseLink.click()]);

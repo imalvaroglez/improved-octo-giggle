@@ -1,4 +1,5 @@
 import type { Order, PointEntry, PointOperation, Product, Purchase } from "../types";
+import { orderReference } from "./orders";
 
 export type ProductHistoryEvent = {
   id: string;
@@ -18,6 +19,19 @@ export type ProductHistoryEvent = {
 
 function positiveQuantity(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function purchaseSourceLabel(purchase: Purchase): string {
+  const name = purchase.name?.trim();
+  if (name) return name;
+  const folio = [purchase.supplierOrder, ...(purchase.tickets ?? []).map((ticket) => ticket.folio)]
+    .map((value) => value?.trim())
+    .find((value) => Boolean(value));
+  return folio || "Compra sin folio";
+}
+
+function orderSourceLabel(orderId: string): string {
+  return `Pedido #${orderReference(orderId)}`;
 }
 
 function variantLabel(product: Product, variantId?: string, snapshot?: string): string | undefined {
@@ -54,7 +68,7 @@ export function productHistoryEvents(
         effectiveAt: purchase.date || undefined,
         recordedAt: purchase.receivedAt,
         sourceId: purchase.id,
-        sourceLabel: purchase.name?.trim() || `Compra ${purchase.id.slice(0, 6)}`,
+        sourceLabel: purchaseSourceLabel(purchase),
         sourcePath: `/productos/compras?abrir=${encodeURIComponent(purchase.id)}`,
         note: purchase.status === undefined
           ? "Compra heredada; el inventario se aplicó al guardarla y no se conserva la fecha de registro. La fecha mostrada es la fecha de compra."
@@ -77,7 +91,7 @@ export function productHistoryEvents(
           direction: "estado",
           ...(item.variantId ? { variantId: item.variantId, variantLabel: variantLabel(product, item.variantId, item.variantColor) } : {}),
           sourceId: order.id,
-          sourceLabel: `Pedido ${order.id.slice(0, 6)}`,
+          sourceLabel: orderSourceLabel(order.id),
           sourcePath: `/pedidos/${encodeURIComponent(order.id)}/ver`,
           note: "El pedido conserva el estado cancelado, pero no registra el momento exacto ni si las piezas se liberaron; este dato no representa un movimiento físico.",
         });
@@ -101,7 +115,7 @@ export function productHistoryEvents(
           effectiveAt: delivery.deliveredAt || undefined,
           recordedAt: delivery.recordedAt || undefined,
           sourceId: order.id,
-          sourceLabel: `Pedido ${order.id.slice(0, 6)}`,
+          sourceLabel: orderSourceLabel(order.id),
           sourcePath: `/pedidos/${encodeURIComponent(order.id)}/ver`,
         });
       }
@@ -118,7 +132,7 @@ export function productHistoryEvents(
           ...(incident.variantId ? { variantId: incident.variantId, variantLabel: variantLabel(product, incident.variantId, incident.variantColor) } : {}),
           effectiveAt: event.at || undefined,
           sourceId: order.id,
-          sourceLabel: `Pedido ${order.id.slice(0, 6)} · incidencia`,
+          sourceLabel: `${orderSourceLabel(order.id)} · incidencia`,
           sourcePath: `/pedidos/${encodeURIComponent(order.id)}/ver`,
         };
         if (event.kind === "confirmed" && incident.productId === product.id) {
@@ -156,7 +170,7 @@ export function productHistoryEvents(
       effectiveAt: entry.entryDate || undefined,
       recordedAt: entry.createdAt || undefined,
       sourceId: fromOrder?.id ?? entry.id,
-      sourceLabel: fromOrder ? `Pedido ${fromOrder.id.slice(0, 6)}` : `Punto ${entry.pointId.slice(0, 6)}`,
+      sourceLabel: fromOrder ? orderSourceLabel(fromOrder.id) : `Punto ${entry.pointId.slice(0, 6)}`,
       sourcePath: fromOrder ? `/pedidos/${encodeURIComponent(fromOrder.id)}/ver` : `/ventas/puntos/${encodeURIComponent(entry.pointId)}`,
       note: "Piezas trasladadas del inventario de la tienda al punto de venta; no se cuentan como venta al surtir.",
     });

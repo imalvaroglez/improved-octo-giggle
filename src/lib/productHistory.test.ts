@@ -55,6 +55,31 @@ describe("productHistoryEvents", () => {
     expect(events.find((event) => event.kind === "delivery")?.quantity).toBe(1);
   });
 
+  it("uses visible order references and purchase names or folios instead of ID prefixes", () => {
+    const purchases = [
+      purchase("purchase-name", { name: "Proveedor Aurora", supplierOrder: "FOLIO-IGNORADO" }),
+      purchase("purchase-order-folio", { name: " ", supplierOrder: " F-172 " }),
+      purchase("purchase-ticket-folio", { name: "", supplierOrder: "", tickets: [{ id: "ticket-1", folio: "T-291", totalConfirmed: 300 }] }),
+      purchase("purchase-no-folio", { name: "", supplierOrder: "", tickets: [] }),
+    ];
+    const deliveredOrder = (id: string) => order({
+      id,
+      deliveries: [{
+        id: `delivery-${id}`, orderId: id, storeId: "store-1", deliveredAt: "2026-11-03",
+        recordedAt: "2026-11-04", by: "user-1", lines: [{ productId: "watch-1", quantity: 1 }],
+      }],
+    });
+
+    const events = productHistoryEvents(product, purchases, [deliveredOrder("order_DC1597"), deliveredOrder("order_AB1077")]);
+
+    expect(events.filter((event) => event.kind === "purchase").map((event) => event.sourceLabel)).toEqual([
+      "Proveedor Aurora", "F-172", "T-291", "Compra sin folio",
+    ]);
+    expect(events.filter((event) => event.kind === "delivery").map((event) => event.sourceLabel)).toEqual([
+      "Pedido #DC1597", "Pedido #AB1077",
+    ]);
+  });
+
   it("shows supported incident movements without claiming quarantine as sellable stock", () => {
     const events = productHistoryEvents(product, [], [order({
       incidents: [{
@@ -107,7 +132,7 @@ describe("productHistoryEvents", () => {
     })]);
 
     expect(events).toContainEqual(expect.objectContaining({
-      kind: "cancellation", title: "Pedido cancelado", sourceId: "order-1", sourcePath: "/pedidos/order-1/ver",
+      kind: "cancellation", title: "Pedido cancelado", sourceId: "order-1", sourceLabel: "Pedido #ORDER1", sourcePath: "/pedidos/order-1/ver",
     }));
     expect(events[0]).not.toHaveProperty("quantity");
     expect(events[0]).not.toHaveProperty("effectiveAt");
