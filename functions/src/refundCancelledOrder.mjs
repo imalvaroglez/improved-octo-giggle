@@ -9,8 +9,19 @@ const MAX_AMOUNT_CENTS = 900000000000000;
 const INHERITED_DEPOSIT_PAYMENT_ID = "inherited_deposit";
 
 function isPlatformAdmin(auth) {
-  const email = String(auth?.token?.email ?? "").toLowerCase();
+  const email = normalizePlatformEmail(auth?.token?.email);
   return auth?.token?.email_verified === true && PLATFORM_ADMIN_EMAILS.has(email);
+}
+
+// Keep in sync with normalizeEmail in the app and canonicalEmail in Firestore rules.
+function normalizePlatformEmail(value) {
+  const email = String(value ?? "").trim().toLowerCase();
+  const separator = email.lastIndexOf("@");
+  if (separator < 0) return email;
+  const local = email.slice(0, separator);
+  const domain = email.slice(separator + 1);
+  if (domain !== "gmail.com" && domain !== "googlemail.com") return email;
+  return `${local.replaceAll(".", "")}@gmail.com`;
 }
 
 function committedIncidentRefundCents(incidents) {

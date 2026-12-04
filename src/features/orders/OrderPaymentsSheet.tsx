@@ -11,6 +11,7 @@ import {
   useToast,
 } from "../../design-system";
 import { todayIso } from "../../lib/dates";
+import { isValidInheritedDepositDate, paymentOperationErrorMessage, todayIsoMexicoCity } from "./payments";
 import { creditFieldCents, effectiveOrderStatus, orderReference } from "../../lib/orders";
 import { uid } from "../../lib/ids";
 import { formatMoneyExact, parseAmount, sanitizeMoneyInput } from "../../lib/money";
@@ -69,7 +70,7 @@ export function OrderPaymentsSheet({
   // Legacy deposit materialization (#123, PO 2026-11-03): the first payment of
   // an order with a pending old anticipo must carry its date/method, estimated
   // by the operator when she does not remember — never left "desconocido".
-  const [inheritedMethod, setInheritedMethod] = useState<"cash" | "transfer">("cash");
+  const [inheritedMethod, setInheritedMethod] = useState<"" | "cash" | "transfer">("");
   const [inheritedDate, setInheritedDate] = useState("");
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [adjustAmountText, setAdjustAmountText] = useState("");
@@ -163,18 +164,18 @@ export function OrderPaymentsSheet({
       onDone();
     } catch (error) {
       if (!active()) return;
-      toast.error(
-        error instanceof Error && error.message
-          ? error.message
-          : "No se pudo registrar el cobro."
-      );
+      toast.error(paymentOperationErrorMessage(error));
     } finally {
       if (view.current.mounted) setSaving(false);
     }
   }
 
   async function submitPayment() {
-    if (summary.inheritedPendingCents > 0 && !/^\d{4}-\d{2}-\d{2}$/.test(inheritedDate)) {
+    if (summary.inheritedPendingCents > 0 && !inheritedMethod) {
+      toast.error("Selecciona el método del anticipo previo.");
+      return;
+    }
+    if (summary.inheritedPendingCents > 0 && !isValidInheritedDepositDate(inheritedDate)) {
       toast.error("Captura la fecha del anticipo previo (estímala si no la recuerdas).");
       return;
     }
@@ -208,7 +209,7 @@ export function OrderPaymentsSheet({
         amountText,
         note: note.trim() || undefined,
         ...(summary.inheritedPendingCents > 0
-          ? { inherited: { method: inheritedMethod, date: inheritedDate } }
+          ? { inherited: { method: inheritedMethod as "cash" | "transfer", date: inheritedDate } }
           : {}),
       },
       () => {
@@ -374,7 +375,8 @@ export function OrderPaymentsSheet({
               <SelectField
                 label="Método del anticipo"
                 value={inheritedMethod}
-                onChange={(m) => setInheritedMethod(m)}
+                onChange={(m) => setInheritedMethod(m === "cash" || m === "transfer" ? m : "")}
+                placeholder="Selecciona un método"
                 options={[
                   { value: "cash", label: PAYMENT_METHOD_LABELS.cash },
                   { value: "transfer", label: PAYMENT_METHOD_LABELS.transfer },
@@ -384,6 +386,7 @@ export function OrderPaymentsSheet({
                 label="Fecha del anticipo"
                 type="date"
                 value={inheritedDate}
+                max={todayIsoMexicoCity()}
                 onChange={(e) => setInheritedDate(e.target.value)}
               />
             </div>
@@ -511,17 +514,14 @@ export function OrderPaymentsSheet({
             )}
             <Button
               variant="secondary"
-              disabled={dating || !/^\d{4}-\d{2}-\d{2}$/.test(inheritedDate)}
+              disabled={dating || !inheritedMethod || !isValidInheritedDepositDate(inheritedDate)}
               onClick={() => {
+                if (!inheritedMethod || !isValidInheritedDepositDate(inheritedDate)) return;
                 setDating(true);
                 materializeInheritedDeposit(order, { method: inheritedMethod, date: inheritedDate })
                   .then(() => toast.success("Anticipo registrado."))
                   .catch((error: unknown) => {
-                    const code = error && typeof error === "object" && "code" in error ? (error as { code?: string }).code : undefined;
-                    // Rules denials arrive as raw Firestore English — never show that.
-                    toast.error(code === "permission-denied" || !(error instanceof Error) || !error.message
-                      ? "No se pudo registrar el anticipo. Inténtalo de nuevo."
-                      : error.message);
+                    toast.error(paymentOperationErrorMessage(error));
                   })
                   .finally(() => setDating(false));
               }}

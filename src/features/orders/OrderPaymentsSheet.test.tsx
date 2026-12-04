@@ -107,7 +107,7 @@ describe("OrderPaymentsSheet", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeEnabled());
     fireEvent.change(screen.getByLabelText("Monto"), { target: { value: "150" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
-    await waitFor(() => expect(screen.getByText(/No se pudo registrar/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/No se pudo completar la operación/i)).toBeInTheDocument());
     store.registerOrderPayment.mockResolvedValue(undefined);
     fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
     await waitFor(() => expect(store.registerOrderPayment).toHaveBeenCalledTimes(2));
@@ -134,11 +134,15 @@ describe("OrderPaymentsSheet", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Registrar cobro" })).not.toBeDisabled());
     fireEvent.change(screen.getByLabelText("Monto"), { target: { value: "100" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
+    expect(await screen.findByText(/Selecciona el método del anticipo previo/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Método del anticipo/i), { target: { value: "cash" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
     expect(await screen.findByText(/estímala si no la recuerdas/i)).toBeInTheDocument();
     expect(store.registerOrderPayment).not.toHaveBeenCalled();
 
     // Supplying the estimated date lets the payment through, carrying it.
     fireEvent.change(screen.getByLabelText(/Fecha del anticipo/i), { target: { value: "2026-10-20" } });
+    fireEvent.change(screen.getByLabelText(/Método del anticipo/i), { target: { value: "cash" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
     await waitFor(() => expect(store.registerOrderPayment).toHaveBeenCalledTimes(1));
     expect(store.registerOrderPayment).toHaveBeenCalledWith(
@@ -454,6 +458,7 @@ describe("#455 r4 — anticipo sin doble conteo", () => {
     renderSheet(partial);
     await waitFor(() => expect(screen.getByRole("dialog", { name: /^Cobros del pedido/ })).toBeInTheDocument());
     fireEvent.change(screen.getByLabelText("Fecha del anticipo"), { target: { value: "2026-10-31" } });
+    fireEvent.change(screen.getByLabelText("Método del anticipo"), { target: { value: "cash" } });
     fireEvent.change(screen.getByLabelText("Monto"), { target: { value: "2500" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
     await waitFor(() => expect(screen.getByText(/solo lo que falte/i)).toBeInTheDocument());
@@ -483,6 +488,7 @@ describe("#455 r5 — fechar el anticipo total capturado al crear", () => {
     // Sin fecha capturada no se puede registrar: nunca 'sin fecha' en el cierre.
     expect(button).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Fecha del anticipo"), { target: { value: "2026-11-04" } });
+    fireEvent.change(screen.getByLabelText("Método del anticipo"), { target: { value: "cash" } });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     await waitFor(() =>
@@ -493,12 +499,41 @@ describe("#455 r5 — fechar el anticipo total capturado al crear", () => {
     );
   });
 
+  it("exige elegir el método y rechaza fechas futuras antes de materializar el anticipo", async () => {
+    renderSheet(totalAnticipoOrder);
+    const method = await screen.findByLabelText("Método del anticipo") as HTMLSelectElement;
+    const date = await screen.findByLabelText("Fecha del anticipo") as HTMLInputElement;
+    const button = await screen.findByRole("button", { name: "Registrar fecha y método del anticipo" });
+
+    expect(method.value).toBe("");
+    const tomorrow = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    fireEvent.change(date, { target: { value: tomorrow } });
+    expect(date).toHaveAttribute("max");
+    expect(button).toBeDisabled();
+
+    fireEvent.change(date, { target: { value: "2026-11-04" } });
+    expect(button).toBeDisabled();
+    fireEvent.change(method, { target: { value: "transfer" } });
+    expect(button).toBeEnabled();
+  });
+
   it("un fallo del registro se muestra en español sin fingir éxito", async () => {
     store.materializeInheritedDeposit.mockRejectedValue(new Error("El anticipo ya está registrado."));
     renderSheet(totalAnticipoOrder);
     fireEvent.change(await screen.findByLabelText("Fecha del anticipo"), { target: { value: "2026-11-04" } });
+    fireEvent.change(await screen.findByLabelText("Método del anticipo"), { target: { value: "cash" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar fecha y método del anticipo" }));
     await waitFor(() => expect(screen.getByText("El anticipo ya está registrado.")).toBeTruthy());
+  });
+
+  it("explica que una respuesta perdida pudo dejar guardado el movimiento y cómo comprobarlo", async () => {
+    store.materializeInheritedDeposit.mockRejectedValue(Object.assign(new Error("internal [0]"), { code: "functions/internal" }));
+    renderSheet(totalAnticipoOrder);
+    fireEvent.change(await screen.findByLabelText("Fecha del anticipo"), { target: { value: "2026-11-04" } });
+    fireEvent.change(await screen.findByLabelText("Método del anticipo"), { target: { value: "cash" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar fecha y método del anticipo" }));
+    expect(await screen.findByText(/no pudimos confirmar el resultado.*revisa los cobros guardados antes de reintentar/i)).toBeInTheDocument();
+    expect(screen.queryByText("internal [0]")).toBeNull();
   });
 });
 
@@ -550,6 +585,7 @@ describe("#689 anticipo previo parcial en pedido cancelado", () => {
     expect(screen.queryByRole("button", { name: /Registrar ajuste o devolución/i })).toBeNull();
 
     fireEvent.change(screen.getByLabelText("Fecha del anticipo"), { target: { value: "2026-11-02" } });
+    fireEvent.change(screen.getByLabelText("Método del anticipo"), { target: { value: "cash" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar fecha y método del anticipo" }));
     await waitFor(() => expect(store.materializeInheritedDeposit).toHaveBeenCalledWith(
       legacyCancelled,

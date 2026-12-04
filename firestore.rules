@@ -495,6 +495,14 @@ service cloud.firestore {
         || (before.get('orderStatus', before.get('status', '')) != 'cancelled'
           && after.get('orderStatus', after.get('status', '')) != 'cancelled');
     }
+    function inheritedDateNotFuture(dateText) {
+      let parts = dateText.split('-');
+      let receivedDate = timestamp.date(int(parts[0]), int(parts[1]), int(parts[2]));
+      // Mexico City is UTC-6 year round; compare with the business date,
+      // not UTC's date, so late-evening local receipts remain valid.
+      let mexicoToday = (request.time - duration.value(6, 'h')).date();
+      return receivedDate <= mexicoToday;
+    }
         function validReceipt(data, orderId, paymentId) {
       return data.id == paymentId && data.orderId == orderId
         && data.createdBy == request.auth.uid
@@ -520,7 +528,8 @@ service cloud.firestore {
         && cancelledRefundUsesTrustedPath(orderId, data)
         && ((paymentId == 'inherited_deposit' && data.kind == 'payment'
               && data.method in ['cash', 'transfer']
-              && data.date is string && data.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}'))
+              && data.date is string && data.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+              && inheritedDateNotFuture(data.date))
             || (paymentId != 'inherited_deposit'
               && ((data.kind == 'adjustment' && data.amount > 0 && data.method in ['cash', 'transfer', 'unknown'])
                 || (data.kind == 'adjustment' && data.amount < 0
@@ -548,6 +557,7 @@ service cloud.firestore {
       // deposit and keep the deposit plus lastPaymentId untouched.
       let inheritedOnly = inheritedChanged
         && before.get('inheritedDepositMaterialized', false) == false
+        && before.get('paymentsReceivedCents', 0) == 0
         && after.get('lastPaymentId', '') == before.get('lastPaymentId', '')
         && after.get('deposit', 0) == before.get('deposit', 0)
         && validInheritedReceipt(orderId, before, after)

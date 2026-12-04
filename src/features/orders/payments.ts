@@ -193,6 +193,25 @@ function normalizeAdjustmentDate(dateText: string, now: string): string {
   return date;
 }
 
+export function todayIsoMexicoCity(now = new Date()): string {
+  const date = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Mexico_City", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(now);
+  const part = (type: "year" | "month" | "day") => date.find((item) => item.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+function isCalendarDate(date: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const parsed = new Date(`${date}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+}
+
+export function isValidInheritedDepositDate(dateText: string, now = new Date()): boolean {
+  const date = dateText.trim();
+  return isCalendarDate(date) && date <= todayIsoMexicoCity(now);
+}
+
 /**
  * The legacy `deposit` accumulated before per-record payments existed. Its
  * date and method are supplied by the operator when the first payment
@@ -212,7 +231,10 @@ export function inheritedDepositRecord(
   if (input.method !== "cash" && input.method !== "transfer") {
     throw new Error("Selecciona el método del anticipo previo.");
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date ?? "")) {
+  if (!isValidInheritedDepositDate(input.date ?? "", new Date(now))) {
+    if (isCalendarDate(input.date ?? "") && input.date > todayIsoMexicoCity(new Date(now))) {
+      throw new Error("La fecha del anticipo no puede ser futura.");
+    }
     throw new Error("Captura la fecha del anticipo previo (estímala si no la recuerdas).");
   }
   return {
@@ -227,6 +249,21 @@ export function inheritedDepositRecord(
     createdAt: now,
     createdBy: by,
   };
+}
+
+export function paymentOperationErrorMessage(error: unknown): string {
+  const code = error && typeof error === "object" && "code" in error
+    ? String((error as { code?: unknown }).code ?? "") : "";
+  const message = error instanceof Error ? error.message.trim() : "";
+  if (/functions\/(internal|unavailable|deadline-exceeded|unknown|aborted)/i.test(code)
+    || /\b(internal|unavailable|deadline-exceeded|unknown|aborted)\b/i.test(message)) {
+    return "No pudimos confirmar el resultado. Revisa los cobros guardados antes de reintentar.";
+  }
+  if (/permission-denied|unauthenticated|unauthorized/i.test(code)) {
+    return "No tienes permiso para completar esta operación.";
+  }
+  if (message && !/^(permission-denied|unauthenticated|internal|unknown|unavailable)(\b|\s*\[)/i.test(message)) return message;
+  return "No se pudo completar la operación. Revisa los cobros guardados antes de reintentar.";
 }
 
 /** Σ signed cents over records; corrupt amounts contribute 0 (never NaN). */

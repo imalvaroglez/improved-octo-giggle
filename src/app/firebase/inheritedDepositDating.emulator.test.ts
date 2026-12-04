@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 
 const holder = vi.hoisted(() => ({ db: null as any }));
 vi.mock("./config", () => ({ getFirebase: () => ({ db: holder.db }) }));
-import { materializeInheritedDepositTx } from "./firestoreData";
+import { materializeInheritedDepositTx, registerOrderPaymentTx } from "./firestoreData";
 
 let env: RulesTestEnvironment;
 
@@ -36,6 +36,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#455 r5 — materializar 
       await setDoc(doc(ctx.firestore(), "orders/date-o1"), orderDoc());
       await setDoc(doc(ctx.firestore(), "orders/date-o2"), orderDoc());
       await setDoc(doc(ctx.firestore(), "orders/date-o3"), orderDoc());
+      await setDoc(doc(ctx.firestore(), "orders/date-o5"), orderDoc());
       // o4: a forged dating write against an order that ALREADY has cobros.
       await setDoc(doc(ctx.firestore(), "orders/date-o4"), orderDoc({ paymentsReceivedCents: 10000, paymentsRevision: 1, lastPaymentId: "pay1" }));
       await setDoc(doc(ctx.firestore(), "orders/date-o4/payments/pay1"), { id: "pay1", orderId: "date-o4", storeId: "date-store", kind: "payment", method: "cash", date: "2026-11-06", amount: 100, amountCents: 10000, createdAt: "2026-11-06T10:00:00.000Z", createdBy: "date-owner" });
@@ -69,10 +70,42 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#455 r5 — materializar 
     ).rejects.toThrow(/Captura la fecha del anticipo/i);
   });
 
+  it("rechaza por transacción y por reglas SDK una fecha de anticipo futura sin efectos parciales", async () => {
+    const future = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    await expect(materializeInheritedDepositTx({
+      orderId: "date-o5", storeId: "date-store", input: { method: "cash", date: future }, by: "date-owner",
+    })).rejects.toThrow(/fecha del anticipo no puede ser futura/i);
+    expect((await getDoc(doc(holder.db, "orders/date-o5"))).data()?.inheritedDepositMaterialized).toBeUndefined();
+
+    await expect(runTransaction(holder.db, async (tx) => {
+      const orderRef = doc(holder.db as any, "orders/date-o5");
+      tx.set(doc(holder.db as any, "orders/date-o5/payments/inherited_deposit"), {
+        id: "inherited_deposit", orderId: "date-o5", storeId: "date-store",
+        date: future, method: "cash", kind: "payment", amount: 300, amountCents: 30000,
+        note: "Anticipo previo: fecha y método estimados por la operadora.",
+        createdAt: new Date().toISOString(), createdBy: "date-owner",
+      });
+      tx.update(orderRef, { paymentsReceivedCents: 30000, inheritedDepositMaterialized: true, paymentsRevision: 1, updatedAt: new Date().toISOString() });
+    })).rejects.toThrow(/PERMISSION/i);
+    expect((await getDoc(doc(holder.db, "orders/date-o5/payments/inherited_deposit"))).exists()).toBe(false);
+  });
+
   it("con cobros previos la vía es el siguiente cobro, no esta escritura", async () => {
     await expect(
       materializeInheritedDepositTx({ orderId: "date-o4", storeId: "date-store", input: { method: "cash", date: "2026-11-05" }, by: "date-owner" })
     ).rejects.toThrow(/junto con el siguiente cobro/i);
+  });
+
+  it("el siguiente cobro sí materializa el anticipo heredado junto con la evidencia nueva", async () => {
+    const result = await registerOrderPaymentTx({
+      id: "pay2", orderId: "date-o4", storeId: "date-store", date: "2026-11-07",
+      method: "cash", kind: "payment", amount: 50, amountCents: 5000,
+      createdAt: "2026-11-07T10:00:00.000Z", createdBy: "date-owner",
+    }, { method: "transfer", date: "2026-11-05" });
+    expect(result.order.paymentsReceivedCents).toBe(45000);
+    expect(result.order.inheritedDepositMaterialized).toBe(true);
+    expect((await getDoc(doc(holder.db, "orders/date-o4/payments/inherited_deposit"))).data())
+      .toMatchObject({ amountCents: 30000, method: "transfer", date: "2026-11-05" });
   });
 
   it("por SDK directo: la forma exacta del helper pasa; las variantes forjadas no", async () => {

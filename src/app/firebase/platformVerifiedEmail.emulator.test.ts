@@ -66,6 +66,11 @@ const FAMILIES: Array<{ label: string; call: string; data: Record<string, unknow
     call: "savePointIdentity",
     data: { action: "create", storeId: STORE, pointId: POINT, name: "Mostrador seis diez" },
   },
+  {
+    label: "refundCancelledOrder",
+    call: "refundCancelledOrder",
+    data: { storeId: STORE, orderId: "refund-order-610", paymentId: "refund-610", amountCents: 100, method: "cash", date: new Date().toISOString().slice(0, 10), note: "Prueba de autorización" },
+  },
 ];
 
 let env: RulesTestEnvironment;
@@ -94,6 +99,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#610 callables de confian
     await env.withSecurityRulesDisabled(async (ctx) => {
       const fs = ctx.firestore();
       await fs.collection("adminStores").doc(STORE).set({ ownerUid: "otra-persona", memberUids: ["otra-persona"] });
+      await fs.collection("orders").doc("refund-order-610").set({
+        storeId: STORE, orderStatus: "cancelled", paymentsReceivedCents: 10000,
+        creditConsumedCents: 0, paymentsRevision: 0, incidents: [],
+      });
     });
     app = initializeApp(
       { projectId: "store-os-dev", apiKey: "demo-api-key", authDomain: "store-os-dev.firebaseapp.com" },
@@ -140,6 +149,31 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#610 callables de confian
       expect(String((error as { message?: string } | null)?.message ?? ""), family.label)
         .not.toContain("No tienes acceso a esta tienda");
     }
+  });
+
+  it("reconoce aliases Gmail canonizados como super_admin en la callable de devolución", async () => {
+    const aliasApp = initializeApp(
+      { projectId: "store-os-dev", apiKey: "demo-api-key", authDomain: "store-os-dev.firebaseapp.com" },
+      `plat-610-alias-${Date.now()}`
+    );
+    const aliasAuth = getAuth(aliasApp);
+    connectAuthEmulator(aliasAuth, `http://${AUTH_HOST}`, { disableWarnings: true });
+    connectFunctionsEmulator(getFunctions(aliasApp, "us-east1"), FN_HOST, Number(FN_PORT));
+    const email = "i.malvaroglez@googlemail.com";
+    const credential = await createUserWithEmailAndPassword(aliasAuth, email, "platform-alias-610");
+    const adminApp = getApps().find((a) => a.name === "plat-610-admin") ??
+      initAdminApp({ projectId: "store-os-dev" }, "plat-610-admin");
+    await getAdminAuth(adminApp).updateUser(credential.user.uid, { emailVerified: true });
+    await signInWithEmailAndPassword(aliasAuth, email, "platform-alias-610");
+
+    const refundFamily = FAMILIES.find((family) => family.call === "refundCancelledOrder")!;
+    const error = await httpsCallable(getFunctions(aliasApp, "us-east1"), "refundCancelledOrder")({
+      ...refundFamily.data, paymentId: "refund-alias-610",
+    })
+      .then(() => null, (value: { code?: string }) => value);
+
+    expect(error).toBeNull();
+    await deleteApp(aliasApp);
   });
 
   it("una dueña con sesión normal sigue operando su tienda (regresión de member/owner)", async () => {

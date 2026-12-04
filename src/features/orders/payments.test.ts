@@ -10,8 +10,10 @@ import {
   orderMoneyAfterPayments,
   orderPaymentsFor,
   paymentSummary,
+  paymentOperationErrorMessage,
   paymentsCents,
   signedAmountCents,
+  todayIsoMexicoCity,
 } from "./payments";
 import type { Order, OrderPayment } from "../../types";
 import { orderTotals } from "../../lib/orders";
@@ -355,6 +357,19 @@ describe("inherited deposit (decision i)", () => {
     expect(() => inheritedDepositRecord("o1", "s1", 400, "u1", { method: "cash", date: "20-10-2026" })).toThrow(/fecha del anticipo/i);
   });
 
+  it("rejects a future effective date for an already received inherited deposit", () => {
+    expect(() => inheritedDepositRecord(
+      "o1", "s1", 400, "u1", { method: "cash", date: "2026-11-03" }, "2026-11-02T12:00:00.000Z"
+    )).toThrow(/fecha del anticipo no puede ser futura/i);
+  });
+
+  it("uses Mexico City calendar date for the future-date boundary", () => {
+    expect(todayIsoMexicoCity(new Date("2026-12-05T05:30:00.000Z"))).toBe("2026-12-04");
+    expect(() => inheritedDepositRecord(
+      "o1", "s1", 400, "u1", { method: "cash", date: "2026-99-99" }, "2026-11-02T12:00:00.000Z"
+    )).toThrow(/Captura la fecha del anticipo/i);
+  });
+
   it("returns null for a zero deposit so nothing phantom is registered", () => {
     expect(inheritedDepositRecord("o1", "s1", 0, "u1", { method: "cash", date: "2026-10-20" })).toBeNull();
   });
@@ -371,6 +386,23 @@ describe("inherited deposit (decision i)", () => {
     const summary = paymentSummary(order({ deposit: 400 }), [inherited, more]);
     expect(summary.inheritedPendingCents).toBe(0);
     expect(summary.receivedCents).toBe(50000); // 400 inherited + 100, not 900
+  });
+});
+
+describe("mensajes de error de movimientos de dinero", () => {
+  it("traduce una respuesta perdida a una comprobación del historial antes de reintentar", () => {
+    const error = Object.assign(new Error("internal [0]"), { code: "functions/internal" });
+    expect(paymentOperationErrorMessage(error)).toMatch(/No pudimos confirmar el resultado.*revisa los cobros guardados antes de reintentar/i);
+  });
+
+  it("conserva los errores de negocio claros que ya orientan a la operadora", () => {
+    expect(paymentOperationErrorMessage(new Error("La fecha del anticipo no puede ser futura.")))
+      .toBe("La fecha del anticipo no puede ser futura.");
+  });
+
+  it("traduce una denegación sin filtrar el mensaje técnico del SDK", () => {
+    const error = Object.assign(new Error("PERMISSION_DENIED [7]"), { code: "functions/permission-denied" });
+    expect(paymentOperationErrorMessage(error)).toBe("No tienes permiso para completar esta operación.");
   });
 });
 

@@ -1567,6 +1567,9 @@ export async function materializeInheritedDepositTx(params: {
     if (typeof previousReceivedCents !== "number" || !Number.isSafeInteger(previousReceivedCents) || previousReceivedCents < 0) {
       throw new Error("Los cobros del pedido no tienen una precisión válida. Revisa el pedido antes de continuar.");
     }
+    if (previousReceivedCents > 0) {
+      throw new Error("El anticipo pendiente debe registrarse junto con el siguiente cobro.");
+    }
     const inheritedRef = doc(db, "orders", orderId, "payments", INHERITED_DEPOSIT_PAYMENT_ID);
     const inheritedSnap = await tx.get(inheritedRef);
     if (inheritedSnap.exists()) throw new Error("El anticipo ya está registrado.");
