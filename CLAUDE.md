@@ -86,6 +86,12 @@ Para validar la interfaz, las rutas y el flujo público usa el build de producci
 - El panel administrativo requiere una sesión de Firebase Auth y guarda sus datos en Firestore. Si Auth o Firebase fallan, se muestra un error; nunca se abre un almacén local.
 - La erradicación de la persistencia administrativa local (Fase B) ya está integrada (PR #111); su spec y criterios viven en `docs/superpowers/specs/2026-10-30-eradicate-local-mode-design.md`.
 
+## Registros confirmados y correcciones auditables
+
+- Los registros operativos confirmados se corrigen mediante operaciones auditables vinculadas al original, no destruyendo ni reescribiendo sus hechos históricos. La regla aplica a compras, pedidos, inventario, puntos de venta, cobros y cierres mensuales.
+- Una corrección conserva motivo, responsable, fechas efectiva y de registro, vínculo al original y diferencias exactas. Las proyecciones pueden actualizarse sólo atómicamente con la evidencia correctiva, con permisos, aislamiento por tienda, idempotencia y conservación de existencias e importes.
+- Esta regla no autoriza por sí sola una corrección ni define elegibilidad, dinero, existencias o permisos; cada dominio conserva sus políticas y compuertas. Contrato técnico: `docs/ARCHITECTURE.md`, sección «Registros confirmados y correcciones auditables».
+
 ## Arquitectura (lo esencial)
 
 - **Auth + roles:** `src/app/firebase/`. Email/password + Google; `super_admin` solo por los correos de plataforma (`admin@store.os`, `imalvaroglez@gmail.com`); los demás `member`. Las rutas administrativas requieren sesión; las rutas públicas del catálogo no.
