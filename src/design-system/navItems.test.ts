@@ -142,5 +142,8 @@ describe("mobileSections (#582): barra móvil de cinco destinos", () => {
     expect(mobileSectionIdForTab("productos_cierre")).toBe("administracion");
     expect(mobileSectionIdForTab("usuarios")).toBe("administracion");
     expect(mobileSectionIdForTab("inicio")).toBe("inicio");
+    expect(mobileSectionIdForTab("tienda")).toBe("inicio");
+    expect(mobileSectionIdForTab("productos_diagnostico")).toBeNull();
+    expect(mobileSectionIdForTab("productos_simulador_contribucion")).toBeNull();
   });
 });
