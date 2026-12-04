@@ -400,7 +400,7 @@ describe("OrderCard — pedido convertido a punto de venta (#524)", () => {
     expect(screen.getByRole("button", { name: /Cobros/ })).toBeTruthy();
   });
 
-  it("#563: sin registros, «Incidencia» y «Empaques» desaparecen; con registros, quedan para consultar", () => {
+  it("#563 r3: sin registros, «Empaques» desaparece pero «Incidencia» queda como consulta que orienta; con registros, queda con conteo", () => {
     const base: Order = { ...order, orderStatus: "confirmed", convertedToPointId: "store_olivia__mostrador" };
     // La tienda tiene materiales: la ausencia del botón es por el pedido
     // convertido sin registros, no por falta de configuración.
@@ -409,7 +409,13 @@ describe("OrderCard — pedido convertido a punto de venta (#524)", () => {
     activeStore.packaging = { materials: [{ id: "m1", name: "Bolsa de tela", units: 1, supplyExpenseId: "e_sup" }] } as never;
     state.expenses = [{ id: "e_sup", storeId: base.storeId, supply: { consumptions: [] } } as never];
     const clean = render(<ToastProvider><OrderCard order={base} onEdit={() => {}} /></ToastProvider>);
-    expect(screen.queryByRole("button", { name: /^Incidencia/ })).toBeNull();
+    // r3: la entrada de consulta SIEMPRE está en el convertido — sin ella, la
+    // orientación de la hoja es código inalcanzable (hallazgo de la misión).
+    expect(screen.getByRole("button", { name: /^Incidencia$/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Incidencia$/ }));
+    expect(screen.getByText(/ya es historial/i)).toBeInTheDocument();
+    expect(screen.getByText(/Puntos de venta/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Registrar problema" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Empaques" })).toBeNull();
     // Cobros (evidencia legible) y detalle siguen.
     expect(screen.getByRole("button", { name: /Cobros/ })).toBeTruthy();

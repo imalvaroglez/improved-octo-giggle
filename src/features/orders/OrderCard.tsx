@@ -305,10 +305,14 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
         {(order.deliveries ?? []).length > 0 && status !== "cancelled" && (
           <Button variant="ghost" onClick={() => setDeliveryOpen(true)}>Entregas</Button>
         )}
-        {(status !== "cancelled" || (order.incidents?.length ?? 0) > 0)
-          && (!order.convertedToPointId || (order.incidents?.length ?? 0) > 0) && (
+        {/* #563 r3 (misión de operadora): on a converted order «Incidencia»
+            stays reachable EVEN with nothing registered — when a clienta
+            reports a problem, that sheet is where Fer learns the order is
+            history and where the management continues (Puntos de venta /
+            corte). Hiding it left the orientation unreachable. */}
+        {status !== "cancelled" || (order.incidents?.length ?? 0) > 0 ? (
           <Button variant="ghost" onClick={() => setIncidentOpen(true)}>Incidencia{(order.incidents?.length ?? 0) > 0 ? ` (${order.incidents!.length})` : ""}</Button>
-        )}
+        ) : null}
       </div>
       {/* #369: a cancelled order admits no new cobros — hide the charge row;
           the Cobros sheet stays reachable as read-only evidence. */}
