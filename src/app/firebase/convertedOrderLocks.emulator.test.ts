@@ -5,7 +5,7 @@
 // after all the rejected attempts the order document is byte-for-byte itself.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { connectFirestoreEmulator, deleteDoc, deleteField, doc, getDoc, initializeFirestore, setDoc, updateDoc } from "firebase/firestore";
+import { connectFirestoreEmulator, deleteDoc, deleteField, doc, getDoc, initializeFirestore, setDoc, updateDoc, writeBatch } from "firebase/firestore";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { readFileSync } from "node:fs";
 import type { Order, OrderDelivery, OrderIncident, OrderPayment } from "../../types";
@@ -92,6 +92,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("candados del pedido conve
         createdAt: NOW, updatedAt: NOW,
       });
       await setDoc(doc(fs, `points/${POINT}`), { id: POINT, storeId: STORE, name: "Mostrador", active: true, createdAt: NOW, updatedAt: NOW });
+      // Un pedido borrador de la misma tienda: escritura VÁLIDA para el lote mixto.
+      await setDoc(doc(fs, "orders/c563-draft"), {
+        id: "c563-draft", storeId: STORE, customerId: "c563-clienta",
+        items: [{ lineId: "L1", productId: "c563-p1", productName: "Anillo", quantity: 1, unitPrice: 100, subtotal: 100 }],
+        deposit: 0, orderStatus: "asked", paymentStatus: "unpaid", revision: 1,
+        createdAt: NOW, updatedAt: NOW,
+      });
       // Gasto y suministro para las vías de empaques.
       await setDoc(doc(fs, "expenses/c563-exp"), {
         id: "c563-exp", storeId: STORE, description: "Bolsas", amount: 100, createdAt: NOW, updatedAt: NOW,
@@ -212,6 +219,44 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("candados del pedido conve
     expect(after.incidents).toHaveLength(1);
     expect(after.saleExpenses ?? []).toHaveLength(0);
     expect("paymentsReceivedCents" in after).toBe(false);
+  });
+
+  describe("escrituras en LOTE (batch): el cerrojo es atómico, sin efectos parciales", () => {
+    it("un lote que toca el pedido convertido se rechaza completo, incluso mezclando una escritura válida de otra orden", async () => {
+      const fs2 = env.authenticatedContext("c563-user").firestore();
+      const before = await savedDoc();
+      const batch = writeBatch(fs2);
+      // Escritura VÁLIDA por sí sola (borrador de la misma tienda)…
+      batch.update(doc(fs2, "orders/c563-draft"), { notes: "lote" });
+      // …mezclada con la escritura prohibida sobre el histórico: quitar el
+      // vínculo con el punto (el territorio del callable según las reglas).
+      batch.update(doc(fs2, `orders/${ORDER}`), { convertedToPointId: deleteField() });
+      await expect(batch.commit()).rejects.toThrow(/permission/i);
+      // Atomicidad: NINGUNA de las dos aterrizó.
+      const draft = (await getDoc(doc(fs2, "orders/c563-draft"))).data()!;
+      expect(draft.notes ?? null).toBeNull();
+      const after = await savedDoc();
+      expect(after.orderStatus).toBe(before.orderStatus);
+      expect(after).toEqual(before);
+    });
+
+    it("un lote de borrado (convertido + borrador ajeno) se rechaza completo", async () => {
+      const fs2 = env.authenticatedContext("c563-user").firestore();
+      const batch = writeBatch(fs2);
+      batch.delete(doc(fs2, `orders/${ORDER}`));
+      batch.delete(doc(fs2, "orders/c563-draft"));
+      await expect(batch.commit()).rejects.toThrow(/permission/i);
+      expect((await getDoc(doc(fs2, `orders/${ORDER}`))).exists()).toBe(true);
+      expect((await getDoc(doc(fs2, "orders/c563-draft"))).exists()).toBe(true);
+    });
+
+    it("un lote enteramente válido (dos borradores) SÍ pasa: el cerrojo no rompe lotes legítimos", async () => {
+      const fs2 = env.authenticatedContext("c563-user").firestore();
+      const batch = writeBatch(fs2);
+      batch.update(doc(fs2, "orders/c563-draft"), { notes: "lote legítimo" });
+      await expect(batch.commit()).resolves.toBeUndefined();
+      expect((await getDoc(doc(fs2, "orders/c563-draft"))).data()!.notes).toBe("lote legítimo");
+    });
   });
 
   describe("reglas: convertedToPointId es territorio del callable", () => {

@@ -157,9 +157,14 @@ export function IncidentSheet({ order, open, onClose }: { order: Order; open: bo
           </Button>
         </Card>
         )}
-        {order.convertedToPointId && incidents.length === 0 && (
+        {/* #563 r2 (dictamen UX de Testing): con el pedido convertido la hoja
+            es consulta — debe DECIRLO y orientar el siguiente paso, también
+            cuando ya hay incidencias registradas (no sólo cuando está vacía). */}
+        {order.convertedToPointId && (
           <p className="text-sm text-on-surface-soft">
-            Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.
+            Este pedido ya es historial: se convirtió en surtido de un punto de venta. Lo que ves aquí es
+            consulta; la mercancía, su dinero y las soluciones nuevas se administran en Puntos de venta,
+            con el corte del punto.
           </p>
         )}
       </div>
