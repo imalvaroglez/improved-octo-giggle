@@ -45,7 +45,7 @@ export function OrderViewScreen({ orderId }: { orderId: string }) {
       {/* Same card, same rules, same sheets as Pedidos: no duplicated form
           logic (the issue forbids re-implementing the editor). */}
       <div className="mx-auto max-w-5xl">
-        <OrderCard order={order} onEdit={editOrder} />
+        <OrderCard order={order} onEdit={editOrder} showEditAction={false} />
       </div>
     </Screen>
   );
