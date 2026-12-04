@@ -48,9 +48,10 @@ describe("PriceDiagnosticsScreen (#335)", () => {
     expect(screen.getByText(/Evidencia insuficiente/)).toBeTruthy();
   });
 
-  it("análisis por periodo NO disponible hasta #333, con nota explícita", () => {
+  it("explica en lenguaje cotidiano que aún no puede analizar por periodo", () => {
     render(<ToastProvider><PriceDiagnosticsScreen /></ToastProvider>);
-    expect(screen.getByText(/#333/)).toBeTruthy();
+    expect(screen.getByText(/estará disponible cuando se registren esas fechas/i)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/#333|fecha efectiva/i);
   });
 
   it("el nivel se elige y la categoría filtra sin mezclar muestras", () => {
