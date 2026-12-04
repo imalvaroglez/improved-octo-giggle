@@ -75,7 +75,9 @@ import {
   loadCardPayments,
   saveCardPayment,
   convertOrderToFirstSurtidoTx,
+  updatePointCommission as updatePointCommissionTx,
 } from "./firebase/firestoreData";
+import type { CommissionFraction } from "../lib/pointCutCommission";
 import { effectiveOrderStatus, migrateOrder, paymentStatusForOrder } from "../lib/orders";
 import { deliveryWithBalanceBlocked, sameInstallmentPlan, uncoveredBalanceCents } from "../features/orders/installments";
 import {
@@ -478,6 +480,9 @@ type StoreContextValue = {
   /** #524: create/update a point of sale (config doc, client-writable). */
   savePoint: (point: PointOfSale) => Promise<void>;
   renamePoint: (input: PointRename) => Promise<boolean>;
+  /** #599: edit the point's SUGGESTED commission — prospective only; the
+   * saved point is applied at once. */
+  updatePointCommission: (point: PointOfSale, commission: CommissionFraction) => Promise<void>;
   /** #524: convert a confirmed order into a point's first surtido (trusted
    * callable; idempotent per intentId). */
   convertOrderToFirstSurtido: (params: { storeId: string; pointId: string; orderId: string; physicalDate: string; intentId: string }) => Promise<ConvertOrderResult>;
@@ -1790,6 +1795,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!point) return false;
       dispatch({ type: "UPSERT_POINT", point });
       return true;
+    },
+    updatePointCommission: async (point, commission) => {
+      requireAuthenticatedUser();
+      const saved = await updatePointCommissionTx(point, commission);
+      dispatch({ type: "UPSERT_POINT", point: saved });
     },
     convertOrderToFirstSurtido: async (params) => {
       requireAuthenticatedUser();

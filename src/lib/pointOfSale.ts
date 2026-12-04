@@ -1,4 +1,5 @@
 import type { Order, PointEntry, Product } from "../types";
+import { commissionCentsOf, type CommissionRate } from "./pointCutCommission";
 import { orderAmountCents } from "./orderMoney";
 import { orderItems } from "./orders";
 import { isVariantProduct } from "./variants";
@@ -362,7 +363,7 @@ export type CorteLineAllocation = { lineIndex: number; allocations: CorteAllocat
 export type CorteTotals = {
   /** Σ sold × marked price, cents. */
   grossSaleCents: number;
-  /** Rounded ONCE to the cent over the gross sale (#524). */
+  /** Exact-decimal rate over the gross, rounded ONCE half up (#524, #599). */
   commissionCents: number;
   /** gross − commission: what the point owes the store. */
   netCents: number;
@@ -418,7 +419,9 @@ export function stockTooLarge(distinctProducts: number, newEntries: number): boo
  * Plan a corte (#524): which entries the SALES consume (FIFO, oldest first,
  * restricted to the chosen marked price), then which entries the WRITE-OFFS
  * consume (FIFO over whatever remains, any price — a loss is cost, not
- * revenue). Totals in exact cents; commission rounds ONCE. A missing cost
+ * revenue). Totals in exact cents; commission is the rate's exact decimal
+ * over the gross, rounded ONCE half up (#599 — historic stored rates keep
+ * their reading; see commissionCentsOf). A missing cost
  * leaves its figure null and counts pending units — never zero, never
  * invented. Insufficient stock produces errors naming the line and voids the
  * allocations; the caller does not write anything on errors.
@@ -427,7 +430,7 @@ export function planCorte(
   entries: Array<Pick<PointEntry, "id" | "entryDate" | "productId" | "quantity" | "consumedQty" | "markedPriceCents" | "unitCostCents"> & { variantId?: string; createdAt?: string }>,
   lines: CorteLineInput[],
   writeOffs: CorteWriteOffInput[],
-  commissionRate: number,
+  commissionRate: CommissionRate,
   effectiveDate?: string
 ): CortePlan {
   const errors: string[] = [];
@@ -532,7 +535,7 @@ export function planCorte(
 
   const soldCost = costOf(soldFlat);
   const writeOffCost = costOf(writeOffFlat);
-  const commissionCents = Math.round(grossSaleCents * commissionRate);
+  const commissionCents = commissionCentsOf(grossSaleCents, commissionRate);
   const netCents = grossSaleCents - commissionCents;
   const costComplete = !soldCost.unknown && !writeOffCost.unknown;
 
