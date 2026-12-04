@@ -34,6 +34,12 @@ Asignación vigente: **Codex en Development; ZCode en Testing independiente; ZCo
 - El candidato de `main` pasa CI completo (`build-test` y `rules-and-e2e`), paridad de reglas y release guard (versión y notas). GitHub Actions publica el candidato autorizado. Verifica la versión y el SHA de la publicación con la evidencia de la ejecución antes de registrar el release, mover la issue a **Done** y cerrarla. Usa la [ventana de liberación](docs/runbook-release-window.md) y la [plantilla para Fer](docs/releases/notas-para-fer.md). El trabajo operativo cierra con el entregable verificado.
 - Conserva la [excepción Sev-1](docs/runbook-sev1-hotfix.md) bajo su autorización expresa. Un merge, un despacho o un CI verde por sí solo no prueban una publicación.
 
+## Referencias y cierre de historias
+
+- Los PRs enlazan historias con `Refs #N`. El workflow «PR guards» bloquea referencias de autocierre (`Closes`/`Fixes`/`Resolves` y variantes) en título, cuerpo y mensajes de commit, indicando la corrección que conserva el vínculo. Un entregable operativo verificado puede llevar la etiqueta `cierre-directo` para no bloquear.
+- Integrar un PR no publica ni cierra la historia. Preview puede registrar la verificación del SHA probado; sólo Release mueve a Done y cierra al acreditar alcance, criterios, versión y SHA servidos por producción. Una publicación parcial mantiene las historias abiertas.
+- Reconciliación: `node scripts/list-auto-closed.mjs --repo imalvaroglez/store-os --since AAAA-MM-DD` lista historias cerradas por referencia sin release que sirva su merge; se corrigen reabriendo, devolviendo la tarjeta a su columna y comentando la causa citando el PR, sin perder trazabilidad.
+
 ## Límites permanentes
 
 - Auth + Firestore en toda operación administrativa. `localStorage` conserva preferencias, carrito público y borradores autenticados. Respeta aislamiento por tienda, seguridad, privacidad, integridad de dinero e inventario y cero costos.
