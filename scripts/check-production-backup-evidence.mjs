@@ -121,6 +121,10 @@ export function evaluateEvidence(raw, { candidateSha, releaseWindow, runId, runA
 }
 
 function main() {
+  const candidateSha = process.env.STOREOS_CANDIDATE_SHA ?? process.env.GITHUB_SHA;
+  const releaseWindow = process.env.STOREOS_RELEASE_WINDOW;
+  const runId = process.env.GITHUB_RUN_ID;
+  const runAttempt = process.env.GITHUB_RUN_ATTEMPT;
   let evidence;
   try {
     const path = process.env.STOREOS_BACKUP_EVIDENCE_PATH;
@@ -128,17 +132,16 @@ function main() {
     if (!encoded) throw new Error("falta STOREOS_BACKUP_EVIDENCE_JSON o STOREOS_BACKUP_EVIDENCE_PATH");
     evidence = JSON.parse(encoded);
   } catch (error) {
-    console.error(`BLOQUEADO: no se pudo leer evidencia de respaldo: ${error.message}`);
+    console.error(`BLOQUEADO antes de mutación productiva (SHA=${candidateSha ?? "ausente"}; ventana=${releaseWindow ?? "ausente"}; run_id=${runId ?? "ausente"}; run_attempt=${runAttempt ?? "ausente"}):`);
+    console.error("- evidencia JSON ausente o ilegible. Responsable: custodio independiente de respaldos: validar el archivo/secret y emitir un comprobante íntegro; Release owner: mantener la corrida bloqueada hasta corregirlo.");
     process.exitCode = 1;
     return;
   }
-  const candidateSha = process.env.STOREOS_CANDIDATE_SHA ?? process.env.GITHUB_SHA;
-  const releaseWindow = process.env.STOREOS_RELEASE_WINDOW;
   const result = evaluateEvidence(evidence, {
     candidateSha,
     releaseWindow,
-    runId: process.env.GITHUB_RUN_ID,
-    runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+    runId,
+    runAttempt,
     publicKey: process.env.STOREOS_BACKUP_EVIDENCE_PUBLIC_KEY,
     poPublicKey: process.env.STOREOS_PO_EXCEPTION_PUBLIC_KEY,
   });

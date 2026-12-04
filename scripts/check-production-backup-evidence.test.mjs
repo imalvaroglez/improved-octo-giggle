@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { evaluateEvidence } from "./check-production-backup-evidence.mjs";
 
 const now = Date.parse("2026-12-04T18:00:00.000Z");
@@ -123,4 +124,23 @@ test("exceptions are component-scoped and malformed exception lists fail closed"
 
   evidence.exceptions = { component: "storage" };
   assert.ok(evaluateEvidence(signed(evidence), context()).reasons.includes("lista de excepciones inválida"));
+});
+
+test("missing evidence CLI output names release identity and the responsible next action", () => {
+  const result = spawnSync(process.execPath, [new URL("./check-production-backup-evidence.mjs", import.meta.url).pathname], {
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH,
+      GITHUB_SHA: sha,
+      GITHUB_RUN_ID: "12345",
+      GITHUB_RUN_ATTEMPT: "2",
+      STOREOS_RELEASE_WINDOW: `2026-12-04:${sha}`,
+    },
+  });
+  const output = result.stderr;
+  assert.equal(result.status, 1);
+  assert.match(output, new RegExp(`SHA=${sha}`));
+  assert.match(output, /run_id=12345; run_attempt=2/);
+  assert.match(output, /Responsable:/);
+  assert.match(output, /custodio independiente/i);
 });
