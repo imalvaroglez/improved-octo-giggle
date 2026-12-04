@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   state: { orders: [], expenses: [], customers: [], purchases: [] as never[], pointOperations: [] as never[] },
   activeStore: { id: "s1", name: "Tienda", type: "inventory_tiered", ownerUid: "u_owner" },
   draftOwnerId: "u_owner",
+  stateStatus: "ready" as "ready" | "loading" | "error",
   loadClosesForStore: vi.fn(),
   loadProfitDistributions: vi.fn(),
   authorizeProfitDistribution: vi.fn(),
@@ -22,10 +23,10 @@ const mocks = vi.hoisted(() => ({
   purchases: [],
   expenses: [],
   pointOperations: [],
-  financial: { status: "idle", activatedAt: undefined as string | undefined, cardPayments: [] as never[] } as { status: "idle" | "loading" | "ready" | "error"; activatedAt?: string; cardPayments: never[] },
+  financial: { status: "ready", activatedAt: "2026-01-01T00:00:00.000Z", cardPayments: [] as never[] } as { status: "idle" | "loading" | "ready" | "error"; activatedAt?: string; cardPayments: never[] },
   loadFinancialPosition: vi.fn(async () => {}),
 }));
-vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ ...mocks, stateStatus: "ready" }) }));
+vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ ...mocks, stateStatus: mocks.stateStatus }) }));
 vi.mock("../../app/firebase/firestoreData", () => ({
   loadClosesForStore: mocks.loadClosesForStore,
   loadProfitDistributions: mocks.loadProfitDistributions,
@@ -61,8 +62,8 @@ describe("ProfitDistributionScreen (#459 reparto real)", () => {
     await waitFor(() => expect(screen.getByText(/Cerrado · v1/i)).toBeTruthy());
     expect(screen.getAllByText(/\$3,000\.00/).length).toBeGreaterThanOrEqual(1); // utilidad del snapshot (resumen y hint)
     expect(screen.getByText(/Máximo por resultados pendiente/i)).toBeTruthy();
-    // Liquidez desconocida: nunca caja disponible afirmada.
-    expect(screen.getByText(/Liquidez y obligaciones: no confirmadas/i)).toBeTruthy();
+    // Las lecturas válidas vacías confirman cero; no representan evidencia desconocida.
+    expect(await screen.findByText(/Caja registrada/i)).toBeTruthy();
   });
 
   it("la dueña autoriza $400 sobre $3,000 → $200/$120/$80 y $2,600 remanente; con confirmación explícita", async () => {
@@ -193,7 +194,7 @@ describe("#632 r2 — liquidez y obligaciones visibles en el reparto", () => {
     mocks.loadCloseReconciliations.mockReset().mockResolvedValue([]);
     mocks.state.purchases = [];
     mocks.state.pointOperations = [];
-    mocks.financial = { status: "idle", cardPayments: [] };
+    mocks.financial = { status: "ready", activatedAt: "2026-01-01T00:00:00.000Z", cardPayments: [] };
     mocks.payments = [];
   });
 
@@ -273,5 +274,32 @@ describe("#632 r2 — liquidez y obligaciones visibles en el reparto", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/no se pudo cargar el historial de repartos/i);
     expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
+  });
+
+  it("bloquea abrir el reparto si falla solo una lectura financiera indispensable", async () => {
+    mocks.loadCloseReconciliations.mockRejectedValueOnce(new Error("offline"));
+
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no se pudo verificar la disponibilidad/i);
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
+    expect(mocks.authorizeProfitDistribution).not.toHaveBeenCalled();
+  });
+
+  it("vuelve a leer compromisos y conciliaciones al confirmar; si falla no escribe el reparto", async () => {
+    mocks.loadStoreProfitDistributions.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("offline"));
+    mocks.loadCloseReconciliations.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("offline"));
+
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: /Revisar y autorizar/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Autorizar" }));
+
+    expect(await screen.findByText(/no se pudo verificar la disponibilidad\. No se autorizó el reparto/i)).toBeTruthy();
+    expect(mocks.loadStoreProfitDistributions).toHaveBeenCalledTimes(2);
+    expect(mocks.loadCloseReconciliations).toHaveBeenCalledTimes(2);
+    expect(mocks.authorizeProfitDistribution).not.toHaveBeenCalled();
   });
 });
