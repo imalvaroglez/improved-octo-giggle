@@ -17,7 +17,7 @@ const test = base.extend<{ sharedPage: Page }>({
 });
 
 test.beforeAll(async ({ browser }) => {
-  const ctx = await browser.newContext();
+  const ctx = await browser.newContext({ hasTouch: true });
   sharedPage = await ctx.newPage();
   await loginAsFirstAdmin(sharedPage);
 });
@@ -46,7 +46,8 @@ for (const width of [320, 390]) {
     await gotoClean(page, "/");
     await expect(page.locator(BAR)).toBeVisible();
     for (const name of ["Inicio", "Ventas", "Inventario", "Compras", "Más"]) {
-      await expect(page.locator(BAR).getByRole("button", { name: new RegExp(`^${name}$`) })).toBeVisible();
+      const accessibleName = name === "Inventario" ? "Inventario y catálogo" : new RegExp(`^${name}$`);
+      await expect(page.locator(BAR).getByRole("button", { name: accessibleName })).toBeVisible();
     }
     // Long area labels never reach the bar.
     await expect(page.locator(BAR)).not.toContainText("Inventario y catálogo");
@@ -76,15 +77,114 @@ test("misión: desde Puntos de venta → inventario, sección activa, volver con
   await expect(page.locator(BAR).getByRole("button", { name: "Ventas" })).toHaveAttribute("aria-current", "page");
 
   // Inventario → Productos in ≤2 interactions.
-  await page.locator(BAR).getByRole("button", { name: "Inventario" }).click();
+  await page.locator(BAR).getByRole("button", { name: "Inventario y catálogo" }).click();
   await page.locator(BAR).getByRole("menuitem", { name: "Productos" }).click();
   await expect(page.getByRole("heading", { name: "Catálogo" })).toBeVisible({ timeout: 20000 });
-  await expect(page.locator(BAR).getByRole("button", { name: "Inventario" })).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(BAR).getByRole("button", { name: "Inventario y catálogo" })).toHaveAttribute("aria-current", "page");
 
   // Browser-back returns to Puntos and the bar follows (active recognized).
   await page.goBack();
   await expect(page.getByRole("heading", { name: "Puntos de venta", exact: true })).toBeVisible({ timeout: 20000 });
   await expect(page.locator(BAR).getByRole("button", { name: "Ventas" })).toHaveAttribute("aria-current", "page");
+});
+
+test("repetir el área activa vuelve arriba por toque o teclado sin salir de la ruta ni perder el formulario", async ({ sharedPage: page }, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "la barra compacta es navegación móvil");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoClean(page, "/productos");
+  await expect(page.getByRole("heading", { name: "Catálogo", exact: true })).toBeVisible({ timeout: 20000 });
+
+  // Keep the test deterministic even when the fixture catalog is short. The
+  // test-only field makes a route remount/data loss observable without writes.
+  await page.locator("main").evaluate((main) => {
+    const field = document.createElement("input");
+    field.dataset.navRegressionField = "true";
+    field.value = "borrador de prueba";
+    const spacer = document.createElement("div");
+    spacer.dataset.navRegressionSpacer = "true";
+    spacer.style.height = "1400px";
+    main.append(field, spacer);
+  });
+
+  const activeArea = page.locator(BAR).getByRole("button", { name: "Inventario y catálogo" });
+  const originalPath = await page.evaluate(() => location.pathname);
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(() => window.scrollTo(0, 620));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
+    await activeArea.tap();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+    await expect.poll(() => page.evaluate(() => location.pathname)).toBe(originalPath);
+    await expect(activeArea).toHaveAttribute("aria-current", "page");
+    await expect(page.locator('[data-nav-regression-field="true"]')).toHaveValue("borrador de prueba");
+    const productsItem = page.locator(BAR).getByRole("menuitem", { name: "Productos" });
+    await expect(productsItem).toBeVisible();
+    await expect(productsItem).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(activeArea).toBeFocused();
+    await expect(productsItem).toHaveCount(0);
+
+    await page.evaluate(() => window.scrollTo(0, 620));
+    await activeArea.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+    await expect.poll(() => page.evaluate(() => location.pathname)).toBe(originalPath);
+    await expect(page.locator('[data-nav-regression-field="true"]')).toHaveValue("borrador de prueba");
+    await expect(productsItem).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator(BAR).getByRole("menuitem", { name: "Categorías" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(activeArea).toBeFocused();
+  }
+});
+
+test("Inicio sigue navegando desde pantallas auxiliares fuera de las secciones", async ({ sharedPage: page }, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "barra móvil es chrome del proyecto móvil");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoClean(page, "/productos/simulador-contribucion");
+  const home = page.locator(BAR).getByRole("button", { name: "Inicio" });
+  await expect(home).not.toHaveAttribute("aria-current", "page");
+  await home.tap();
+  await expect.poll(() => page.evaluate(() => location.pathname)).toBe("/");
+  await expect(home).toHaveAttribute("aria-current", "page");
+});
+
+test("Inicio activo en Ajustes de tienda vuelve arriba sin salir ni descartar la captura", async ({ sharedPage: page }, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "la barra compacta es navegación móvil");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoClean(page, "/tienda/configuracion");
+  const name = page.getByLabel("Nombre", { exact: true });
+  await expect(name).toBeVisible({ timeout: 20000 });
+  await name.fill("Nombre temporal de prueba");
+  await page.locator("main").evaluate((main) => {
+    const spacer = document.createElement("div");
+    spacer.style.height = "900px";
+    main.append(spacer);
+  });
+
+  const activeHome = page.locator(BAR).getByRole("button", { name: "Inicio" });
+  await expect(activeHome).toHaveAttribute("aria-current", "page");
+  const originalPath = await page.evaluate(() => location.pathname);
+  await page.evaluate(() => window.scrollTo(0, 420));
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
+  await activeHome.click();
+
+  await expect.poll(() => page.evaluate(() => location.pathname)).toBe(originalPath);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  await expect(name).toHaveValue("Nombre temporal de prueba");
+});
+
+test("Inicio activo cierra la hoja abierta y deja visible la pantalla", async ({ sharedPage: page }, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "barra móvil es chrome del proyecto móvil");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoClean(page, "/");
+  await page.locator(BAR).getByRole("button", { name: "Ventas" }).tap();
+  await expect(page.getByRole("menu", { name: "Opciones de Ventas" })).toBeVisible();
+
+  await page.locator(BAR).getByRole("button", { name: "Inicio" }).tap();
+
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Inicio" })).toBeVisible();
 });
 
 test("el contenido reserva la altura real de la barra: el último renglón queda tocable", async ({ sharedPage: page }, testInfo) => {
