@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "projects": ["store-os-dev", "store-os-f7cf8"],
+  "runtime": "nodejs22",
+  "generation": "GEN_2",
+  "region": "us-east1",
+  "callableInvoker": {
+    "role": "roles/run.invoker",
+    "member": "allUsers",
+    "required": true
+  },
+  "sourceOptions": {
+    "region": "us-east1",
+    "maxInstances": 3,
+    "retry": false,
+    "memory": "256MiB",
+    "timeoutSeconds": 30,
+    "minInstances": 0
+  },
+  "emittedOmissions": {
+    "invoker": {
+      "reason": "firebase-functions@7.4.0 omits invoker from __endpoint; verify the effective Cloud Run IAM binding separately."
+    },
+    "retry": {
+      "reason": "The callable endpoint manifest omits retry; CI verifies the explicit source option and the runtime manifest independently."
+    }
+  },
+  "effectiveOptions": {
+    "generation": "GEN_2",
+    "runtime": "nodejs22",
+    "region": "us-east1",
+    "memory": "256Mi",
+    "timeoutSeconds": 30,
+    "minInstances": 0,
+    "maxInstances": 3,
+    "concurrency": 80,
+    "ingress": "ALLOW_ALL"
+  },
+  "callables": [
+    "applyCredit",
+    "releaseCredit",
+    "convertOrderToFirstSurtido",
+    "savePointIdentity",
+    "stockPointFromWarehouse",
+    "withdrawFromPoint",
+    "registerPointCut",
+    "registerPointCutPayment",
+    "annulPointCut",
+    "correctPointCut",
+    "deliverPointExhibitors",
+    "confirmPointExhibitorCost",
+    "withdrawPointExhibitors"
+  ],
+  "retainedFunctions": [
+    {
+      "name": "importPurchasePdf",
+      "reason": "Legacy Cloud Function retained after #681; excluded from the active callable source and deployment list. Report presence without changing it."
+    }
+  ],
+  "environmentExceptions": [
+    {
+      "project": "store-os-dev",
+      "name": "submitPublicOrderRequest",
+      "reason": "Dev-only experimental callable explicitly preserved by the deploy workflow while another front is in progress; report it outside this source contract."
+    }
+  ],
+  "allowedDifferences": [
+    {
+      "field": "buildIdentity",
+      "reason": "The build service account is scoped to its Firebase project; cross-project identities are compared by redacted fingerprint and may differ."
+    },
+    {
+      "field": "runtimeIdentity",
+      "reason": "The runtime service account is scoped to its Firebase project; cross-project identities are compared by redacted fingerprint and may differ."
+    }
+  ]
+}

@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit",
     "prepreview": "node scripts/check-env.cjs --local",
     "preview": "vite preview",
+    "pretest": "npm ci --prefix functions --ignore-scripts --no-audit --no-fund",
     "test": "vitest run --exclude src/app/firebase/firestore.rules.test.ts && npm run test:backup",
     "test:watch": "vitest",
     "test:rules": "bash scripts/test-rules.sh",
