@@ -32,11 +32,13 @@ function verifySignatureRecord(record, publicKey) {
   }
 }
 
-function verifyException(exception, candidateSha, releaseWindow, now, poPublicKey) {
+function verifyException(exception, candidateSha, releaseWindow, runId, runAttempt, now, poPublicKey) {
   return verifySignatureRecord(exception, poPublicKey)
     && exception?.authorizedBy === "PO"
     && exception.candidateSha === candidateSha
     && exception.releaseWindow === releaseWindow
+    && String(exception.runId) === String(runId)
+    && String(exception.runAttempt) === String(runAttempt)
     && typeof exception.reason === "string" && exception.reason.trim().length > 0
     && (iso(exception.expiresAt) ?? 0) > now;
 }
@@ -54,7 +56,7 @@ function canonical(value) {
  * @param {{candidateSha:string,releaseWindow:string,now?:number}} context
  * @returns {{ok:boolean,reasons:string[]}}
  */
-export function evaluateEvidence(raw, { candidateSha, releaseWindow, now = Date.now(), publicKey, poPublicKey }) {
+export function evaluateEvidence(raw, { candidateSha, releaseWindow, runId, runAttempt, now = Date.now(), publicKey, poPublicKey }) {
   const reasons = [];
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reasons: ["comprobante ausente o inválido"] };
   const evidence = raw;
@@ -62,6 +64,7 @@ export function evaluateEvidence(raw, { candidateSha, releaseWindow, now = Date.
   if (evidence.version !== 1) reasons.push("versión de contrato de evidencia desconocida");
   if (!COMMIT.test(candidateSha ?? "")) reasons.push("SHA del candidato ausente o inválido");
   if (!releaseWindow) reasons.push("identidad de ventana ausente");
+  if (!/^\d+$/.test(String(runId ?? "")) || !/^\d+$/.test(String(runAttempt ?? ""))) reasons.push("identidad única de ejecución ausente");
   if (evidence.candidateSha && evidence.candidateSha !== candidateSha) reasons.push("SHA del comprobante no coincide con el candidato");
   if (evidence.releaseWindow && evidence.releaseWindow !== releaseWindow) reasons.push("ventana del comprobante no coincide con esta ejecución");
   const createdAt = iso(evidence.createdAt);
@@ -108,7 +111,7 @@ export function evaluateEvidence(raw, { candidateSha, releaseWindow, now = Date.
   if (failedPeriodic.length) reasons.push(`validación periódica de restauración vencida/ausente (máximo 30 días): ${failedPeriodic.join(", ")}`);
 
   for (const name of failedComponents) {
-    const exception = (evidence.exceptions ?? []).some((entry) => verifyException(entry, candidateSha, releaseWindow, now, poPublicKey));
+    const exception = (evidence.exceptions ?? []).some((entry) => verifyException(entry, candidateSha, releaseWindow, runId, runAttempt, now, poPublicKey));
     if (!exception) reasons.push(`${name}: respaldo, frescura, estrategia, integridad o restauración inicial sin evidencia válida`);
   }
   return { ok: reasons.length === 0, reasons };
@@ -131,6 +134,8 @@ function main() {
   const result = evaluateEvidence(evidence, {
     candidateSha,
     releaseWindow,
+    runId: process.env.GITHUB_RUN_ID,
+    runAttempt: process.env.GITHUB_RUN_ATTEMPT,
     publicKey: process.env.STOREOS_BACKUP_EVIDENCE_PUBLIC_KEY,
     poPublicKey: process.env.STOREOS_PO_EXCEPTION_PUBLIC_KEY,
   });
