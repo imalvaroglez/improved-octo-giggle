@@ -492,14 +492,14 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     const entries = [entryOf("e1", { quantity: 5 }), entryOf("e2", { productId: "p_arete", productName: "Aretes de aro", markedPriceCents: 12000, quantity: 3 })];
     const props = { operations: [], onRegisterCut: vi.fn(), onWithdraw: vi.fn(), onViewCut: vi.fn() };
     const view = render(<PointInventory entries={entries} {...props} pendingAttempt={<PendingAttemptNotice what="corte" onReview={onReview} />} />);
-    const stickyOf = (name: string) => screen.getByRole("button", { name }).closest(".sticky");
+    const selectionBarOf = (name: string) => screen.getByRole("button", { name }).closest("div.bg-surface");
 
     // Sin selección no hay barra de acciones: el aviso ocupa su lugar y se queda a la vista.
     expect(screen.getByRole("status")).toHaveTextContent("No llegó la respuesta del último corte.");
-    expect(stickyOf("Revisar ese corte")).not.toBeNull();
+    expect(selectionBarOf("Revisar ese corte")).not.toBeNull();
     // Con selección, va en la MISMA barra que las acciones (a las que puede dejar bloqueadas).
     fireEvent.click(selectRow("Cartera de piel"));
-    expect(stickyOf("Revisar ese corte")).toBe(stickyOf("Registrar corte"));
+    expect(selectionBarOf("Revisar ese corte")).toBe(selectionBarOf("Registrar corte"));
     fireEvent.click(screen.getByRole("button", { name: "Revisar ese corte" }));
     expect(onReview).toHaveBeenCalledTimes(1);
 
@@ -576,14 +576,14 @@ describe("PointInventory · inventario consolidado (#597)", () => {
 
     // Una fila se va y la otra sigue: el aviso va en la MISMA barra que la acción que la operadora puede registrar.
     view.rerender(<PointInventory entries={[entryOf("e1", { quantity: 2, consumedQty: 2 }), aretes]} {...props} />);
-    expect((await screen.findByRole("status")).closest(".sticky")).toBe(screen.getByRole("button", { name: "Registrar corte" }).closest(".sticky"));
+    expect((await screen.findByRole("status")).closest("div.bg-surface")).toBe(screen.getByRole("button", { name: "Registrar corte" }).closest("div.bg-surface"));
 
     // Se van todas: sin barra, el aviso queda arriba del inventario, donde empieza la lectura.
     view.rerender(<PointInventory entries={[entryOf("e1", { quantity: 2, consumedQty: 2 })]} {...props} />);
     await waitFor(() => expect(screen.queryByRole("button", { name: "Registrar corte" })).toBeNull());
     const ultimo = screen.getByRole("status");
     expect(ultimo).toHaveTextContent("Aretes de aro ya no tiene piezas en el punto y salió de la selección.");
-    expect(ultimo.closest(".sticky")).toBeNull();
+    expect(ultimo.closest("div.bg-surface")).toBeNull();
   });
 
   it("al aparecer un precio agotado, su campo se trae a la vista UNA vez si quedó tapado por la barra", async () => {

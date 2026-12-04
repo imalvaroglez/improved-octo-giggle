@@ -60,7 +60,6 @@ function count(n: number, singular: string, plural: string): string {
  * clear: ONE definition for the selection bar and for the bar that carries a
  * pending attempt when nothing is selected (#598). */
 const BAR_SURFACE = "rounded-xl bg-surface p-3 ring-1 ring-edge shadow-lift";
-const STICKY_BAR = `sticky z-20 bottom-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+0.5rem)] md:bottom-2 ${BAR_SURFACE}`;
 const FLOW_BAR = `relative z-0 ${BAR_SURFACE}`;
 const BAR_SPACER = "h-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+1.5rem)] md:hidden";
 
@@ -894,9 +893,9 @@ export function PointInventory({
 
       {selectedCount > 0 ? (
         <>
-          {/* Barra de Pedidos: sigue el nav móvil medido y nunca tapa la
-              última fila (el espaciador reserva su paso). */}
-          <div className={unpricedMessages.length > 0 || selection.problems.length > 0 ? FLOW_BAR : STICKY_BAR}>
+          {/* La barra queda después del inventario; el espaciador deja margen
+              hasta el nav móvil sin cubrir los controles de las filas. */}
+          <div className={FLOW_BAR}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-on-surface">
@@ -950,8 +949,8 @@ export function PointInventory({
       ) : pendingAttempt ? (
         <>
           {/* Nothing selected: the pending attempt takes the bar's place and
-              stays in view (#598) instead of leaving it to the operator. */}
-          <div className={STICKY_BAR}>{pendingAttempt}</div>
+              stays below the inventory in normal flow, reachable without covering quantity controls (#598). */}
+          <div className={FLOW_BAR}>{pendingAttempt}</div>
           <div aria-hidden="true" className={BAR_SPACER} />
         </>
       ) : null}
