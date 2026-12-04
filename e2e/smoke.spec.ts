@@ -474,6 +474,7 @@ test("recorded payments survive reload and an adjustment updates card and histor
   await expect(sheet.getByText("$1,000.00", { exact: true }).first()).toBeVisible();
   // PO 2026-11-03: the pending inherited deposit demands its (estimated)
   // date/method with the first cobro — the block sits above the payment form.
+  await sheet.getByRole("combobox", { name: "Método del anticipo", exact: true }).selectOption("cash");
   await sheet.getByLabel("Fecha del anticipo", { exact: true }).fill("2026-10-31");
   await sheet.getByLabel("Monto", { exact: true }).fill("400");
   await sheet.getByRole("button", { name: "Registrar cobro", exact: true }).click();
