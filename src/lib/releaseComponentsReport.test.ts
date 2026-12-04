@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { buildReleaseComponentReport, renderReleaseComponentReport } from "../../scripts/release-components-report.mjs";
 
 const candidateSha = "a".repeat(40);
@@ -59,6 +60,43 @@ describe("release component report", () => {
     expect(report({ functions: [current], previousFunctions: null }).functions.find((item: any) => item.name === "applyCredit").state).toBe("desconocido");
   });
 
+  it("keeps same-name Cloud Run functions distinct by region and matches prior snapshots by region", () => {
+    const result = report({
+      functions: [
+        { name: "applyCredit", region: "us-central1", revision: "applycredit-c1", traffic: [{ revision: "applycredit-c1", percent: 100 }], sourceVersion: "f".repeat(40) },
+        { name: "applyCredit", region: "us-east1", revision: "applycredit-e1", traffic: [{ revision: "applycredit-e1", percent: 100 }], sourceVersion: "e".repeat(40) },
+      ],
+      previousFunctions: [
+        { name: "applyCredit", region: "us-central1", sourceVersion: "f".repeat(40) },
+        { name: "applyCredit", region: "us-east1", sourceVersion: "d".repeat(40) },
+      ],
+    }).functions.filter((item: any) => item.name === "applyCredit");
+
+    expect(result).toHaveLength(2);
+    expect(result.map((item: any) => item.region).sort()).toEqual(["us-central1", "us-east1"]);
+    expect(result.find((item: any) => item.region === "us-central1").state).toBe("preservado");
+    expect(result.find((item: any) => item.region === "us-east1").state).toBe("cambiado");
+  });
+
+  it("keeps the retained import function visible when the effective API list is unavailable", () => {
+    const retained = report({ functions: [] }).functions.find((item: any) => item.name === "importPurchasePdf");
+    expect(retained).toMatchObject({ kind: "retenida", state: "desconocido" });
+  });
+
+  it("labels skipped evidence as unverified and gives the release runbook next step", () => {
+    const markdown = renderReleaseComponentReport(report({ frontend: null }));
+    expect(markdown).toContain("No verificado");
+    expect(markdown).toContain("#684");
+  });
+
+  it("makes build and rules results explicit job dependencies and never falls back to a stale local release tag", () => {
+    const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+    const job = workflow.match(/  release-components-report:\n([\s\S]*?)(?=\n  [a-z][a-z0-9-]*:\n|$)/)?.[1] || "";
+    expect(job).toMatch(/needs:.*build-test.*rules-and-e2e/);
+    expect(job).toContain("git ls-remote");
+    expect(job).not.toMatch(/git fetch[^\n]*release\/last[^\n]*\|\| true/);
+  });
+
   it("requires exact source association before marking rules changed or preserved", () => {
     const result = report();
     expect(result.rules.find((item: any) => item.kind === "firestore").state).toBe("desconocido");
@@ -101,6 +139,6 @@ describe("release component report", () => {
     expect(markdown).toContain("Firestore Rules");
     expect(markdown).toContain("desconocido");
     expect(markdown).not.toContain("repo|secret");
-    expect(markdown).toContain("Un campo `desconocido`");
+    expect(markdown).toContain("Un campo `desconocido` o estado «No verificado»");
   });
 });

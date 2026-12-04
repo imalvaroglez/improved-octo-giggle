@@ -2,9 +2,10 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-// Keep this expected active set aligned with deploy-functions in ci.yml. The
-// live list is unioned in so retained and environment-specific functions show too.
+// Keep these expected resources aligned with CI. The live list adds any
+// environment-specific function; retained functions stay visible if that read fails.
 const ACTIVE = ["applyCredit", "releaseCredit", "convertOrderToFirstSurtido", "savePointIdentity", "stockPointFromWarehouse", "withdrawFromPoint", "registerPointCut", "registerPointCutPayment", "annulPointCut", "correctPointCut", "deliverPointExhibitors", "confirmPointExhibitorCost", "withdrawPointExhibitors"];
+const RETAINED = ["importPurchasePdf"];
 const PROJECTS = new Set(["store-os-dev", "store-os-f7cf8"]);
 const CANDIDATE_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -37,23 +38,30 @@ function summarizeFrontend(observed, candidateSha, previousSha, project, candida
     deployment: clean(observed?.deployment, 120),
     url: clean(observed?.url, 180),
     observedAt: clean(observed?.observedAt, 48),
-    reason: !ready ? "Deployment no confirmado como READY en el entorno esperado." : !versionsMatch ? "La versión de la respuesta pública no coincide con la del deployment observado." : state === COMPONENT_STATES.unknown && sha === candidateSha && observed.publicVersion !== candidateVersion ? "El SHA coincide pero la versión pública no coincide con la versión del candidato." : state === COMPONENT_STATES.unknown ? "La revisión efectiva no se pudo asociar al candidato ni al tag previo." : null,
+    reason: !ready ? "No verificado como READY en el entorno esperado; revisa el deployment y el runbook #684." : !versionsMatch ? "No verificado: la versión pública no coincide con el deployment; revisa el runbook #684." : state === COMPONENT_STATES.unknown && sha === candidateSha && observed.publicVersion !== candidateVersion ? "El SHA coincide pero la versión pública no coincide con la versión del candidato." : state === COMPONENT_STATES.unknown ? "La revisión efectiva no se pudo asociar al candidato ni al tag previo; revisa el runbook #684." : null,
   };
 }
 
 function summarizeFunctions(observed, previousObserved, candidateSha, previousSha) {
-  const byName = new Map((Array.isArray(observed) ? observed : []).filter((item) => typeof item?.name === "string").map((item) => [item.name, item]));
-  const beforeByName = new Map((Array.isArray(previousObserved) ? previousObserved : []).filter((item) => typeof item?.name === "string").map((item) => [item.name, item]));
-  const names = [...new Set([...ACTIVE, ...byName.keys()])].sort();
-  return names.map((name) => {
-    const item = byName.get(name);
+  const live = (Array.isArray(observed) ? observed : []).filter((item) => typeof item?.name === "string");
+  const beforeByKey = new Map((Array.isArray(previousObserved) ? previousObserved : [])
+    .filter((item) => typeof item?.name === "string")
+    .map((item) => [`${item.name}|${item.region || ""}`, item]));
+  const liveNames = new Set(live.map((item) => item.name));
+  const missingExpected = [...ACTIVE.map((name) => [name, "activa"]), ...RETAINED.map((name) => [name, "retenida"])]
+    .filter(([name]) => !liveNames.has(name))
+    .map(([name, kind]) => ({ name, kind, expectedMissing: true }));
+  const resources = [...live.map((item) => ({ ...item, kind: RETAINED.includes(item.name) ? "retenida" : "activa" })), ...missingExpected]
+    .sort((a, b) => `${a.name}|${a.region || ""}`.localeCompare(`${b.name}|${b.region || ""}`));
+  return resources.map((item) => {
+    const { name, region } = item;
     const sha = validSha(item?.sourceSha);
     const sourceVersion = typeof item?.sourceVersion === "string" && /^[a-f0-9]{12,128}$/i.test(item.sourceVersion) ? item.sourceVersion.toLowerCase() : null;
     const revision = clean(item?.revision, 180);
     const traffic = Array.isArray(item?.traffic) ? item.traffic : Number.isFinite(item?.trafficPercent) ? [{ revision, percent: item.trafficPercent }] : [];
     const validTraffic = traffic.filter((entry) => clean(entry?.revision, 180) && Number.isFinite(entry?.percent) && entry.percent >= 0 && entry.percent <= 100);
     const trafficComplete = validTraffic.length > 0 && validTraffic.reduce((sum, entry) => sum + entry.percent, 0) === 100;
-    const before = beforeByName.get(name);
+    const before = beforeByKey.get(`${name}|${region || ""}`);
     const previousSourceVersion = typeof before?.sourceVersion === "string" && /^[a-f0-9]{12,128}$/i.test(before.sourceVersion) ? before.sourceVersion.toLowerCase() : null;
     let state = COMPONENT_STATES.unknown;
     if (revision && trafficComplete && sourceVersion && previousSourceVersion && previousSourceVersion !== sourceVersion) state = COMPONENT_STATES.changed;
@@ -63,6 +71,8 @@ function summarizeFunctions(observed, previousObserved, candidateSha, previousSh
     else if (revision && trafficComplete && Array.isArray(previousObserved) && !before && item) state = COMPONENT_STATES.changed;
     return {
       name,
+      ...(typeof region === "string" ? { region } : {}),
+      kind: item.kind,
       state,
       revision,
       traffic,
@@ -71,7 +81,7 @@ function summarizeFunctions(observed, previousObserved, candidateSha, previousSh
       previousSourceVersion,
       sourceSha: sha,
       updatedAt: clean(item?.updatedAt, 48),
-      reason: !item ? "La función activa no apareció en la consulta efectiva (API o permiso inaccesible)." : !revision || !validTraffic.length ? "La revisión o el tráfico efectivo no están disponibles (API o permiso inaccesible)." : !trafficComplete ? "Los porcentajes observados no suman 100; la asignación es ambigua." : state === COMPONENT_STATES.unknown && !Array.isArray(previousObserved) ? "No se obtuvo snapshot anterior para comparar el hash efectivo." : state === COMPONENT_STATES.unknown ? "No se acreditó la fuente SHA ni cambió el hash del bundle." : null,
+      reason: item.expectedMissing ? "La función esperada no apareció en la consulta efectiva; revisa acceso y vuelve a consultar." : !revision || !validTraffic.length ? "La revisión o el tráfico efectivo no están disponibles (API o permiso inaccesible)." : !trafficComplete ? "Los porcentajes observados no suman 100; la asignación es ambigua." : state === COMPONENT_STATES.unknown && !Array.isArray(previousObserved) ? "No se obtuvo snapshot anterior para comparar el hash efectivo." : state === COMPONENT_STATES.unknown ? "No se acreditó la fuente SHA ni cambió el hash del bundle." : null,
     };
   });
 }
@@ -112,8 +122,10 @@ export function buildReleaseComponentReport(input) {
     candidateSha,
     candidateVersion,
     previousSha,
+    previousShaStatus: clean(input?.previousShaStatus, 24) || (previousSha ? "observado" : "desconocido"),
     releaseTag: clean(input?.releaseTag, 80),
     releaseTagSha: validSha(input?.releaseTagSha),
+    releaseTagShaStatus: clean(input?.releaseTagShaStatus, 24) || (validSha(input?.releaseTagSha) ? "observado" : "desconocido"),
     project,
     runUrl: clean(input?.runUrl, 180),
     jobResults: Object.fromEntries(["buildTest", "rulesE2e", "functions", "rules", "frontend"].map((key) => [key, clean(input?.jobResults?.[key], 32) || "unknown"])),
@@ -124,20 +136,22 @@ export function buildReleaseComponentReport(input) {
 }
 
 export function renderReleaseComponentReport(report) {
-  const statusCell = (state) => state || COMPONENT_STATES.unknown;
+  const statusCell = (state) => state === COMPONENT_STATES.unknown ? "No verificado" : state || "No verificado";
   const lines = [
     "## Versiones efectivas por componente",
     "",
     `- Candidato: \`${report.candidateSha || "desconocido"}\``,
     `- Versión candidata: \`${report.candidateVersion || "desconocida"}\``,
-    `- SHA anterior (release/last): \`${report.previousSha || "desconocido"}\``,
+    `- SHA anterior (release/last): \`${report.previousSha || "desconocido"}\` (${report.previousShaStatus || "desconocido"})`,
     `- Tag candidato: \`${report.releaseTag || "desconocido"}\``,
-    `- SHA del tag candidato: \`${report.releaseTagSha || "tag no observado"}\``,
+    `- SHA del tag candidato: \`${report.releaseTagSha || "tag no observado"}\` (${report.releaseTagShaStatus || "desconocido"})`,
     `- Proyecto Firebase: \`${report.project || "desconocido"}\``,
     `- Hora de observación: ${report.observedAt || "desconocida"}`,
     `- Ejecución: ${report.runUrl || "desconocida"}`,
     "",
     "El estado se asocia al candidato o al SHA anterior solo cuando la fuente lo acredita; la ejecución verde no prueba por sí sola qué revisión recibe tráfico.",
+    "",
+    "Si un componente aparece como «No verificado», revisa la evidencia faltante y el runbook #684 antes de tomar una decisión de release.",
     "",
     "### Frontend público",
     "",
@@ -145,11 +159,11 @@ export function renderReleaseComponentReport(report) {
     "|---|---|---|---|---|---|---|",
     `| ${statusCell(report.frontend.state)} | ${report.frontend.version || "desconocida"} / ${report.frontend.deploymentVersion || "desconocida"} | ${report.frontend.sourceSha || "desconocido"} | ${report.frontend.deployment || "desconocido"} | ${report.frontend.url || "desconocida"} | ${report.frontend.source || "desconocida"} | ${report.frontend.reason || "—"} |`,
     "",
-    "### Funciones activas",
+    "### Funciones y recursos retenidos",
     "",
-    "| Función | Estado | Revisión lista | Tráfico por revisión | Hash anterior | Hash actual | SHA fuente | Hora | Evidencia pendiente |",
-    "|---|---|---|---|---|---|---|---|---|",
-    ...report.functions.map((fn) => `| ${fn.name} | ${statusCell(fn.state)} | ${fn.revision || "desconocida"} | ${fn.trafficSummary || "desconocido"} | ${fn.previousSourceVersion || "desconocido"} | ${fn.sourceVersion || "desconocido"} | ${fn.sourceSha || "desconocido"} | ${fn.updatedAt || "desconocida"} | ${fn.reason || "—"} |`),
+    "| Recurso | Tipo | Región | Estado | Revisión lista | Tráfico por revisión | Hash anterior | Hash actual | SHA fuente | Hora | Evidencia pendiente |",
+    "|---|---|---|---|---|---|---|---|---|---|---|",
+    ...report.functions.map((fn) => `| ${fn.name} | ${fn.kind} | ${fn.region || "desconocida"} | ${statusCell(fn.state)} | ${fn.revision || "desconocida"} | ${fn.trafficSummary || "desconocido"} | ${fn.previousSourceVersion || "desconocido"} | ${fn.sourceVersion || "desconocido"} | ${fn.sourceSha || "desconocido"} | ${fn.updatedAt || "desconocida"} | ${fn.reason || "—"} |`),
     "",
     "### Reglas Firebase",
     "",
@@ -165,7 +179,7 @@ export function renderReleaseComponentReport(report) {
     `- Rules: ${report.jobResults.rules}`,
     `- Frontend: ${report.jobResults.frontend}`,
     "",
-    "Un campo `desconocido` indica que no se obtuvo evidencia suficiente. Este informe es de solo lectura; no modifica despliegues, tags ni reglas.",
+    "Un campo `desconocido` o estado «No verificado» indica que falta evidencia suficiente; no equivale a fallo ni a éxito. Este informe es de solo lectura; no modifica despliegues, tags ni reglas.",
   ];
   return `${lines.join("\n")}\n`;
 }
@@ -177,8 +191,10 @@ function run(args) {
       candidateSha: process.env.RELEASE_CANDIDATE_SHA,
       candidateVersion: CANDIDATE_VERSION,
       previousSha: process.env.RELEASE_PREVIOUS_SHA,
+      previousShaStatus: process.env.RELEASE_PREVIOUS_SHA_STATUS,
       releaseTag: process.env.RELEASE_TAG,
       releaseTagSha: process.env.RELEASE_TAG_SHA,
+      releaseTagShaStatus: process.env.RELEASE_TAG_SHA_STATUS,
       project: process.env.RELEASE_FIREBASE_PROJECT,
       runUrl: process.env.GITHUB_RUN_URL,
       observedAt: new Date().toISOString(),
@@ -233,6 +249,7 @@ async function collectFunctionMetadata(project, token) {
     })).filter((entry) => entry.revision) : [];
     output.push({
       name: clean(record.id, 80),
+      region: clean(record.region, 80),
       sourceVersion: record.hash,
       revision: run && !run.reconciling ? clean(run.latestReadyRevision, 180) : null,
       traffic,
@@ -333,9 +350,11 @@ async function collect() {
     candidateSha,
     candidateVersion: CANDIDATE_VERSION,
     previousSha,
+    previousShaStatus: process.env.RELEASE_PREVIOUS_SHA_STATUS,
     project,
     releaseTag: process.env.RELEASE_TAG,
     releaseTagSha: process.env.RELEASE_TAG_SHA,
+    releaseTagShaStatus: process.env.RELEASE_TAG_SHA_STATUS,
     runUrl: process.env.GITHUB_RUN_URL || null,
     observedAt: new Date().toISOString(),
     jobResults: {
