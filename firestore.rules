@@ -924,12 +924,44 @@ service cloud.firestore {
       allow delete: if canOperateStore(resource.data.storeId);
     }
 
-    // publicProducts/{id} — public-only product detail (id = storeId__slug).
-    // Anonymous read.
+    // #547: publicCatalogSegments/{id} — the ACTIVE version's summary
+    // segments (id = {slug}__{version}__{index}). Anonymous read requires the
+    // segment's version to BE the manifest's active version: staging segments
+    // of the next publication never serve. The manifest read this rule costs
+    // is counted in the visit budget. Incremental edits rewrite a segment
+    // UNDER ITS OWN version (never flipping the pointer here).
+    match /publicCatalogSegments/{id} {
+      // #547 r2 (QA): staged segments are verified by their signed-in owner
+      // BEFORE the manifest exists (first publication) and while the pointer
+      // still names the previous version — the anonymous-only form crashed
+      // with a Null value error on the missing manifest (get().data.version)
+      // and blocked every first publication. Signed-in reads require store
+      // membership; anonymous reads require the active manifest version.
+      allow get: if (isSignedIn() && canOperateStore(resource.data.storeId))
+        || (!isSignedIn() && resource.data.version is string
+          && exists(/databases/$(database)/documents/publicCatalogs/$(resource.data.storeSlug))
+          && get(/databases/$(database)/documents/publicCatalogs/$(resource.data.storeSlug)).data.version == resource.data.version);
+      allow list: if isSignedIn() && canOperateStore(resource.data.storeId);
+      allow create: if canOperateStore(request.resource.data.storeId)
+        && ownsStoreSlug(request.resource.data.storeId, request.resource.data.storeSlug);
+      allow update: if canOperateStore(resource.data.storeId)
+        && resource.data.storeId == request.resource.data.storeId
+        && resource.data.version == request.resource.data.version;
+      allow delete: if canOperateStore(resource.data.storeId);
+    }
+
+    // publicProducts/{id} — public-only product detail (id = storeId__slug[__version]).
+    // Legacy details are public. Versioned details are public only when their
+    // version is the one switched in publicStores with the active manifest.
     match /publicProducts/{id} {
       // list is signed-in-only: the client prune query
       // (where storeSlug ==) runs as the store owner.
-      allow get: if true;
+      allow get: if resource == null
+        || !resource.data.keys().hasAny(['catalogVersion'])
+        || (resource.data.catalogVersion is string
+          && exists(/databases/$(database)/documents/publicStores/$(resource.data.storeSlug))
+          && get(/databases/$(database)/documents/publicStores/$(resource.data.storeSlug)).data.keys().hasAny(['catalogVersion'])
+          && get(/databases/$(database)/documents/publicStores/$(resource.data.storeSlug)).data.catalogVersion == resource.data.catalogVersion);
       allow list: if isSignedIn();
       allow create: if canOperateStore(request.resource.data.storeId)
         // #374: the id IS the address ({storeId}__{slug}) — it must name the

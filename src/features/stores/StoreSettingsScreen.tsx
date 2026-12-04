@@ -3,7 +3,13 @@ import { useStore } from "../../app/StoreProvider";
 import { useAuth } from "../../app/firebase/AuthProvider";
 import { Button, TextField, SelectField, Dialog, Sheet, useToast } from "../../design-system";
 import { STORE_TYPE_LABELS } from "../../lib/labels";
-import { PublicCatalogProjectionError, SlugTakenError } from "../../app/firebase/firestoreData";
+import {
+  PublicCatalogConflictError,
+  PublicCatalogPieceTooLargeError,
+  PublicCatalogProjectionError,
+  PublicCatalogVerifyError,
+  SlugTakenError,
+} from "../../app/firebase/firestoreData";
 import { createWhatsAppShareCatalogUrl } from "../../lib/whatsapp";
 import { slugify } from "../../lib/catalog";
 import { navigate } from "../../lib/router";
@@ -58,6 +64,7 @@ export function StoreSettingsScreen({
   const [skuPrefix, setSkuPrefix] = useState(store?.skuPrefix ?? "");
   const [confirmSkuPrefix, setConfirmSkuPrefix] = useState(false);
   const [showSuppliers, setShowSuppliers] = useState(false);
+  const [catalogStage, setCatalogStage] = useState<string | null>(null);
   // ── Niveles de precio (scalable-pricing) ──
   const [tiersDraft, setTiersDraft] = useState<PriceTierDef[]>(() => (store?.priceTiers ?? CANONICAL_TIERS).map((t) => ({ ...t })));
   const [defaultTierDraft, setDefaultTierDraft] = useState<string>(store?.defaultTierId ?? "t_retail");
@@ -84,17 +91,40 @@ export function StoreSettingsScreen({
   async function republish() {
     setCatalogBusy(true);
     setCatalogMsg(null);
+    setCatalogStage("Preparando…");
     try {
-      await republishCatalog(store!.id);
+      await republishCatalog(store!.id, (stage, processed, total) => {
+        // #547: the publication narrates its real progress — stage + counts,
+        // never a frozen percentage.
+        const labels: Record<string, string> = {
+          origen: "Leyendo el catálogo",
+          detalles: "Escribiendo fichas",
+          segmentos: "Escribiendo segmentos",
+          "verificación": "Verificando la publicación",
+          "activación": "Activando la nueva versión",
+          limpieza: "Limpiando la versión anterior",
+        };
+        const label = labels[stage] ?? stage;
+        setCatalogStage(total > 0 ? `${label} (${processed}/${total})` : label);
+      });
       setCatalogMsg("Catálogo publicado. Visible en /catalogo/" + store!.slug);
     } catch (error) {
-      setCatalogMsg(
-        error instanceof PublicCatalogProjectionError
-          ? "No se pudo actualizar el catálogo público. La configuración privada no cambió. Revisa los permisos de Firestore."
-          : "No se pudo publicar. Intenta de nuevo."
-      );
+      // #547: each failure class names ITS cause — size, conflict, verification
+      // or permissions — never a generic "try again".
+      if (error instanceof PublicCatalogPieceTooLargeError) {
+        setCatalogMsg(`${error.message} La versión anterior sigue publicada.`);
+      } else if (error instanceof PublicCatalogConflictError) {
+        setCatalogMsg(`${error.message} La versión anterior sigue publicada; nadie activó datos viejos.`);
+      } else if (error instanceof PublicCatalogVerifyError) {
+        setCatalogMsg(`${error.message} Revisa tu conexión e inténtalo de nuevo.`);
+      } else if (error instanceof PublicCatalogProjectionError) {
+        setCatalogMsg("No se pudo actualizar el catálogo público. La configuración privada no cambió. Revisa los permisos de Firestore.");
+      } else {
+        setCatalogMsg("No se pudo publicar. Intenta de nuevo.");
+      }
     } finally {
       setCatalogBusy(false);
+      setCatalogStage(null);
     }
   }
 
@@ -378,6 +408,7 @@ export function StoreSettingsScreen({
           <Button full variant="secondary" onClick={republish} disabled={catalogBusy}>
             Republicar catálogo
           </Button>
+          {catalogBusy && catalogStage && <p className="mt-1 text-xs text-on-surface-soft">{catalogStage}…</p>}
           {catalogMsg && <p className="text-xs text-ink-soft">{catalogMsg}</p>}
         </div>
       )}
