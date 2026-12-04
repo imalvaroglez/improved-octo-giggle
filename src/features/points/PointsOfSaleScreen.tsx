@@ -1926,8 +1926,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         <TextField
           label="Nombre del punto"
           inputRef={createNameRef}
+          disabled={busy}
           placeholder="Mostrador centro, vitrina plaza…"
           error={createError ?? undefined}
+          aria-describedby={name.length > 0 && !hasVisibleText(name) ? "points-name-invisible-help" : undefined}
           value={name}
           onChange={(e) => { setName(e.target.value); setCreateError(null); }}
           // #612: Enter equivale a la acción principal, con sus mismas guardas
@@ -1938,7 +1940,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             dejaba el botón deshabilitado sin explicación. Fuera del <label>
             para no mutar el nombre accesible del campo. */}
         {name.length > 0 && !hasVisibleText(name) && (
-          <p className="text-xs text-on-surface-soft mt-1">
+          <p id="points-name-invisible-help" role="status" className="text-xs text-on-surface-soft mt-1">
             El nombre quedó sólo con caracteres que no se ven (espacios o signos invisibles).
             Escríbelo de nuevo dejando letras o números visibles para poder crear el punto.
           </p>
@@ -2056,6 +2058,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           inputRef={editNameRef}
           disabled={busy}
           error={editError ?? undefined}
+          aria-describedby={editName.length > 0 && !hasVisibleText(editName) ? "points-editname-invisible-help" : undefined}
           value={editName}
           onChange={(e) => { setEditName(e.target.value); setEditError(null); }}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); renameFromDialog(); } }}
@@ -2063,7 +2066,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         />
         {/* #611 r2 (dictamen UX): misma orientación al renombrar. */}
         {editName.length > 0 && !hasVisibleText(editName) && (
-          <p className="text-xs text-on-surface-soft mt-1">
+          <p id="points-editname-invisible-help" role="status" className="text-xs text-on-surface-soft mt-1">
             El nombre quedó sólo con caracteres que no se ven (espacios o signos invisibles).
             Escríbelo de nuevo dejando letras o números visibles para poder guardar.
           </p>

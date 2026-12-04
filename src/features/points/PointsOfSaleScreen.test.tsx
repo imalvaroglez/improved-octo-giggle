@@ -2885,3 +2885,33 @@ describe("#611 r2 (dictamen UX): un nombre de sólo caracteres invisibles explic
     expect(screen.getByRole("button", { name: "Guardar" })).toBeEnabled();
   });
 });
+
+describe("#611 r2 endurecimiento (adversarial): puntos ciegos Unicode y convivencia de mensajes", () => {
+  it("braille/vs-supplement/mongolés/khmer invisibles también cuentan como nombre vacío", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    const campo = screen.getByLabelText("Nombre del punto");
+    for (const invisible of ["\u2800", "\u034F", "\u180B", "\u17B4", "\u{E0100}"]) {
+      fireEvent.change(campo, { target: { value: invisible } });
+      expect(screen.getByRole("button", { name: "Crear punto" })).toBeDisabled();
+      expect(screen.getByText(/caracteres que no se ven/i)).toBeInTheDocument();
+    }
+    // Volver a vacío retira la orientación.
+    fireEvent.change(campo, { target: { value: "" } });
+    expect(screen.queryByText(/caracteres que no se ven/i)).toBeNull();
+  });
+
+  it("sólo espacios ordinarios también orienta (mismo contrato que los invisibles exóticos)", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "   " } });
+    expect(screen.getByRole("button", { name: "Crear punto" })).toBeDisabled();
+    expect(screen.getByText(/caracteres que no se ven/i)).toBeInTheDocument();
+  });
+});

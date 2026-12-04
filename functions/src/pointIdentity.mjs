@@ -14,7 +14,7 @@ function isDocumentId(id) {
 // and the Hangul fillers (letters on paper only — a card full of them is a
 // blank card). They never make two names different, and a name made only of
 // them is no name at all. Mirrors hasVisibleText in src/lib/text.ts (#611).
-const FORMATTING = /[\u0000-\u0008\u000E-\u001F\u007F\u0080-\u009F\p{Cf}\p{Cs}\p{Co}\p{Cn}\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/gu;
+const FORMATTING = /[\u0000-\u0008\u000E-\u001F\u007F\u0080-\u009F\p{Cf}\p{Cs}\p{Co}\p{Cn}\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF\u034F\u17B4\u17B5\u180B-\u180D\u2800\u{E0100}-\u{E01EF}]/gu;
 
 // What the operator reads: the letters, without anything invisible.
 function readableName(name) {

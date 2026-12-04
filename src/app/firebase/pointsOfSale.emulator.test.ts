@@ -262,7 +262,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AU
   it("#611: un nombre formado sólo por caracteres invisibles se rechaza en el servidor", async () => {
     const id = crypto.randomUUID();
     // Relleno hangul, selector de variación y un control: nada legible.
-    for (const blank of ["\u3164\u3164", "A\uFE00".slice(1), "\u0007"]) {
+    for (const blank of ["\u3164\u3164", "A\uFE00".slice(1), "\u0007", "\u2800", "\u034F", "\u{E0100}", "\u180B", "\u17B4"]) {
       await expect(createPointTx({ id: `pt-store__${id}-${blank.length}`, storeId: "pt-store", name: blank }))
         .rejects.toMatchObject({ code: "functions/invalid-argument" });
     }
@@ -313,7 +313,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AU
       .rejects.toMatchObject({ code: "functions/already-exists" });
 
     // Sin nada visible no hay nombre.
-    for (const blank of ["\u200B", " \u00AD\u200B ", "\u2060"]) {
+    for (const blank of ["\u200B", " \u00AD\u200B ", "\u2060", "\u2800", "\u034F", "\u{E0100}", "\u180B", "\u17B4"]) {
       await expect(createPointTx({ id: `pt-store__${id}-vacio`, storeId: "pt-store", name: blank }))
         .rejects.toMatchObject({ code: "functions/invalid-argument" });
     }
