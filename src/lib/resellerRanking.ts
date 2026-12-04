@@ -71,6 +71,7 @@ export function monthRanking(inputs: RankingInputs): MonthRanking {
 
   for (const order of orders) {
     if (order.storeId !== storeId) continue;
+    if (order.convertedToPointId) continue;
     if (!entrepreneurs.has(order.customerId)) continue; // participants only, by explicit mark
     const items = orderItems(order);
 

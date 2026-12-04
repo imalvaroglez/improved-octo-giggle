@@ -15,6 +15,7 @@ const baseClose = (over: Partial<MonthlyClose> = {}): MonthlyClose => ({
   coverage: {
     deliveredWithoutDate: [], linesWithoutCost: [], unconfirmedCollections: [],
     deliveredWithoutLine: [], unreadableData: [],
+    linesWithInheritedCost: [],
     pointCortesWithoutCost: [], complete: true,
   },
   details: { sales: [], costs: [], expenses: [], collections: [], excludedCollections: [] },
@@ -123,7 +124,8 @@ describe("#524 M2 — costo de punto pendiente impide el cierre", () => {
       coverage: {
         deliveredWithoutDate: [], linesWithoutCost: [], unconfirmedCollections: [],
         deliveredWithoutLine: [], unreadableData: [],
-        pointCortesWithoutCost: [{ corteId: "corte_x", pointName: "Mostrador centro", pendingUnits: 3 }],
+        linesWithInheritedCost: [],
+    pointCortesWithoutCost: [{ corteId: "corte_x", pointName: "Mostrador centro", pendingUnits: 3 }],
         complete: false,
       },
       costCoverage: { partialByMissingCost: true },
