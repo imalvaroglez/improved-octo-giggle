@@ -4,7 +4,7 @@ La issue es el contrato de negocio. El [tablero Store OS](https://github.com/use
 
 ## Clasificación y vigencia — decisión del PO, 2 de diciembre de 2026
 
-Antes de elegir el proceso, distingue **gobierno/administración**, **operación/mantenimiento/incidentes** y **desarrollo del producto**. Las decisiones explícitas del PO sobre gobierno rigen de inmediato. Los archivos versionados usan el control de cambios del repositorio, pero una integración o release de la aplicación no es condición para aplicarlas. En incidentes, separa contención/recuperación inmediata, diagnóstico, corrección permanente y prevención; no detengas una recuperación segura y autorizada por esperar un PR de mejora. El código de herramientas operativas conserva control de versiones y pruebas/revisiones proporcionales al riesgo. Solo desarrollo de producto sigue automáticamente el Lean SDLC completo. Seguridad, privacidad, permisos, integridad de datos y cero costos rigen en las tres categorías.
+Antes de elegir el proceso, distingue **gobierno/administración**, **operación/mantenimiento/incidentes** y **desarrollo del producto**. Las decisiones explícitas del PO sobre gobierno rigen de inmediato. Los archivos versionados usan el control de cambios del repositorio, pero una integración o release de la aplicación no es condición para aplicarlas. En incidentes, separa contención/recuperación inmediata, diagnóstico, corrección permanente y prevención; no detengas una recuperación segura y autorizada por esperar un PR de mejora. El código de herramientas operativas conserva control de versiones y pruebas/revisiones proporcionales al riesgo. Solo desarrollo de producto sigue automáticamente el Lean SDLC completo. Seguridad, privacidad, permisos, integridad de datos y cero costos rigen en las tres categorías. Ningún rol o sesión puede leer o escribir datos de producción; Release puede comprobar solo metadatos de despliegue como versión, identidad y SHA.
 
 ## Roles
 
@@ -14,7 +14,7 @@ Antes de elegir el proceso, distingue **gobierno/administración**, **operación
 | Tech Lead / Product Architect | Codex | Aterriza necesidades en una issue verificable, comprueba trabajos previos y resuelve decisiones técnicas de rutina. |
 | Development | Codex | Diseña la solución operativa y visual, implementa con TDD, inspecciona la interfaz antes del handoff y entrega con draft PR, comprobaciones enfocadas y CI iniciado. |
 | Revisión de Código | Revisor independiente de solo lectura | Revisa el diff y SHA exactos por bugs, regresiones, reglas de negocio, seguridad, integridad y pruebas insuficientes; entrega hallazgos reproducibles. No implementa ni hereda la conclusión del autor. |
-| Testing | ZCode, en sesión independiente de Development | Ejecuta pruebas funcionales/regresión y la misión de operadora; evalúa UX y contrato visual, recoge la revisión independiente de Código y deja un veredicto integral por issue y SHA. No implementa ni diseña la solución. |
+| Testing | ZCode, en sesión independiente de Development | Coordina pruebas funcionales/regresión, misión de operadora y evidencia por issue/SHA. Code y UX son revisores read-only distintos entre sí y de Development; cada uno recibe issue, candidato y contexto necesario, sin conclusiones del autor ni hallazgos del otro. Si no puede mantenerse la independencia, se bloquea. Testing no implementa el candidato. |
 | Release | ZCode, en una sesión separada | Comprueba aprobación de Testing, CI y compuertas, integra lo aprobado y verifica la publicación por GitHub Actions. |
 
 ## Gobierno de modelos y recursos
@@ -27,9 +27,9 @@ Por defecto, las delegaciones heredan el modelo y esfuerzo del padre; elimina ov
 
 El PO fija para esta sesión el techo operativo actual en **GPT-6 Luna, esfuerzo medio, velocidad normal**. Cualquier excepción o cambio de ese techo requiere autorización expresa del PO y aplica solo al alcance autorizado. Esta política rige Development, Testing, Release y todos sus agentes secundarios.
 
-Estas asignaciones indican roles, no modelos ni versiones fijos, y están sujetas a la política de recursos anterior. La misma entrega exige sesiones distintas de Development, Testing y Release. Las reglas de coordinación y handoff están en [Continuidad y handoffs](#continuidad-y-handoffs). La revisión de Código es independiente y de solo lectura; la revisión UX se ejecuta dentro de Testing mediante la misión de operadora.
+Estas asignaciones indican roles, no modelos ni versiones fijos, y están sujetas a la política de recursos anterior. La misma entrega exige sesiones distintas de Development, Testing y Release. Las reglas de coordinación y handoff están en [Continuidad y handoffs](#continuidad-y-handoffs). Code es read-only y lo revisa una persona/sesión distinta de UX; UX se ejecuta en Testing mediante la misión de operadora, por una persona/sesión distinta de Code y Development. Cada revisor recibe su handoff por separado y no ve conclusiones del autor ni hallazgos del otro.
 
-Development puede delegar diseño, tareas independientes y revisión de Código cuando ayude. Aclara responsabilidades y evita dos implementadores simultáneos sobre los mismos archivos. Si la plataforma no permite un revisor separado, busca una sesión existente compatible; si no la hay, deja la revisión pendiente y explica el bloqueo. No presentes dos perspectivas del mismo agente como independientes.
+La asignación o activación de cada revisor corresponde al PO. Si no hay revisores independientes disponibles o no puede preservarse el contexto separado, deja Code/UX pendiente y bloquea aprobación; no presentes dos perspectivas de la misma persona/agente como revisiones independientes.
 
 ## Entornos de Testing
 
