@@ -17,7 +17,7 @@ import {
   TextField,
   useToast,
 } from "../../design-system";
-import { orderItems } from "../../lib/orders";
+import { orderItems, orderReference } from "../../lib/orders";
 import { formatDate } from "../../lib/dates";
 import { uid } from "../../lib/ids";
 import { orderAmountCents } from "../../lib/orderMoney";
@@ -45,6 +45,7 @@ export function IncidentSheet({ order, open, onClose }: { order: Order; open: bo
   const { state, activeStore, openIncident } = useStore();
   const toast = useToast();
   const items = useMemo(() => orderItems(order), [order]);
+  const customer = (state.customers ?? []).find((c) => c.id === order.customerId && c.storeId === order.storeId);
   const [lineId, setLineId] = useState<string>("");
   const [quantityText, setQuantityText] = useState("1");
   const [reason, setReason] = useState("");
@@ -108,7 +109,15 @@ export function IncidentSheet({ order, open, onClose }: { order: Order; open: bo
   }
 
   return (
-    <Sheet open={open} onClose={onClose} title="Incidencia del pedido">
+    <Sheet
+      open={open}
+      onClose={onClose}
+      // #715: la hoja identifica SIEMPRE su pedido (misma referencia que la
+      // tarjeta). Un clic en la zona del botón de una tarjeta vecina — posible
+      // cuando una cancelada es más corta y el pulso busca la vieja posición —
+      // debe verse de inmediato, antes de tocar dinero o crédito.
+      title={`Incidencia del pedido #${orderReference(order.id)} · ${order.customerName || customer?.name || "Sin cliente"}`}
+    >
       <div className="space-y-4">
         {incidents.length === 0 && (
           <p className="text-sm text-on-surface-soft">
