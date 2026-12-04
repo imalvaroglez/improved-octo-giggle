@@ -77,7 +77,9 @@ export function pendingQueues(inputs: QueueInputs): {
     paymentId: entry.paymentId,
     reference: entry.reference,
     customerName: nameOf(customers, byId.get(entry.orderId)?.customerId),
-    concept: "Cobro sin fecha verificable («Fecha por confirmar»)",
+    concept: entry.convertedOrder
+      ? "Anticipo heredado pendiente de conciliación · pedido convertido"
+      : "Cobro sin fecha verificable («Fecha por confirmar»)",
     amountCents: entry.amountCents,
     status: "pendiente" as const,
     affectsMonth: "desconocido" as const,
