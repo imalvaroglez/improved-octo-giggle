@@ -28,6 +28,11 @@ import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact } from "../../lib/money";
 import type { OrderPayment } from "../../types";
 
+const hasSubCentFraction = (text: string): boolean => {
+  const amount = parseAmount(text);
+  return amount != null && Math.abs(amount - Math.round(amount * 100) / 100) > 1e-9;
+};
+
 // #129 (etapa de solo lectura) · #455 — composición contractual del dashboard
 // de cierre: una columna narrativa con protagonista de resultado, fórmula de
 // 5 filas, cobros como flujo DISTINTO y pendientes agrupados por causa (nunca
@@ -264,6 +269,10 @@ function PersonalChargeForm({ onAdd }: { onAdd: (charge: PersonalCardCharge) => 
         variant="ghost"
         onClick={() => {
           const amount = parseAmount(amountText);
+          if (hasSubCentFraction(amountText)) {
+            setError("Usa máximo dos decimales; no se redondean fracciones de centavo.");
+            return;
+          }
           if (!date || amount == null || amount <= 0 || !motive.trim()) {
             setError("Completa fecha, importe y motivo.");
             return;
@@ -303,6 +312,10 @@ function PriorTransferForm({ onAdd }: { onAdd: (transfer: PriorDistributionTrans
         variant="ghost"
         onClick={() => {
           const amount = parseAmount(amountText);
+          if (hasSubCentFraction(amountText)) {
+            setError("Usa máximo dos decimales; no se redondean fracciones de centavo.");
+            return;
+          }
           if (!date || amount == null || amount <= 0) {
             setError("Completa fecha e importe.");
             return;
@@ -574,6 +587,10 @@ export function MonthlyCloseScreen() {
     const transfer = parseAmount(observedTransferText) ?? null;
     const businessStatement = parseAmount(cardStatementText);
     const sharedStatement = parseAmount(sharedCardStatementText);
+    if ([observedCashText, observedTransferText, cardStatementText, sharedCardStatementText].some(hasSubCentFraction)) {
+      setReconSaveError("Usa máximo dos decimales; no se redondean fracciones de centavo.");
+      return;
+    }
     if ((businessStatement != null && businessStatement < 0) || (sharedStatement != null && sharedStatement < 0)) {
       setReconSaveError("Los importes del estado de la tarjeta no pueden ser negativos.");
       return;

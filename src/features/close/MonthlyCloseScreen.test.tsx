@@ -578,6 +578,16 @@ describe("#631 — conciliación de cobros por medio", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/no pueden ser negativos/i);
     expect(mocks.saveCloseReconciliation).not.toHaveBeenCalled();
   });
+
+  it("rechaza fracciones menores al centavo en el estado de cuenta", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText("Estado de la tarjeta compartida")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("Negocio en el estado (opcional)"), { target: { value: "1.005" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/máximo dos decimales/i);
+    expect(mocks.saveCloseReconciliation).not.toHaveBeenCalled();
+  });
 });
 
 describe("#458 r2 — sellados y divergencia", () => {
