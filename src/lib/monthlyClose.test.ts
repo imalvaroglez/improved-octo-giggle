@@ -134,6 +134,25 @@ describe("monthlyClose (#129 etapa lista)", () => {
     expect(nov.salesCents).toBe(0);
   });
 
+  it("cierra costos de color en centavos y conserva el costo legítimo de $2,625", () => {
+    const o = order({
+      id: "o_variants",
+      orderStatus: "delivered",
+      items: [
+        { lineId: "gold", productId: "ring", variantId: "v_gold", variantColor: "Dorado", productName: "Anillo Sol", quantity: 1, unitPrice: 40, subtotal: 40, cost: 26.25 },
+        { lineId: "silver", productId: "ring", variantId: "v_silver", variantColor: "Plateado", productName: "Anillo Sol", quantity: 1, unitPrice: 3000, subtotal: 3000, cost: 2625 },
+      ],
+      deliveries: [{
+        id: "d_variants", orderId: "o_variants", storeId: "s1", deliveredAt: "2026-12-05",
+        recordedAt: "2026-12-05T12:00:00.000Z", by: "u1",
+        lines: [{ productId: "ring", variantId: "v_gold", quantity: 1 }, { productId: "ring", variantId: "v_silver", quantity: 1 }],
+      }],
+    });
+    const result = monthlyClose(inputs({ orders: [o] }));
+    expect(result.costCents).toBe(265125);
+    expect(result.details.costs.map((row) => row.amountCents)).toEqual([-2625, -262500]);
+  });
+
   it("un abono registrado ANTES de la entrega es cobro de su mes; la venta espera a la entrega", () => {
     const o = order({
       id: "o_abono",
