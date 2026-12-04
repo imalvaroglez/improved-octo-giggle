@@ -81,6 +81,27 @@ describe("#715 — asociación por dato, no por posición", () => {
     expect(hoja?.textContent ?? "").not.toContain("Ana Torres");
   });
 
+  it("el cuerpo de la tarjeta no actúa como hitbox; el botón explícito abre solo el pedido elegido", () => {
+    const openCancelled = vi.fn();
+    const openActive = vi.fn();
+    render(
+      <ToastProvider>
+        <OrderCard order={canceladaLimpia} onEdit={openCancelled} />
+        <OrderCard order={activa} onEdit={openActive} />
+      </ToastProvider>
+    );
+
+    fireEvent.click(screen.getByRole("heading", { name: new RegExp(`#${orderReference(canceladaLimpia.id)} · Ana Torres`) }));
+    expect(openCancelled).not.toHaveBeenCalled();
+    expect(openActive).not.toHaveBeenCalled();
+
+    const editButtons = screen.getAllByRole("button", { name: "Editar pedido" });
+    expect(editButtons).toHaveLength(2);
+    fireEvent.click(editButtons[1]);
+    expect(openCancelled).not.toHaveBeenCalled();
+    expect(openActive).toHaveBeenCalledTimes(1);
+  });
+
   it("una cancelada sin incidencias no ofrece el botón: no hay zona prestada al pulso", () => {
     render(
       <ToastProvider>

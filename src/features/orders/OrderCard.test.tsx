@@ -400,12 +400,13 @@ describe("OrderCard — pedido convertido a punto de venta (#524)", () => {
     expect(screen.getByRole("button", { name: /Cobros/ })).toBeTruthy();
   });
 
-  it("#524 QA menor→contrato: tocar la tarjeta de un convertido NO abre el editor comercial; explica dónde se administra", async () => {
+  it("#524: el distintivo del convertido no es un botón de edición; el punto queda identificado", () => {
     const converted: Order = { ...order, orderStatus: "confirmed", convertedToPointId: "store_olivia__mostrador" };
-    let opened = 0;
-    render(<ToastProvider><OrderCard order={converted} onEdit={() => { opened += 1; }} /></ToastProvider>);
+    const onEdit = vi.fn();
+    render(<ToastProvider><OrderCard order={converted} onEdit={onEdit} /></ToastProvider>);
     fireEvent.click(screen.getByText(/Mercancía en/));
-    expect(opened).toBe(0);
-    await screen.findByText(/se administra en Puntos de venta/i);
+    expect(onEdit).not.toHaveBeenCalled();
+    expect(screen.getByText(/Mercancía en punto de venta/)).toBeTruthy();
+    expect(screen.queryByText(/se administra en Puntos de venta/i)).toBeNull();
   });
 });
