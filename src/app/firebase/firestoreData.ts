@@ -1561,13 +1561,14 @@ export async function materializeInheritedDepositTx(params: {
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    const order = migrateOrder({ ...data, id: orderId });
     if (data.inheritedDepositMaterialized === true) throw new Error("El anticipo ya está registrado.");
     const hasAccumulator = Object.prototype.hasOwnProperty.call(data, "paymentsReceivedCents");
     const previousReceivedCents = hasAccumulator ? data.paymentsReceivedCents : 0;
     if (typeof previousReceivedCents !== "number" || !Number.isSafeInteger(previousReceivedCents) || previousReceivedCents < 0) {
       throw new Error("Los cobros del pedido no tienen una precisión válida. Revisa el pedido antes de continuar.");
     }
-    if (previousReceivedCents > 0) {
+    if (previousReceivedCents > 0 && effectiveOrderStatus(order) !== "cancelled") {
       throw new Error("El anticipo pendiente debe registrarse junto con el siguiente cobro.");
     }
     const inheritedRef = doc(db, "orders", orderId, "payments", INHERITED_DEPOSIT_PAYMENT_ID);

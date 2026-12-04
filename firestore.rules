@@ -557,7 +557,11 @@ service cloud.firestore {
       // deposit and keep the deposit plus lastPaymentId untouched.
       let inheritedOnly = inheritedChanged
         && before.get('inheritedDepositMaterialized', false) == false
-        && before.get('paymentsReceivedCents', 0) == 0
+        // A cancelled order cannot receive another cobro. Let its operator
+        // document the already-received legacy deposit separately while
+        // preserving the accumulator and last payment link.
+        && (before.get('paymentsReceivedCents', 0) == 0
+          || before.get('orderStatus', before.get('status', '')) == 'cancelled')
         && after.get('lastPaymentId', '') == before.get('lastPaymentId', '')
         && after.get('deposit', 0) == before.get('deposit', 0)
         && validInheritedReceipt(orderId, before, after)

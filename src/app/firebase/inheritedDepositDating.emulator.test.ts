@@ -37,6 +37,14 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#455 r5 — materializar 
       await setDoc(doc(ctx.firestore(), "orders/date-o2"), orderDoc());
       await setDoc(doc(ctx.firestore(), "orders/date-o3"), orderDoc());
       await setDoc(doc(ctx.firestore(), "orders/date-o5"), orderDoc());
+      await setDoc(doc(ctx.firestore(), "orders/date-o6"), orderDoc({
+        orderStatus: "cancelled", paymentsReceivedCents: 10000, paymentsRevision: 1, lastPaymentId: "pay1",
+      }));
+      await setDoc(doc(ctx.firestore(), "orders/date-o6/payments/pay1"), {
+        id: "pay1", orderId: "date-o6", storeId: "date-store", kind: "payment", method: "cash",
+        date: "2026-11-06", amount: 100, amountCents: 10000,
+        createdAt: "2026-11-06T10:00:00.000Z", createdBy: "date-owner",
+      });
       // o4: a forged dating write against an order that ALREADY has cobros.
       await setDoc(doc(ctx.firestore(), "orders/date-o4"), orderDoc({ paymentsReceivedCents: 10000, paymentsRevision: 1, lastPaymentId: "pay1" }));
       await setDoc(doc(ctx.firestore(), "orders/date-o4/payments/pay1"), { id: "pay1", orderId: "date-o4", storeId: "date-store", kind: "payment", method: "cash", date: "2026-11-06", amount: 100, amountCents: 10000, createdAt: "2026-11-06T10:00:00.000Z", createdBy: "date-owner" });
@@ -94,6 +102,18 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#455 r5 — materializar 
     await expect(
       materializeInheritedDepositTx({ orderId: "date-o4", storeId: "date-store", input: { method: "cash", date: "2026-11-05" }, by: "date-owner" })
     ).rejects.toThrow(/junto con el siguiente cobro/i);
+  });
+
+  it("documenta por separado el anticipo heredado de un pedido cancelado aunque ya tenga cobros", async () => {
+    const result = await materializeInheritedDepositTx({
+      orderId: "date-o6", storeId: "date-store", input: { method: "transfer", date: "2026-11-05" }, by: "date-owner",
+    });
+    expect(result.order).toMatchObject({
+      orderStatus: "cancelled", paymentsReceivedCents: 40000, paymentsRevision: 2,
+      lastPaymentId: "pay1", inheritedDepositMaterialized: true,
+    });
+    expect((await getDoc(doc(holder.db, "orders/date-o6/payments/inherited_deposit"))).data())
+      .toMatchObject({ amount: 300, amountCents: 30000, method: "transfer", date: "2026-11-05" });
   });
 
   it("el siguiente cobro sí materializa el anticipo heredado junto con la evidencia nueva", async () => {
