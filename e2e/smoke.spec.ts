@@ -118,14 +118,19 @@ test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async 
   const host = page.locator("[data-toast-host='true']");
   const activeToasts = host.getByRole("status");
   if (await activeToasts.count()) {
-    await expect.poll(async () => {
-      const parentIsSheet = await host.evaluate((node) => node.parentElement === node.closest('[role="dialog"][aria-modal="true"]'));
-      const [currentHostBox, currentSheetBox] = await Promise.all([host.boundingBox(), paymentsSheet.boundingBox()]);
-      return parentIsSheet || (!!currentHostBox && !!currentSheetBox && currentHostBox.y + currentHostBox.height <= currentSheetBox.y);
-    }, { timeout: 1500 }).toBe(true);
-    if (await host.evaluate((node) => node.parentElement === node.closest('[role="dialog"][aria-modal="true"]'))) {
-      await expect(activeToasts.last()).toBeVisible();
-    }
+    await expect(activeToasts.last()).toBeVisible();
+    await expect.poll(() => host.evaluate((node) => {
+      const sheet = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Cobros del pedido"]');
+      if (!sheet) return false;
+      const boxes = (root: Element, selector: string) => [...root.querySelectorAll<HTMLElement>(selector)]
+        .filter((element) => element.getClientRects().length > 0)
+        .map((element) => element.getBoundingClientRect());
+      const toastBoxes = boxes(node, '[role="status"]');
+      const controlBoxes = boxes(sheet, "button, input, select, textarea, [role=button]");
+      return !toastBoxes.some((toast) => controlBoxes.some((control) =>
+        toast.left < control.right && toast.right > control.left && toast.top < control.bottom && toast.bottom > control.top
+      ));
+    }), { timeout: 1500 }).toBe(true);
   }
 });
 
