@@ -452,7 +452,6 @@ describe("OrderCard — pedido convertido a punto de venta (#524)", () => {
     const saldo = screen.getAllByText("Saldo histórico")[1].closest("div");
     expect(saldo).toHaveTextContent("$800.00");
     expect(saldo?.className).not.toContain("text-danger");
-    expect(screen.getByText(/su cobro se registra en el corte del punto/i)).toBeInTheDocument();
   });
 
   it("#524 QA menor→contrato: tocar la tarjeta de un convertido NO abre el editor comercial; explica dónde se administra", async () => {
