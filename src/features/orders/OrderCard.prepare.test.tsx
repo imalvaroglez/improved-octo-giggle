@@ -124,6 +124,8 @@ describe("#539 «Preparar» en la lista de Pedidos confirma antes de avanzar", (
     renderCard({ ...confirmed(), orderStatus: "preparing" } as Order);
     fireEvent.click(screen.getByRole("button", { name: "Marcar listo" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(CONVERTED_ORDER_MESSAGE));
+    expect(screen.queryByRole("button", { name: "Cobrar" })).toBeNull();
+    expect(screen.getByText("Mercancía en punto de venta")).toBeTruthy();
   });
 
   it("el cobro rápido comunica el destino si el pedido se convirtió antes de registrar el pago", async () => {
