@@ -535,24 +535,27 @@ function correctionIntentPayload(corteId, lines, writeOffs, motive, observations
   return JSON.stringify(payload);
 }
 
-function assertSamePayload(saved, intentPayload) {
-  const stored = saved.get("intentPayload") ?? intentPayloadOfSaved(saved);
+function assertSamePayload(saved, intentPayload, savedReplacement) {
+  const stored = saved.get("intentPayload") ?? intentPayloadOfSaved(saved, savedReplacement);
   if (stored !== intentPayload) {
     throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
   }
 }
 
-function intentPayloadOfSaved(saved) {
+function intentPayloadOfSaved(saved, savedReplacement) {
   const kind = saved.get("kind");
   if (kind === "cobro") return paymentIntentPayload(saved.get("corteId"), saved.get("method"), saved.get("date"));
   if (kind === "anulacion") return annulIntentPayload(saved.get("corteId"), saved.get("motive"));
   if (kind === "correccion") {
-    const lines = saved.get("lines") ?? [];
-    const writeOffs = saved.get("writeOffs") ?? [];
+    // Corrections predate stored intent payloads; their replacement corte is
+    // the durable source for the corrected quantities and write-offs.
+    const lines = saved.get("lines") ?? savedReplacement?.get("lines") ?? [];
+    const writeOffs = saved.get("writeOffs") ?? savedReplacement?.get("writeOffs") ?? [];
     return correctionIntentPayload(saved.get("corteId"),
       lines.map((line) => ({ ...line, soldQty: line.soldQty ?? line.qty })),
       writeOffs.map((line) => ({ ...line })),
-      saved.get("motive"));
+      saved.get("motive"), saved.get("observations"),
+      saved.get("commissionRate"), saved.get("commissionRateDecimal"));
   }
   return "";
 }
@@ -724,7 +727,14 @@ export const correctPointCut = onCall(
       const savedCorr = await tx.get(corrRef);
       if (savedCorr.exists) {
         checkIntent(savedCorr, storeId, pointId, corteId);
-        assertSamePayload(savedCorr, corrPayload);
+        let savedReplacement;
+        if (savedCorr.get("intentPayload") === undefined) {
+          const replacementId = savedCorr.get("newCorteId");
+          if (typeof replacementId === "string" && replacementId) {
+            savedReplacement = await tx.get(db.collection("pointOperations").doc(replacementId));
+          }
+        }
+        assertSamePayload(savedCorr, corrPayload, savedReplacement);
         return { corrected: false, alreadyApplied: true, corteId: savedCorr.get("newCorteId") };
       }
       await readPoint(tx, db, storeId, pointId);
@@ -851,6 +861,11 @@ export const correctPointCut = onCall(
         corteId,
         newCorteId,
         motive: motive.trim(),
+        ...(typeof observations === "string" && observations.trim() ? { observations: observations.trim() } : {}),
+        ...(req.data.commissionRate === undefined ? {} : {
+          commissionRate: req.data.commissionRate,
+          ...(req.data.commissionRateDecimal === undefined ? {} : { commissionRateDecimal: req.data.commissionRateDecimal }),
+        }),
         intentPayload: corrPayload,
         restoredAllocations: corteSnap.get("saleAllocations") ?? [],
         restoredWriteOffAllocations: corteSnap.get("writeOffAllocations") ?? [],

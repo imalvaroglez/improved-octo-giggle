@@ -6,7 +6,7 @@
 // store rules. Hermetic: its own store, point and entries.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { collection, connectFirestoreEmulator, doc, getDoc, getDocs, query, setDoc, where } from "firebase/firestore";
+import { collection, connectFirestoreEmulator, deleteField, doc, getDoc, getDocs, query, setDoc, updateDoc, where } from "firebase/firestore";
 import { initializeFirestore, type Firestore } from "firebase/firestore";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
@@ -61,13 +61,32 @@ async function outcome(operator: Operator, name: CutCall, data: Record<string, u
     const res = await callCut(operator, name, data);
     return { ok: true as const, data: res.data as Record<string, unknown> };
   } catch (error) {
-    const { code, message } = error as { code?: string; message?: string };
-    return { ok: false as const, code: String(code ?? ""), message: String(message ?? "") };
+    const { code, message, customData } = error as { code?: string; message?: string; customData?: unknown };
+    return { ok: false as const, code: String(code ?? ""), message: String(message ?? ""), customData };
   }
 }
 
-function register(operator: Operator, intentId: string, commission: Record<string, unknown>, lines: Array<Record<string, unknown>>) {
-  return outcome(operator, "registerPointCut", { storeId: STORE, pointId: PT, intentId, effectiveDate: DAY, ...commission, lines, writeOffs: [] });
+async function register(operator: Operator, intentId: string, commission: Record<string, unknown>, lines: Array<Record<string, unknown>>) {
+  let expectedSaleAllocations: ReturnType<typeof planCorte>["saleAllocations"] = [];
+  let expectedWriteOffAllocations: ReturnType<typeof planCorte>["writeOffAllocations"] = [];
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const snapshot = await getDocs(query(collection(ctx.firestore(), "pointEntries"), where("storeId", "==", STORE)));
+    const entries = snapshot.docs.map((entry) => entry.data() as PointEntry).filter((entry) => entry.pointId === PT);
+    const planned = planCorte(entries, lines as Parameters<typeof planCorte>[1], [], "0");
+    expectedSaleAllocations = planned.saleAllocations;
+    expectedWriteOffAllocations = planned.writeOffAllocations;
+  });
+  return outcome(operator, "registerPointCut", {
+    storeId: STORE,
+    pointId: PT,
+    intentId,
+    effectiveDate: DAY,
+    ...commission,
+    lines,
+    writeOffs: [],
+    expectedSaleAllocations,
+    expectedWriteOffAllocations,
+  });
 }
 
 const DULCE = { productId: "p-dulce", markedPriceCents: 25 };
@@ -99,6 +118,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#599 comisión exacta, ta
         id: PT, storeId: STORE, name: "Mostrador centro", active: true, priceTierId: "t_retail",
         commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
       } satisfies Partial<PointOfSale>);
+      for (const [id, name] of [["p-dulce", "Dulce"], ["p-goma", "Goma"], ["p-bolsa", "Bolsa"]]) {
+        await setDoc(doc(fs, `products/${id}`), { id, storeId: STORE, name, variants: [], status: "active" });
+      }
       await setDoc(doc(fs, "pointEntries/pe-c599-a"), entry("pe-c599-a", "p-dulce", "Dulce", "2026-12-01", 4, 25, 10));
       await setDoc(doc(fs, "pointEntries/pe-c599-b"), entry("pe-c599-b", "p-goma", "Goma", "2026-12-02", 4, 25, 10));
       await setDoc(doc(fs, "pointEntries/pe-c599-c"), entry("pe-c599-c", "p-dulce", "Dulce", "2026-12-05", 6, 25, 12));
@@ -125,7 +147,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#599 comisión exacta, ta
     const before = await readEntries();
     const preview = planCorte(before, [{ ...DULCE, soldQty: 1 }], [], "0.58");
     const res = await register(operator, "c599-25", { commissionRate: 0.58, commissionRateDecimal: "0.58" }, [{ ...DULCE, soldQty: 1 }]);
-    expect(res.ok).toBe(true);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
     if (!res.ok) return;
     // What the operator previewed on the client is exactly what the server registered.
     expect(res.data.totals).toEqual(preview.totals);
@@ -244,14 +266,27 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#599 comisión exacta, ta
   });
 
   it("la tasa histórica de un corte es editable: la corrección puede fijar otra y el original conserva la suya", async () => {
-    const res = await outcome(operator, "correctPointCut", {
+    const correction = {
       storeId: STORE, pointId: PT, corteId: "corte_corr_c599-keep", intentId: "c599-new-rate", motive: "Comisión acordada al 58",
+      observations: "La nota acompaña al corte de reemplazo",
       commissionRate: 0.58, commissionRateDecimal: "0.58",
       lines: [{ ...BOLSA, soldQty: 2 }], writeOffs: [],
-    });
+    };
+    const res = await outcome(operator, "correctPointCut", correction);
     expect(res.ok ? res.data.totals : res).toMatchObject({ grossSaleCents: 20000, commissionCents: 11600, netCents: 8400 });
     const replacement = await readCorte("corte_corr_c599-new-rate");
-    expect(replacement).toMatchObject({ status: "pendiente_de_cobro", commissionRate: 0.58, commissionRateDecimal: "0.58", replacesCorteId: "corte_corr_c599-keep" });
+    expect(replacement).toMatchObject({ status: "pendiente_de_cobro", commissionRate: 0.58, commissionRateDecimal: "0.58", observations: correction.observations, replacesCorteId: "corte_corr_c599-keep" });
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), "pointOperations/corr_c599-new-rate"), { intentPayload: deleteField() });
+    });
+    expect(await outcome(operator, "correctPointCut", correction)).toMatchObject({
+      ok: true,
+      data: { corrected: false, alreadyApplied: true, corteId: "corte_corr_c599-new-rate" },
+    });
+    expect(await outcome(operator, "correctPointCut", { ...correction, observations: "Una nota distinta" })).toMatchObject({
+      ok: false,
+      code: "functions/already-exists",
+    });
     // The corte it replaced keeps the rate it had; its history stays consultable.
     expect(await readCorte("corte_corr_c599-keep")).toMatchObject({ status: "anulado", replacedByCorteId: "corte_corr_c599-new-rate", commissionRate: 0.2, totals: { commissionCents: 4000, netCents: 16000 } });
   });
@@ -391,6 +426,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#599 comisión exacta, ta
         id: "pe-c599-exact", storeId: STORE, pointId: PT, productId: "p-fiera", productName: "Fiera", entryDate: "2026-12-09",
         quantity: 6, consumedQty: 0, markedPriceCents: 25, unitCostCents: 10, createdAt: "2026-12-09T12:00:00.000Z", updatedAt: NOW,
       } satisfies PointEntry);
+      await setDoc(doc(fs, "products/p-fiera"), { id: "p-fiera", storeId: STORE, name: "Fiera", variants: [], status: "active" });
     });
     const FIERA = { productId: "p-fiera", markedPriceCents: 25 };
     const res = await register(operator, "c599-decimal-text", { commissionRate: 0.58, commissionRateDecimal: "0.579999999999999999" }, [{ ...FIERA, soldQty: 1 }]);
