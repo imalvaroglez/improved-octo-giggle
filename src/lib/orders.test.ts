@@ -7,11 +7,23 @@ import {
   migrateOrders,
   orderBucket,
   orderCountsTowardToPay,
+  invalidOrderQuantityIndexes,
   orderReference,
   orderTotals,
   paymentStatusForOrder,
   tierWarning,
 } from "./orders";
+
+describe("invalidOrderQuantityIndexes (#714)", () => {
+  it("rejects zero, empty, fractional, non-finite, and non-numeric item quantities", () => {
+    const order = { items: [0, "", 1.5, Number.NaN, "2", 2].map((quantity) => ({ quantity })) };
+    expect(invalidOrderQuantityIndexes(order)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it("accepts only positive safe integer quantities", () => {
+    expect(invalidOrderQuantityIndexes({ items: [{ quantity: 1 }, { quantity: Number.MAX_SAFE_INTEGER }] })).toEqual([]);
+  });
+});
 
 const base = (patch: Partial<Order> = {}): Order => ({
   id: "order_abc-123",

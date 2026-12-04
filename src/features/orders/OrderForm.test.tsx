@@ -141,8 +141,8 @@ describe("resumen fijo móvil del pedido (#662)", () => {
     expect(document.querySelector('[aria-label="Resumen detallado del pedido"] .grid .min-w-0')?.textContent).toContain("Piezas2");
 
     fireEvent.change(onePiece!, { target: { value: "" } });
-    expect(summaryRows()).toEqual(["Piezas — Total $100.00", "Saldo $100.00"]);
-    expect(document.querySelector('[aria-label="Resumen detallado del pedido"] .grid .min-w-0')?.textContent).toContain("Piezas—");
+    expect(summaryRows()).toEqual(["Piezas 2 Total $100.00", "Saldo $100.00"]);
+    expect(document.querySelector('[aria-label="Resumen detallado del pedido"] .grid .min-w-0')?.textContent).toContain("Piezas2");
   });
 });
 
@@ -1455,5 +1455,45 @@ describe("#714 — el total estimado nunca cobra líneas inválidas como 1 pieza
     expect(franja).toContain("Total $100.00");
     expect(franja).toContain("Saldo $100.00");
     expect(franja).not.toContain("$220");
+  });
+
+  it("conserva las piezas válidas, bloquea Guardar y retiene los cambios al invalidar una línea", async () => {
+    localStorage.clear();
+    const order = order714([
+      { productName: "Arete dorado", quantity: 2, unitPrice: 50, subtotal: 100 },
+      { productName: "Esclava", quantity: 1, unitPrice: 120, subtotal: 120 },
+    ]);
+    const { loadOrderDraft, orderDraftKey } = await import("./orderDraft");
+    const key = orderDraftKey(order.storeId, order.id, false, "uid_test");
+    render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText("Notas"), { target: { value: "Conservar para corregir" } });
+    const quantities = screen.getAllByLabelText("Cantidad");
+    fireEvent.change(quantities[1], { target: { value: "" } });
+
+    expect(franja714()).toContain("Piezas 1 Total $120.00");
+    expect(screen.getByRole("button", { name: "Guardar pedido" })).toBeDisabled();
+    expect(screen.getByText(/Corrige la cantidad a un entero positivo o elimina esta línea/i)).toBeInTheDocument();
+    expect(mockUpsertOrder).not.toHaveBeenCalled();
+    await waitFor(() => expect(loadOrderDraft(key, order, false)).toMatchObject({
+      notes: "Conservar para corregir",
+      lines: expect.arrayContaining([expect.objectContaining({ quantityText: "" })]),
+    }));
+  });
+
+  it("no redondea cantidades fraccionarias restauradas ni permite guardarlas", async () => {
+    localStorage.clear();
+    const malformed = order714([{ productName: "Arete", quantity: 2, unitPrice: 50, subtotal: 100 }]);
+    const { saveOrderDraft, orderDraftKey } = await import("./orderDraft");
+    const key = orderDraftKey(malformed.storeId, malformed.id, false, "uid_test");
+    saveOrderDraft(key, {
+      orderUpdatedAt: malformed.updatedAt, savedAt: malformed.updatedAt, customerId: "customer_1", customerQuery: "Cliente Olivia",
+      lines: [
+        { key: "fractional", productName: "Anillo", productQuery: "Anillo", quantity: 1.5, quantityText: "1.5", unitPrice: 100, unitPriceText: "100", costText: "", subtotal: 150 },
+        { key: "valid", productName: "Arete", productQuery: "Arete", quantity: 2, quantityText: "2", unitPrice: 50, unitPriceText: "50", costText: "", subtotal: 100 },
+      ], deposit: "0", promisedDate: "", orderStatus: "asked", notes: "",
+    });
+    render(<ToastProvider><OrderForm order={malformed} onDone={() => {}} /></ToastProvider>);
+    expect(franja714()).toContain("Piezas 2 Total $100.00");
+    expect(screen.getByRole("button", { name: "Guardar pedido" })).toBeDisabled();
   });
 });

@@ -129,6 +129,38 @@ test("create an order and advance its status", async ({ sharedPage: page }) => {
   await expect(page.locator("h3").first()).toBeVisible();
 });
 
+test("#714 invalid order quantities stay out of summaries and block saving", async ({ sharedPage: page }, testInfo) => {
+  await gotoSantiHome(page);
+  await gotoClean(page, "/pedidos/nuevo");
+  await expect(page.getByRole("heading", { name: "Nuevo pedido", exact: true })).toBeVisible();
+  await page.getByLabel("Cliente", { exact: true }).fill("Carlos Ruiz");
+  await page.getByLabel("Producto", { exact: true }).first().fill("Perfume Baccarat Rouge 540");
+  const quantity = page.getByLabel(/Cantidad/).first();
+  const price = page.getByLabel("Precio unitario", { exact: true }).first();
+  await price.fill("300");
+  const save = page.getByRole("button", { name: "Guardar pedido", exact: true });
+  const detailedSummary = page.getByRole("group", { name: "Resumen detallado del pedido" });
+
+  await quantity.fill("0");
+  await expect(save).toBeDisabled();
+  await expect(page.getByText("Corrige la cantidad a un entero positivo o elimina esta línea.")).toBeVisible();
+  await expect(detailedSummary).toContainText("$0.00");
+  if (testInfo.project.name === "mobile") {
+    await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"]')).toContainText("Total $0.00");
+  }
+
+  await quantity.fill("2");
+  await expect(save).toBeEnabled();
+  await expect(detailedSummary).toContainText("$600.00");
+  await quantity.fill("");
+  await expect(save).toBeDisabled();
+  await expect(page.getByText("Corrige la cantidad a un entero positivo o elimina esta línea.")).toBeVisible();
+  await expect(detailedSummary).toContainText("$0.00");
+  if (testInfo.project.name === "mobile") {
+    await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"]')).toContainText("Total $0.00");
+  }
+});
+
 test("@functions #568 entrega la última pieza desde Pedidos y la incorpora al primer surtido", async ({ sharedPage: page }) => {
   await gotoSantiHome(page);
   await switchToStore(page, "Olivia");

@@ -18,6 +18,15 @@ function tierId(value: unknown): string | undefined {
   return LEGACY_TIER_IDS[value] ?? value;
 }
 
+/** Returns the indexes of malformed persisted order lines without normalizing them. */
+export function invalidOrderQuantityIndexes(order: { items?: unknown }): number[] {
+  if (!Array.isArray(order.items)) return [];
+  return order.items.flatMap((raw, index) => {
+    const quantity = raw && typeof raw === "object" ? (raw as Record<string, unknown>).quantity : undefined;
+    return typeof quantity === "number" && Number.isSafeInteger(quantity) && quantity > 0 ? [] : [index];
+  });
+}
+
 /** One compatibility boundary for legacy one-product orders and early items[]. */
 export function orderItems(order: Partial<Order> & Record<string, unknown>): OrderItem[] {
   if (Array.isArray(order.items) && order.items.length > 0) {

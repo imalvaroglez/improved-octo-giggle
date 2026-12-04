@@ -45,6 +45,15 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order transactions with F
     expect((await getDoc(doc(holder.db, "orders/duplicate"))).data()?.revision).toBe(1);
   });
 
+  it.each([0, "", 1.5, "2", Number.NaN])("rejects invalid quantity %s before writing order or stock", async (quantity) => {
+    const order = makeOrder(`invalid-quantity-${String(quantity)}`, "p1", 1);
+    (order.items[0] as unknown as { quantity: unknown }).quantity = quantity;
+    const stockBefore = (await getDoc(doc(holder.db, "products/p1"))).data()?.quantityOnHand;
+    await expect(saveOrderWithStockTx(user, order, null, `invalid-${String(quantity)}`)).rejects.toThrow(/cantidad.*entera positiva/i);
+    expect((await getDoc(doc(holder.db, `orders/${order.id}`))).exists()).toBe(false);
+    expect((await getDoc(doc(holder.db, "products/p1"))).data()?.quantityOnHand).toBe(stockBefore);
+  });
+
   it("#552 recupera la captura cuando el pedido ya existe: reintento idéntico, borrador cambiado y edición desactualizada", async () => {
     const stockBefore = (await getDoc(doc(holder.db, "products/p1"))).data()?.quantityOnHand as number;
     // Creación normal: el pedido nuevo guarda y aparta una sola vez.
