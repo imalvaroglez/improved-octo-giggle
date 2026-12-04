@@ -7,6 +7,7 @@
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { stockTooLarge, withdrawTooLarge } from "./firestoreBudget.mjs";
+import { markPointOperationIntentRefused } from "./pointOperationIntents.mjs";
 
 // Mirrors firestore.rules isAllowlistedSuperAdmin (see applyCredit.mjs).
 const PLATFORM_ADMIN_EMAILS = new Set([
@@ -15,6 +16,7 @@ const PLATFORM_ADMIN_EMAILS = new Set([
 ]);
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const NO_WRITE_CODES = new Set(["failed-precondition", "invalid-argument", "permission-denied", "not-found", "unauthenticated", "aborted"]);
 
 async function requireOperator(tx, db, storeId, auth) {
   const uid = auth?.uid;
@@ -310,7 +312,8 @@ export const withdrawFromPoint = onCall(
     });
 
     const opId = `reti_${intentId}`;
-    return db.runTransaction(async (tx) => {
+    try {
+      return await db.runTransaction(async (tx) => {
       await requireOperator(tx, db, storeId, req.auth);
       const opRef = db.collection("pointOperations").doc(opId);
       const saved = await tx.get(opRef);
@@ -463,7 +466,13 @@ export const withdrawFromPoint = onCall(
         confirmedBy: by,
         confirmedAt: at,
       });
-      return { withdrawn: true, units };
-    });
+        return { withdrawn: true, units };
+      });
+    } catch (error) {
+      if (NO_WRITE_CODES.has(error?.code)) {
+        await markPointOperationIntentRefused({ uid: req.auth?.uid, storeId, pointId, kind: "withdraw", intentId });
+      }
+      throw error;
+    }
   }
 );

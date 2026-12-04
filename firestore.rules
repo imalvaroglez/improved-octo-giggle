@@ -394,6 +394,11 @@ service cloud.firestore {
       allow list: if canOperateStore(resource.data.storeId);
       allow create, update, delete: if false;
     }
+    // #598 durable recovery intent: read/write only through the authenticated
+    // callable, never by direct client mutation or collection enumeration.
+    match /pointOperationIntents/{id} {
+      allow read, write: if false;
+    }
     // #524 pointExhibitors/{id} — Exhibidores tab evidence, same contract as
     // pointEntries/pointOperations: one doc per fixture piece, readable by the
     // store's members and written ONLY by the authenticated callables (Admin

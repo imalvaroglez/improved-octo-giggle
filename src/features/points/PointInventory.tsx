@@ -59,7 +59,9 @@ function count(n: number, singular: string, plural: string): string {
 /** The context bar and the spacer that keeps its passage over the mobile nav
  * clear: ONE definition for the selection bar and for the bar that carries a
  * pending attempt when nothing is selected (#598). */
-const STICKY_BAR = "sticky z-20 bottom-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+0.5rem)] md:bottom-2 rounded-xl bg-surface p-3 ring-1 ring-edge shadow-lift";
+const BAR_SURFACE = "rounded-xl bg-surface p-3 ring-1 ring-edge shadow-lift";
+const STICKY_BAR = `sticky z-20 bottom-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+0.5rem)] md:bottom-2 ${BAR_SURFACE}`;
+const FLOW_BAR = `relative z-0 ${BAR_SURFACE}`;
 const BAR_SPACER = "h-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+1.5rem)] md:hidden";
 
 /** Precio de la fila: uno, o rango cuando coexisten (#597). */
@@ -894,7 +896,7 @@ export function PointInventory({
         <>
           {/* Barra de Pedidos: sigue el nav móvil medido y nunca tapa la
               última fila (el espaciador reserva su paso). */}
-          <div className={STICKY_BAR}>
+          <div className={unpricedMessages.length > 0 || selection.problems.length > 0 ? FLOW_BAR : STICKY_BAR}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-on-surface">
@@ -943,7 +945,7 @@ export function PointInventory({
               </p>
             ) : null}
           </div>
-          <div aria-hidden="true" className={BAR_SPACER} />
+          {unpricedMessages.length === 0 && selection.problems.length === 0 ? <div aria-hidden="true" className={BAR_SPACER} /> : null}
         </>
       ) : pendingAttempt ? (
         <>
