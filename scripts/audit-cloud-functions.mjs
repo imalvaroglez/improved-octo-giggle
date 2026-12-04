@@ -62,25 +62,35 @@ function outsideDisposition(project, name) {
   return { status: "outside-contract", reason: "La función desplegada no está en el manifiesto activo." };
 }
 
-function auditProject(project) {
-  const listing = readGcloud(["functions", "list", "--project", project, "--format=json"]);
-  if (listing.status !== AUDIT_STATUSES.VERIFIED || !Array.isArray(listing.value)) {
-    return { project, status: listing.status, reason: listing.reason || "El listado de Functions tiene un formato inesperado.", functions: {}, outsideContract: [] };
+export function auditProject(project, read = readGcloud) {
+  const listing = read(["functions", "list", "--regions=-", "--project", project, "--format=json"]);
+  if (listing.status !== AUDIT_STATUSES.VERIFIED) {
+    return { project, status: listing.status, reason: listing.reason, functions: {}, outsideContract: [] };
+  }
+  if (!Array.isArray(listing.value)) {
+    return { project, status: AUDIT_STATUSES.UNKNOWN, reason: "El inventario de Functions tiene un formato inesperado.", functions: {}, outsideContract: [] };
   }
 
   const byName = new Map();
-  const duplicates = new Set();
+  let inventoryIncomplete = false;
   for (const record of listing.value) {
-    if (typeof record.name !== "string" || !record.name.startsWith(`projects/${project}/locations/`)) continue;
-    const name = record.name.split("/").at(-1);
-    if (byName.has(name)) duplicates.add(name);
-    else byName.set(name, record);
+    const resource = typeof record?.name === "string"
+      ? record.name.match(new RegExp(`^projects/${project}/locations/([^/]+)/functions/([^/]+)$`))
+      : null;
+    if (!resource) {
+      inventoryIncomplete = true;
+      continue;
+    }
+    const [, region, name] = resource;
+    const records = byName.get(name) || [];
+    records.push({ ...record, __auditRegion: region });
+    byName.set(name, records);
   }
 
   const functions = {};
   for (const name of contract.callables) {
-    const record = byName.get(name);
-    if (duplicates.has(name)) {
+    const records = byName.get(name) || [];
+    if (records.length > 1) {
       functions[name] = {
         status: AUDIT_STATUSES.UNKNOWN,
         effective: { status: AUDIT_STATUSES.UNKNOWN, reason: "Hay más de un recurso con este nombre en distintas regiones." },
@@ -88,6 +98,7 @@ function auditProject(project) {
       };
       continue;
     }
+    const record = records[0];
     if (!record) {
       functions[name] = {
         status: AUDIT_STATUSES.ABSENT,
@@ -98,9 +109,9 @@ function auditProject(project) {
     }
 
     const effective = normalizeEffectiveFunction(record, contract);
-    const region = record.name.split("/")[3];
+    const region = record.__auditRegion;
     const iamRead = effective.serviceName
-      ? readGcloud(["run", "services", "get-iam-policy", effective.serviceName, "--project", project, "--region", region, "--format=json"])
+      ? read(["run", "services", "get-iam-policy", effective.serviceName, "--project", project, "--region", region, "--format=json"])
       : { status: AUDIT_STATUSES.UNKNOWN, reason: "La respuesta de Functions no incluyó el servicio de Cloud Run." };
     const invoker = iamRead.status === AUDIT_STATUSES.VERIFIED
       ? assessInvokerPolicy(iamRead.value, contract.callableInvoker)
@@ -110,23 +121,25 @@ function auditProject(project) {
 
   const outsideContract = [...byName.entries()]
     .filter(([name]) => !contract.callables.includes(name))
-    .map(([name, record]) => ({
+    .flatMap(([name, records]) => records.map((record) => ({
       name,
-      region: record.name.split("/")[3] || null,
+      region: record.__auditRegion,
       generation: record.environment || null,
       ...outsideDisposition(project, name),
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    })))
+    .sort((a, b) => `${a.name}|${a.region}`.localeCompare(`${b.name}|${b.region}`));
   const statuses = Object.values(functions).map((entry) => entry.status);
   const status = statuses.includes(AUDIT_STATUSES.DIVERGENT) ? AUDIT_STATUSES.DIVERGENT
     : [AUDIT_STATUSES.INACCESSIBLE, AUDIT_STATUSES.ABSENT, AUDIT_STATUSES.UNAVAILABLE, AUDIT_STATUSES.UNKNOWN]
-      .find((candidate) => statuses.includes(candidate)) || AUDIT_STATUSES.VERIFIED;
-  return { project, observedAt: new Date().toISOString(), status, functions, outsideContract };
+      .find((candidate) => statuses.includes(candidate)) || (inventoryIncomplete ? AUDIT_STATUSES.UNKNOWN : AUDIT_STATUSES.VERIFIED);
+  return { project, observedAt: new Date().toISOString(), status, ...(inventoryIncomplete ? { inventoryStatus: AUDIT_STATUSES.UNKNOWN } : {}), functions, outsideContract };
 }
 
-function isIncomplete(projectReport) {
-  return [AUDIT_STATUSES.UNKNOWN, AUDIT_STATUSES.INACCESSIBLE, AUDIT_STATUSES.ABSENT, AUDIT_STATUSES.UNAVAILABLE]
-    .includes(projectReport.status);
+export function isIncomplete(projectReport) {
+  const incompleteStatuses = [AUDIT_STATUSES.UNKNOWN, AUDIT_STATUSES.INACCESSIBLE, AUDIT_STATUSES.ABSENT, AUDIT_STATUSES.UNAVAILABLE];
+  return incompleteStatuses.includes(projectReport.status)
+    || projectReport.inventoryStatus !== undefined
+    || Object.values(projectReport.functions || {}).some((entry) => incompleteStatuses.includes(entry.status));
 }
 
 function main() {

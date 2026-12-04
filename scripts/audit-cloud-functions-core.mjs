@@ -31,9 +31,19 @@ export function sanitizeIamPolicy(policy) {
   if (!policy || typeof policy !== "object" || (policy.bindings !== undefined && !Array.isArray(policy.bindings))) {
     return { status: AUDIT_STATUSES.UNKNOWN, bindings: [] };
   }
-  const bindings = (policy.bindings || []).map((binding) => ({
-    role: binding.role || "unknown",
-    members: (binding.members || []).map((member) => {
+  const sourceBindings = policy.bindings || [];
+  if (sourceBindings.some((binding) => !binding || typeof binding !== "object"
+    || typeof binding.role !== "string" || !binding.role.trim()
+    || !Array.isArray(binding.members)
+    || binding.members.some((member) => typeof member !== "string" || !member.trim())
+    || (binding.condition !== undefined && binding.condition !== null
+      && (typeof binding.condition !== "object" || Array.isArray(binding.condition)
+        || ["title", "description", "expression", "location"].some((key) => binding.condition[key] !== undefined && typeof binding.condition[key] !== "string"))))) {
+    return { status: AUDIT_STATUSES.UNKNOWN, bindings: [] };
+  }
+  const bindings = sourceBindings.map((binding) => ({
+    role: binding.role,
+    members: binding.members.map((member) => {
       if (member === "allUsers" || member === "allAuthenticatedUsers") return member;
       const separator = member.indexOf(":");
       return separator < 0 ? "principal:<redacted>" : `${member.slice(0, separator)}:<redacted>`;
