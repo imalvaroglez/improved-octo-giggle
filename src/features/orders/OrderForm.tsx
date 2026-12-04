@@ -134,6 +134,21 @@ export function OrderForm({
   const [lines, setLines] = useState<DraftLine[]>(() =>
     restoredDraft?.lines as DraftLine[] ?? (initialItems.length ? initialItems.map(lineFromItem) : [lineFromItem()])
   );
+  const actionBarRef = useRef<HTMLDivElement | null>(null);
+  const actionSpacerRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const actionBar = actionBarRef.current;
+    const spacer = actionSpacerRef.current;
+    if (!actionBar || !spacer) return;
+    const measure = () => {
+      spacer.style.height = `${actionBar.getBoundingClientRect().height + 16}px`;
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(actionBar);
+    return () => observer.disconnect();
+  }, []);
   const [customerId, setCustomerId] = useState(restoredDraft?.customerId ?? order.customerId);
   const [customerQuery, setCustomerQuery] = useState(
     () => restoredDraft?.customerQuery ?? customers.find((c) => c.id === order.customerId)?.name ?? ""
@@ -363,6 +378,16 @@ export function OrderForm({
       throw error;
     }
   }, [deposit, lines, order]);
+  const draftPieces = useMemo(() => {
+    let pieces = 0;
+    for (const line of lines) {
+      const quantity = parseAmount(line.quantityText);
+      if (quantity == null || !Number.isSafeInteger(quantity) || quantity < 0) return null;
+      pieces += quantity;
+      if (!Number.isSafeInteger(pieces)) return null;
+    }
+    return pieces;
+  }, [lines]);
   // #309 + #325: per-line shortage from the SHARED canonical derivation —
   // PROJECTED onto the draft in progress. The SAVED order's holds return to
   // the shelf first, and the gate uses the DRAFT's lifecycle state: a draft
@@ -1242,9 +1267,9 @@ export function OrderForm({
       <SelectField label="Estado del pedido" value={orderStatus} onChange={setOrderStatus} options={STATUS_OPTIONS} />
       <TextArea label="Notas" value={notes} onChange={(event) => setNotes(event.target.value)} />
 
-      <div className="sticky bottom-3 z-10 rounded-xl border border-edge bg-paper/95 p-4 shadow-lift backdrop-blur-sm">
+    <div role="group" aria-label="Resumen detallado del pedido" className="md:sticky md:bottom-3 z-10 rounded-xl border border-edge bg-paper/95 p-4 shadow-lift backdrop-blur-sm">
         <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-3 lg:grid-cols-5">
-          <StatRow label="Piezas">{totals?.pieces ?? "—"}</StatRow>
+          <StatRow label="Piezas">{draftPieces ?? "—"}</StatRow>
           <StatRow label="Total">{totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</StatRow>
           <StatRow label="Recibido">{totals ? <Money exact amount={totals.paid} /> : "—"}</StatRow>
           <StatRow label="Saldo" tone={totals && totals.balance > 0 ? "danger" : "success"}>{totals ? <Money exact amount={totals.balance} /> : "—"}</StatRow>
@@ -1284,21 +1309,23 @@ export function OrderForm({
           sticks above the bottom nav while the form scrolls (md: the row stays
           in its natural place at the end).
         */}
-        <div className="fixed inset-x-0 bottom-15 md:static md:inset-auto z-20 mt-4 border-t border-edge bg-paper/95 backdrop-blur-sm px-4 py-2.5 shadow-lift md:border-0 md:bg-transparent md:px-0 md:py-0 md:shadow-none md:backdrop-blur-none" aria-label="Acciones del pedido">
-          <div className="flex items-center gap-3">
-            <div className="min-w-0 flex-1 md:hidden">
-              <p className="text-xs text-ink-soft">Total {totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</p>
-              <p className="text-xs truncate">Saldo {totals ? <Money exact amount={totals.balance} /> : "—"}</p>
+        <div ref={actionBarRef} className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] md:static md:inset-auto z-20 mt-4 mb-0 border-t border-edge bg-paper/95 backdrop-blur-sm px-4 py-2.5 shadow-lift md:border-0 md:bg-transparent md:px-0 md:py-0 md:shadow-none md:backdrop-blur-none" aria-label="Acciones del pedido">
+          <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
+            <div role="group" aria-label="Resumen del pedido" className="space-y-0.5 text-xs md:hidden">
+              <p className="flex justify-between gap-2"><span>Piezas {draftPieces ?? "—"}</span>{" "}<span className="flex justify-between gap-1"><span>Total</span>{" "}{totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</span></p>
+              <p className="flex justify-between gap-2"><span>Saldo</span>{" "}{totals ? <Money exact amount={totals.balance} /> : "—"}</p>
             </div>
-            {onCancel && <Button variant="ghost" full onClick={onCancel}>Cancelar</Button>}
-            <Button full size="lg" onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || !totals}>Guardar pedido</Button>
+            <div className="flex w-full gap-3 md:flex-1">
+              {onCancel && <Button variant="ghost" full onClick={onCancel}>Cancelar</Button>}
+              <Button full size="lg" onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || !totals}>Guardar pedido</Button>
+            </div>
             {!customerId && (
               <p className="text-xs text-on-surface-soft -mt-2">Elige o crea una clienta para poder guardar.</p>
             )}
           </div>
         </div>
-        {/* Room so the fixed bar (mobile) never covers the last form fields. */}
-        <div className="h-16 md:hidden" aria-hidden="true" />
+        {/* The fixed bar's measured height keeps the final form fields reachable. */}
+        <div ref={actionSpacerRef} className="md:hidden" aria-hidden="true" />
 
       <Dialog open={!!pendingCustomer} title="Cambiar cliente" onClose={() => { setPendingCustomer(null); setCustomerQuery(selectedCustomer?.name ?? ""); }} footer={<div className="flex w-full flex-col gap-2">
         <Button full onClick={() => pendingCustomer && applyCustomer(pendingCustomer, true)}>Aplicar precios de {pendingCustomer?.name}</Button>
