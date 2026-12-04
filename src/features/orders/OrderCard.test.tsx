@@ -400,7 +400,7 @@ describe("OrderCard — pedido convertido a punto de venta (#524)", () => {
     expect(screen.getByRole("button", { name: /Cobros/ })).toBeTruthy();
   });
 
-  it("#563 r3: sin registros, «Empaques» desaparece pero «Incidencia» queda como consulta que orienta; con registros, queda con conteo", () => {
+  it("#563: «Empaques» e «Incidencia» solo quedan como consulta cuando hay registros", () => {
     const base: Order = { ...order, orderStatus: "confirmed", convertedToPointId: "store_olivia__mostrador" };
     // La tienda tiene materiales: la ausencia del botón es por el pedido
     // convertido sin registros, no por falta de configuración.
@@ -409,13 +409,7 @@ describe("OrderCard — pedido convertido a punto de venta (#524)", () => {
     activeStore.packaging = { materials: [{ id: "m1", name: "Bolsa de tela", units: 1, supplyExpenseId: "e_sup" }] } as never;
     state.expenses = [{ id: "e_sup", storeId: base.storeId, supply: { consumptions: [] } } as never];
     const clean = render(<ToastProvider><OrderCard order={base} onEdit={() => {}} /></ToastProvider>);
-    // r3: la entrada de consulta SIEMPRE está en el convertido — sin ella, la
-    // orientación de la hoja es código inalcanzable (hallazgo de la misión).
-    expect(screen.getByRole("button", { name: /^Incidencia$/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /^Incidencia$/ }));
-    expect(screen.getByText(/ya es historial/i)).toBeInTheDocument();
-    expect(screen.getByText(/Puntos de venta/i)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Registrar problema" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Incidencia$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Empaques" })).toBeNull();
     // Cobros (evidencia legible) y detalle siguen.
     expect(screen.getByRole("button", { name: /Cobros/ })).toBeTruthy();
@@ -441,8 +435,24 @@ describe("OrderCard — pedido convertido a punto de venta (#524)", () => {
   it("#563: el saldo del convertido no se pinta en rojo (su cobro vive en el corte del punto)", () => {
     const converted: Order = { ...order, orderStatus: "confirmed", convertedToPointId: "store_olivia__mostrador" };
     render(<ToastProvider><OrderCard order={converted} onEdit={() => {}} /></ToastProvider>);
-    const saldo = screen.getByText("Saldo").closest("div");
+    const saldo = screen.getAllByText("Saldo histórico")[0].closest("div");
     expect(saldo?.className).not.toContain("text-danger");
+  });
+
+  it("#563: Entregas presenta el saldo convertido como histórico, sin advertencia de cobro", () => {
+    const converted: Order = {
+      ...order,
+      orderStatus: "delivered",
+      convertedToPointId: "store_olivia__mostrador",
+      items: [{ ...order.items[0], quantity: 1, unitPrice: 800, subtotal: 800 }],
+      deliveries: [{ id: "d1", orderId: order.id, storeId: order.storeId, deliveredAt: "2026-11-20", recordedAt: "2026-11-20T18:00:00.000Z", by: "u1", lines: [{ productId: "p1", quantity: 1 }] }],
+    };
+    render(<ToastProvider><OrderCard order={converted} onEdit={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Entregas" }));
+    const saldo = screen.getAllByText("Saldo histórico")[1].closest("div");
+    expect(saldo).toHaveTextContent("$800.00");
+    expect(saldo?.className).not.toContain("text-danger");
+    expect(screen.getByText(/su cobro se registra en el corte del punto/i)).toBeInTheDocument();
   });
 
   it("#524 QA menor→contrato: tocar la tarjeta de un convertido NO abre el editor comercial; explica dónde se administra", async () => {

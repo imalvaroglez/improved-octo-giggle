@@ -803,7 +803,9 @@ export function OrderForm({
       onDone();
     } catch (error) {
       if (error instanceof StaleOrderError) {
-        toast.error(error.message);
+        toast.error(error.current?.convertedToPointId
+          ? "El pedido se convirtió en surtido de un punto de venta. Tu captura se conservó; el cobro se administra en Puntos de venta."
+          : error.message);
         // #552: the canonical current version travels in the error — offer it
         // read-only so she can reconcile WITHOUT losing her capture. The edit
         // stays blocked (never auto-adopts a foreign revision).
@@ -1359,11 +1361,18 @@ export function OrderForm({
       {savedVersion && (
         <Dialog
           open
-          title={savedVersion.kind === "already-saved" ? "Este pedido ya está guardado" : "Versión vigente del pedido"}
+          title={savedVersion.kind === "already-saved"
+            ? "Este pedido ya está guardado"
+            : savedVersion.order.convertedToPointId ? "Pedido convertido a surtido" : "Versión vigente del pedido"}
           onClose={() => setSavedVersion(null)}
           footer={
             savedVersion.kind === "already-saved" ? (
               <Button variant="ghost" onClick={() => setSavedVersion(null)}>Seguir con mi captura</Button>
+            ) : savedVersion.order.convertedToPointId ? (
+              <div className="flex w-full flex-col gap-2">
+                <Button full onClick={() => { setSavedVersion(null); navigate("/ventas/puntos"); }}>Ir a Puntos de venta</Button>
+                <Button full variant="secondary" onClick={() => setSavedVersion(null)}>Conservar captura abierta</Button>
+              </div>
             ) : undefined
           }
         >
@@ -1371,7 +1380,9 @@ export function OrderForm({
             <p className="text-sm text-on-surface-soft">
               {savedVersion.kind === "already-saved"
                 ? "Tu captura anterior ya quedó guardada como este pedido. No se creó un duplicado ni se descartó tu captura nueva: al volver a guardar, la versión guardada tomará tus cambios."
-                : "Tu captura parte de una revisión anterior; esta es la versión vigente del pedido. Tu captura sigue abierta en el formulario."}
+                : savedVersion.order.convertedToPointId
+                  ? "El pedido se convirtió en surtido después de que abriste esta captura. Se conserva sin aplicar; la mercancía y su cobro se administran en Puntos de venta."
+                  : "Tu captura parte de una revisión anterior; esta es la versión vigente del pedido. Tu captura sigue abierta en el formulario."}
             </p>
             <p className="text-sm text-on-surface-soft">
               {orderReference(savedVersion.order.id)} · {savedVersion.order.customerName ?? savedVersion.order.customerId ?? "clienta"} ·{" "}

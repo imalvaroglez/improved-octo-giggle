@@ -11,8 +11,9 @@ import { OrderForm } from "./OrderForm";
 import { OrderAlreadySavedError, StaleOrderError } from "../../app/firebase/firestoreData";
 import type { Order } from "../../types";
 
-const { mockUpsertOrder, activeStore, state } = vi.hoisted(() => ({
+const { mockUpsertOrder, mockNavigate, activeStore, state } = vi.hoisted(() => ({
   mockUpsertOrder: vi.fn().mockResolvedValue(undefined),
+  mockNavigate: vi.fn(),
   activeStore: {
     id: "store_olivia",
     name: "Olivia",
@@ -29,6 +30,7 @@ const { mockUpsertOrder, activeStore, state } = vi.hoisted(() => ({
   },
 }));
 
+vi.mock("../../lib/router", async (importOriginal) => ({ ...(await importOriginal<object>()), navigate: mockNavigate }));
 vi.mock("../../app/StoreProvider", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../app/StoreProvider")>();
   return {
@@ -115,6 +117,23 @@ describe("#552 — recuperar la captura cuando el pedido ya existe", () => {
     await waitFor(() => expect(screen.getByText(/cambió/i)).toBeInTheDocument());
     // La versión vigente es consultable y la captura sigue abierta.
     await waitFor(() => expect(screen.getByText(/revisión 2/i)).toBeInTheDocument());
+    expect((screen.getByRole("button", { name: "Guardar pedido" }) as HTMLButtonElement).disabled).toBe(false);
+    rendered.unmount();
+  });
+
+  it("si la versión vigente ya se convirtió, explica el cambio y ofrece Puntos de venta", async () => {
+    localStorage.clear();
+    const currentVersion = { ...savedVersion, revision: 2, convertedToPointId: "point-1" } as Order;
+    mockUpsertOrder.mockReset().mockRejectedValue(new StaleOrderError(currentVersion));
+    const rendered = render(
+      <ToastProvider>
+        <OrderForm order={{ ...newOrderShell, revision: 1 } as Order} onDone={() => {}} />
+      </ToastProvider>
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    expect(await screen.findByText(/se convirtió en surtido de un punto de venta/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Ir a Puntos de venta" }));
+    expect(mockNavigate).toHaveBeenCalledWith("/ventas/puntos");
     expect((screen.getByRole("button", { name: "Guardar pedido" }) as HTMLButtonElement).disabled).toBe(false);
     rendered.unmount();
   });

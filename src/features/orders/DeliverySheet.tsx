@@ -9,6 +9,7 @@ import { uid } from "../../lib/ids";
 import { sanitizeIntegerInput } from "../../lib/money";
 import { DeliveryWithBalanceError } from "../../app/firebase/firestoreData";
 import { formatMoneyExact } from "../../lib/money";
+import { navigate } from "../../lib/router";
 
 // #333: registering WHAT was handed to the clienta — one append-only event
 // per entrega with its EFFECTIVE date (a late capture keeps the real date and
@@ -100,7 +101,7 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
         </div>
         <div className="grid grid-cols-2 gap-3">
           <StatRow label="Total">{<Money exact amount={totals.estimatedTotal} />}</StatRow>
-          <StatRow label="Saldo" tone={totals.balance > 0 ? "danger" : "success"}>{<Money exact amount={Math.abs(totals.balance)} />}</StatRow>
+          <StatRow label={order.convertedToPointId ? "Saldo histórico" : "Saldo"} tone={order.convertedToPointId ? "default" : totals.balance > 0 ? "danger" : "success"}>{<Money exact amount={Math.abs(totals.balance)} />}</StatRow>
         </div>
         {(order.deliveries ?? []).length > 0 && (
           <ul className="divide-y divide-edge" aria-label="Entregas registradas">
@@ -158,9 +159,12 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
           </Button>
         )}
         {order.convertedToPointId && (
-          <p className="text-sm text-on-surface-soft">
-            Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.
-          </p>
+          <div className="space-y-2">
+            <p className="text-sm text-on-surface-soft">
+              El saldo mostrado es histórico y no indica un cobro pendiente en este pedido; su cobro se registra en el corte del punto.
+            </p>
+            <Button full variant="ghost" onClick={() => { onClose(); navigate("/ventas/puntos"); }}>Ir a Puntos de venta</Button>
+          </div>
         )}
         <Dialog
           open={balanceConfirmCents !== null}

@@ -248,7 +248,7 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
           <>
             <StatRow label="Recibido"><Money exact amount={planView.receivedCents / 100} /></StatRow>
             <StatRow
-              label={planView.balanceCents > 0 ? "Saldo" : totals.availableCredit > 0 ? "A favor" : "Saldo"}
+              label={order.convertedToPointId ? "Saldo histórico" : planView.balanceCents > 0 ? "Saldo" : totals.availableCredit > 0 ? "A favor" : "Saldo"}
               tone={planView.balanceCents > 0 && !order.convertedToPointId ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
             >
               {/* #189: a creditor's real "A favor" is the UNCONSUMED surplus.
@@ -260,7 +260,7 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
           <>
             <StatRow label={hasPaymentRecords ? "Recibido" : "Pagado"}><Money exact amount={totals.paid} /></StatRow>
             <StatRow
-              label={totals.availableCredit > 0 ? "A favor" : "Saldo"}
+              label={order.convertedToPointId ? "Saldo histórico" : totals.availableCredit > 0 ? "A favor" : "Saldo"}
               /* #563: a converted order owes nothing to collect here — its
                  cobro lives in the point's cut; red would read as pending. */
               tone={totals.balance > 0 && !order.convertedToPointId ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
@@ -310,9 +310,10 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
             reports a problem, that sheet is where Fer learns the order is
             history and where the management continues (Puntos de venta /
             corte). Hiding it left the orientation unreachable. */}
-        {status !== "cancelled" || (order.incidents?.length ?? 0) > 0 ? (
+        {((order.convertedToPointId && (order.incidents?.length ?? 0) > 0)
+          || (!order.convertedToPointId && (status !== "cancelled" || (order.incidents?.length ?? 0) > 0))) && (
           <Button variant="ghost" onClick={() => setIncidentOpen(true)}>Incidencia{(order.incidents?.length ?? 0) > 0 ? ` (${order.incidents!.length})` : ""}</Button>
-        ) : null}
+        )}
       </div>
       {/* #369: a cancelled order admits no new cobros — hide the charge row;
           the Cobros sheet stays reachable as read-only evidence. */}

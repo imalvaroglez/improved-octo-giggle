@@ -10,7 +10,7 @@ const store = vi.hoisted(() => ({
   loadOrderPayments: vi.fn(),
   registerOrderPayment: vi.fn(),
   materializeInheritedDeposit: vi.fn(),
-  state: { stores: [{ id: "s1", ownerUid: "owner-1" }] },
+  state: { stores: [{ id: "s1", ownerUid: "owner-1" }], orders: [] as Order[] },
   authUser: { uid: "owner-1", role: "member" } as { uid: string; role: string } | null,
 }));
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => store }));
@@ -50,6 +50,7 @@ function renderSheet(o: Order = order) {
 describe("OrderPaymentsSheet", () => {
   beforeEach(() => {
     store.payments = [];
+    store.state.orders = [];
     store.loadOrderPayments.mockReset().mockResolvedValue(undefined);
     store.registerOrderPayment.mockReset().mockResolvedValue(undefined);
     store.materializeInheritedDeposit.mockReset().mockResolvedValue(undefined);
@@ -69,6 +70,17 @@ describe("OrderPaymentsSheet", () => {
     expect(screen.getByText("$1,210.00")).toBeInTheDocument();
     expect(screen.getByText("$290.00")).toBeInTheDocument(); // saldo contra $1,500
     expect(store.loadOrderPayments).toHaveBeenCalledWith("o1");
+  });
+
+  it("keeps a converted balance historical and excludes it from the collectible total", async () => {
+    const converted: Order = { ...order, convertedToPointId: "point-1", items: [{ ...order.items[0], unitPrice: 800, subtotal: 800 }] };
+    store.state.orders = [converted, { ...order, id: "o2", items: [{ ...order.items[0], unitPrice: 800, subtotal: 800 }] }];
+    renderSheet(converted);
+
+    expect(await screen.findByText("Saldo histórico")).toBeInTheDocument();
+    expect(screen.getByText(/El saldo histórico no se incluye en el total por cobrar; el cobro se registra en el corte del punto/)).toBeInTheDocument();
+    expect(screen.getByText("Por cobrar en total").parentElement).toHaveTextContent("$800.00");
+    expect(screen.getByText("Por cobrar en total").parentElement).not.toHaveTextContent("$1,600.00");
   });
 
   it("registers a cobro with amount, method and date through the store action", async () => {
