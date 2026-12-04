@@ -1,4 +1,5 @@
 import { publicAvailabilitySignal, publicAvailabilityValue } from "../../lib/publicAvailability";
+import { closeReconciliationDocId, type CloseReconciliationDoc } from "../../lib/collectionReconciliation";
 import {
   arrayRemove,
   arrayUnion,
@@ -35,7 +36,7 @@ import { todayIso } from "../../lib/dates";
 import { creditFieldCents, effectiveOrderStatus, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
-import { deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
+import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { buildProfitDistributionDoc, type ProfitDistributionDoc } from "../../lib/profitDistribution";
@@ -541,6 +542,17 @@ export async function loadClosesForStore(storeId: string): Promise<Array<CloseSn
 }
 
 /** #459: the period's authorized profit distributions (history + cap). */
+/** #631 r2: ALL of the store's repartos (any period) — resolving a
+ * prior-distribution transfer needs the period it pays out, not just the
+ * current one. Read-only, store-scoped by rule. */
+export async function loadStoreProfitDistributions(
+  storeId: string
+): Promise<Array<ProfitDistributionDoc & { id: string }>> {
+  const { db } = getFirebase();
+  return getDocs(query(collection(db, "profitDistributions"), where("storeId", "==", storeId)))
+    .then((snap) => snap.docs.map((d) => ({ ...(d.data() as ProfitDistributionDoc), id: d.id })));
+}
+
 export async function loadProfitDistributions(
   storeId: string,
   period: string
@@ -1025,6 +1037,13 @@ export async function saveOrderWithStockTx(
     // unrelated to the evidence (notes, other lines) pass untouched.
     const evidenceError = incidentEvidenceError(previous, orderItems(order));
     if (evidenceError) throw new IncidentEvidenceError(evidenceError);
+    // #584: delivered pieces are evidence of what the clienta received — an
+    // edit that removes their line, swaps the piece, or drops below the
+    // delivered count strands the append-only delivery ledger (orphan
+    // evidence `pendingDeliveries` then ignores). Fail closed BEFORE any
+    // money/stock math runs, same discipline as the incident guard above.
+    const deliveryStrandError = previous ? deliveryEvidenceError(previous, orderItems(order)) : null;
+    if (deliveryStrandError) throw new DeliveryEvidenceError(deliveryStrandError);
     // #168: the money fields belong to the payment path — an order save carries
     // them through VERBATIM from the doc read here, so a full-document write
     // can never wipe a concurrent abono's accumulator (Firestore retries this
@@ -2326,6 +2345,11 @@ export async function republishStockSignals(
   changedProductIds: string[]
 ): Promise<void> {
   const { db } = getFirebase();
+  const trace = (stage: string) => {
+    if (import.meta.env.DEV && import.meta.env.VITE_FIREBASE_EMULATOR === "true") {
+      console.info(`#488-PROJ-STAGE: ${stage} ts=${Date.now()}`);
+    }
+  };
   const changed = new Set(changedProductIds);
   const published = products.filter((p) => p.storeId === store.id && isPublished(p));
   const candidates = published.filter((p) => changed.has(p.id));
@@ -2338,6 +2362,7 @@ export async function republishStockSignals(
     .map((id) => ({ id, storeId: store.id }) as Product);
   const targets = [...candidates, ...orphans];
   if (!targets.length) return;
+  trace(`detail-start targets=${targets.length}`);
 
   async function currentProduct(tx: Transaction, previous: Product): Promise<Product | null> {
     const snapshot = await tx.get(doc(db, "products", previous.id));
@@ -2358,13 +2383,17 @@ export async function republishStockSignals(
   // prevent another product's missing detail from being repaired.
   const details = await Promise.allSettled(targets.map((previous) =>
     runTransaction(db, async (tx) => {
+      trace(`detail-tx-enter product=${previous.id}`);
       const current = await currentProduct(tx, previous);
+      trace(`detail-product-read product=${previous.id} exists=${Boolean(current)}`);
       if (!current?.slug) return;
 
       const detailRef = doc(db, "publicProducts", publicProductId(store.id, current.slug));
       const detail = await tx.get(detailRef);
+      trace(`detail-public-read product=${previous.id} exists=${detail.exists()}`);
       if (!detail.exists()) {
         const activeStore = await currentStore(tx);
+        trace(`detail-store-read product=${previous.id} exists=${Boolean(activeStore)}`);
         if (activeStore) tx.set(detailRef, projectPublicProductDetail(current, activeStore.slug, categories, activeStore));
       } else {
         const patch = publicStockPatch(current, detail.data(), store.type);
@@ -2372,12 +2401,15 @@ export async function republishStockSignals(
       }
     })
   ));
+  trace(`detail-settled statuses=${details.map((detail) => detail.status).join(",")}`);
 
   // Read the current catalog and changed stock in one transaction. A retry
   // must not rewind pricing, categories, or products from a newer publication.
   const catalogRef = doc(db, "publicCatalogs", store.slug);
+  trace("catalog-start");
   await runTransaction(db, async (tx) => {
     const [activeStore, catalog] = await Promise.all([currentStore(tx), tx.get(catalogRef)]);
+    trace(`catalog-base-read store=${Boolean(activeStore)} catalog=${catalog.exists()}`);
     if (!activeStore) return;
     const summaries = catalog.data()?.products as Array<Record<string, unknown>> | undefined;
 
@@ -2390,6 +2422,7 @@ export async function republishStockSignals(
     }
 
     const current = await Promise.all(targets.map((previous) => currentProduct(tx, previous)));
+    trace(`catalog-products-read count=${current.filter(Boolean).length}`);
     const currentBySlug = new Map(current.flatMap((product) => product?.slug ? [[product.slug, product] as const] : []));
     const present = new Set(summaries.map((summary) => summary.productSlug));
     const next = summaries.map((summary) => {
@@ -2417,8 +2450,10 @@ export async function republishStockSignals(
     });
     if (next.length !== summaries.length || next.some((summary, index) => summary !== summaries[index])) {
       tx.update(catalogRef, { products: next });
+      trace(`catalog-update count=${next.length}`);
     }
   });
+  trace("catalog-committed");
 
   const failed = details.find((detail) => detail.status === "rejected");
   if (failed) throw failed.reason;
@@ -3516,4 +3551,35 @@ export async function convertOrderToFirstSurtidoTx(params: {
     throw new Error("La fecha física de entrega no es válida.");
   }
   return convertOrderTrusted({ storeId, pointId, orderId, physicalDate, intentId });
+}
+
+/** #631: load the period's reconciliation (null = sin cotejar todavía). */
+export async function loadCloseReconciliation(
+  storeId: string,
+  period: string
+): Promise<CloseReconciliationDoc | null> {
+  const { db } = getFirebase();
+  const snap = await getDoc(doc(db, "closeReconciliations", closeReconciliationDocId(storeId, period)));
+  if (!snap.exists()) return null;
+  return { ...(snap.data() as CloseReconciliationDoc), id: snap.id };
+}
+
+/** #631: save the reconciliation with optimistic concurrency (#373 idiom) —
+ * a save from a stale clone throws a typed conflict instead of silently
+ * winning. Rules enforce owner-only writes for the store. */
+export async function saveCloseReconciliation(
+  doc_: CloseReconciliationDoc
+): Promise<CloseReconciliationDoc> {
+  const { db } = getFirebase();
+  const ref = doc(db, "closeReconciliations", doc_.id);
+  const saved = await runTransaction(db, async (tx) => {
+    const current = await tx.get(ref);
+    if (current.exists() && (current.get("revision") as number) !== doc_.revision) {
+      throw new Error("CONFLICT: la conciliación cambió en otra sesión; recarga y vuelve a intentar.");
+    }
+    const next = { ...doc_, revision: doc_.revision + 1 };
+    tx.set(ref, next as unknown as Record<string, unknown>);
+    return next;
+  });
+  return saved as CloseReconciliationDoc;
 }

@@ -3,11 +3,11 @@
 // pieces/valuation, point creation with pilot defaults, and the
 // «Usar como surtido inicial» preview + trusted conversion call.
 import { useEffect, useState } from "react";
-import { matchRoute } from "../../lib/router";
+import { matchRoute, navigate } from "../../lib/router";
 import { todayIso } from "../../lib/dates";
 import { resetListRestoreForTests } from "../../lib/listRestore";
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent, cleanup, within, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, within, waitFor, act } from "@testing-library/react";
 import { PointNameTakenError } from "../../app/firebase/pointFunctions";
 import { PointCommissionRefusal } from "../../app/firebase/firestoreData";
 import { PointsOfSaleScreen } from "./PointsOfSaleScreen";
@@ -280,6 +280,46 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
       mocks.withdrawPointExhibitors, mocks.convertOrderToFirstSurtido]) {
       expect(movement).not.toHaveBeenCalled();
     }
+  });
+
+  it("#612: Enter dentro del nombre guarda en «Nuevo punto» con las mismas guardas", async () => {
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "Crear el primer punto" }));
+    const campo = screen.getByLabelText(/Nombre del punto/);
+    // Enter con el nombre vacío no envía: misma guarda que el botón.
+    fireEvent.keyDown(campo, { key: "Enter" });
+    expect(mocks.savePoint).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Nuevo punto de venta" })).toBeInTheDocument();
+    fireEvent.change(campo, { target: { value: "Mostrador centro" } });
+    fireEvent.keyDown(campo, { key: "Enter" });
+    await screen.findByText(/creado/i);
+    expect(mocks.savePoint).toHaveBeenCalledTimes(1);
+    expect(mocks.savePoint.mock.calls[0][0]).toMatchObject({ name: "Mostrador centro" });
+  });
+
+  it("#612: Enter en «Editar punto» renombra; el rechazo conserva texto y foco dentro del diálogo", async () => {
+    state.points = [{ id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina centro",
+      active: true, createdAt: NOW, updatedAt: NOW }];
+    mocks.renamePoint.mockRejectedValueOnce(new PointNameTakenError());
+    mount();
+    fireEvent.click(screen.getByText("Vitrina centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    const campo = screen.getByLabelText(/Nombre del punto/);
+    // Sin cambio, Enter no envía.
+    fireEvent.keyDown(campo, { key: "Enter" });
+    expect(mocks.renamePoint).not.toHaveBeenCalled();
+    fireEvent.change(campo, { target: { value: "Vitrina norte" } });
+    fireEvent.keyDown(campo, { key: "Enter" });
+    expect(await screen.findByText(/Ya existe un punto activo con ese nombre/i)).toBeInTheDocument();
+    expect(campo).toHaveValue("Vitrina norte");
+    expect(campo).toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "Editar punto" })).toBeInTheDocument();
+    // Corregido, Enter vuelve a guardar.
+    mocks.renamePoint.mockResolvedValueOnce(true);
+    fireEvent.change(campo, { target: { value: "Vitrina norte 2" } });
+    fireEvent.keyDown(campo, { key: "Enter" });
+    await screen.findByText(/Punto renombrado/i);
+    expect(mocks.renamePoint).toHaveBeenCalledTimes(2);
   });
 
   it("si otra sesión cambió el nombre, no se guarda y se explica qué hacer", async () => {
@@ -598,6 +638,69 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
   });
 });
 
+describe("#608 salir de la ficha protege la selección de inventario", () => {
+  const pointId = "store_olivia__mostrador";
+  const pointName = "Mostrador centro";
+  const productName = "Reloj Citizen";
+  const issueEntry: PointEntry = {
+    id: "pe1", storeId: "store_olivia", pointId, productId: "p1", productName,
+    entryDate: "2026-11-01", quantity: 10, consumedQty: 0,
+    markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW, updatedAt: NOW,
+  };
+
+  function withStockedPoint() {
+    state.points = [{ id: pointId, storeId: "store_olivia", name: pointName, active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    state.pointEntries = [issueEntry];
+  }
+
+  function openSelection() {
+    fireEvent.click(screen.getByText(pointName));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${productName}` }));
+    fireEvent.change(screen.getAllByLabelText(`Piezas de ${productName}`)[0], { target: { value: "3" } });
+  }
+
+  it("«Volver a puntos» pide decidir; quedarse conserva la selección y descartar sale", async () => {
+    withStockedPoint();
+    mount();
+    openSelection();
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    const guard = screen.getByRole("dialog", { name: "¿Descartar la captura del corte?" });
+    expect(within(guard).getByText(/esa captura se pierde/i)).toBeInTheDocument();
+    fireEvent.click(within(guard).getByRole("button", { name: "Seguir capturando" }));
+    expect(screen.getByRole("checkbox", { name: `Seleccionar ${productName}` })).toBeChecked();
+    expect(screen.getAllByLabelText(`Piezas de ${productName}`)[0]).toHaveValue("3");
+
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Descartar y salir" }));
+    expect(await screen.findByLabelText("Buscar puntos")).toBeInTheDocument();
+  });
+
+  it("la navegación y el retroceso del navegador también protegen la selección", async () => {
+    withStockedPoint();
+    mount();
+    openSelection();
+    act(() => { navigate("/inicio"); });
+    let guard = await screen.findByRole("dialog", { name: "¿Descartar la captura del corte?" });
+    fireEvent.click(within(guard).getByRole("button", { name: "Seguir capturando" }));
+    expect(screen.getAllByLabelText(`Piezas de ${productName}`)[0]).toHaveValue("3");
+
+    await act(async () => { window.history.back(); });
+    guard = await screen.findByRole("dialog", { name: "¿Descartar la captura del corte?" });
+    fireEvent.click(within(guard).getByRole("button", { name: "Descartar y salir" }));
+    await waitFor(() => expect(screen.queryByLabelText(`Piezas de ${productName}`)).toBeNull());
+    expect(screen.queryByRole("dialog", { name: "¿Descartar la captura del corte?" })).toBeNull();
+  });
+
+  it("sin selección, volver a puntos no muestra una confirmación", async () => {
+    withStockedPoint();
+    mount();
+    fireEvent.click(screen.getByText(pointName));
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    expect(await screen.findByLabelText("Buscar puntos")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "¿Descartar la captura del corte?" })).toBeNull();
+  });
+});
+
 describe("#524 surtir del almacén y retirar en la ficha", () => {
   it("surtir propone el precio del nivel del punto y llama al callable con centavos exactos", async () => {
     state.points = [
@@ -621,6 +724,31 @@ describe("#524 surtir del almacén y retirar en la ficha", () => {
       lines: [{ productId: "p1", qty: 2, markedPriceCents: 95000 }],
     });
     expect(mocks.stockPoint.mock.calls[0][0].physicalDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("#627: mientras surte, el botón anuncia el trabajo y el diálogo no se cierra", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.pointEntries = [];
+    let release: (value: { stocked: boolean; units: number }) => void = () => {};
+    mocks.stockPoint.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Surtir del almacén" }));
+    fireEvent.change(screen.getByLabelText("Cantidad de Perfume Chanel Chance 100 ml"), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Agregar Perfume Chanel Chance 100 ml" }));
+    fireEvent.click(screen.getByRole("button", { name: "Surtir piezas" }));
+    // El aviso de trabajo en curso es visible (un arranque en frío puede tardar).
+    const trabajando = await screen.findByRole("button", { name: /Surtiendo/i });
+    expect(trabajando).toBeDisabled();
+    // Ni Cancelar ni Escape abandonan la captura mientras viaja.
+    expect(screen.getByRole("button", { name: "Cancelar" })).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Surtir del almacén" }), { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Surtir del almacén" })).toBeInTheDocument();
+    release({ stocked: true, units: 2 });
+    await screen.findByText(/Surtido: 2 piezas/i);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Surtir del almacén" })).toBeNull());
   });
 
   it("regresión multilínea: una confirmación guarda todas las líneas de búsquedas sucesivas aunque la última siga activa", async () => {
@@ -775,6 +903,26 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
+  it("#620: si Testing actualiza el corte a cobrado mientras el diálogo está abierto, explica el bloqueo y deshabilita Anular", () => {
+    withCorte();
+    const view = mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Anular corte" }).slice(-1)[0]);
+    fireEvent.change(screen.getByLabelText("Motivo"), { target: { value: "Se capturó dos veces" } });
+
+    state.pointOperations = [
+      ...state.pointOperations.map((op) => op.id === "corte_latest" ? { ...op, status: "cobrado" as const } : op),
+      { id: "cobro_x", storeId: "store_olivia", pointId: "store_olivia__mostrador", kind: "cobro" as const, corteId: "corte_latest", amountCents: 40000, method: "cash" as const, date: "2026-11-27", confirmedBy: "u1", confirmedAt: "2026-11-27T10:00:00.000Z" } as never,
+    ];
+    act(() => view.rerender(<ToastProvider><RoutedPoints /></ToastProvider>));
+
+    const dialog = screen.getByRole("dialog", { name: "Anular corte" });
+    expect(within(dialog).getByRole("status")).toHaveTextContent(/ya tiene su cobro registrado/i);
+    expect(within(dialog).getByLabelText("Motivo")).toHaveValue("Se capturó dos veces");
+    expect(within(dialog).getByRole("button", { name: "Anular corte" })).toBeDisabled();
+  });
+
   it("un corte ya cobrado o sin cortes pendientes no ofrece anulación", () => {
     state.points = [
       { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
@@ -824,6 +972,301 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     await screen.findByText(/Corte registrado.*2|Quedan/i);
     const third = mocks.registerPointCut.mock.calls[2];
     expect(third[0].intentId).not.toBe(first[0].intentId);
+  });
+
+  it("corte: una captura editada no reutiliza el intentId de una respuesta perdida y se conserva", async () => {
+    withPoint();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
+    mocks.registerPointCut.mockRejectedValueOnce(new Error("Network request failed"));
+    mocks.registerPointCut.mockResolvedValueOnce({
+      registered: false,
+      intentMismatch: true,
+      existingOperation: { id: "corte_guardado", units: 1 },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Network request failed/i);
+    fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+
+    const quantity = screen.getAllByLabelText("Piezas de Reloj Citizen")[0] as HTMLInputElement;
+    fireEvent.change(quantity, { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/corte_guardado ya se registró con 1 pieza.*captura actual no se aplicó/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(2);
+    const [first, second] = mocks.registerPointCut.mock.calls;
+    expect(second[0].intentId).toBe(first[0].intentId);
+    expect(second[0].lines).toMatchObject([{ soldQty: 2 }]);
+    expect(alert.textContent).toMatch(/corte_guardado|1 pieza/i);
+    expect(screen.getByRole("button", { name: "Iniciar otro corte" })).toBeEnabled();
+    expect(quantity.value).toBe("2");
+    expect(screen.getByLabelText("Seleccionar Reloj Citizen")).toBeChecked();
+
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar otro corte" }));
+    expect(screen.getByText(/corte_guardado ya registró 1 pieza\. La captura editada no se aplicó;.*operación adicional/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledTimes(3);
+    expect(mocks.registerPointCut.mock.calls[2][0].intentId).not.toBe(first[0].intentId);
+    expect(mocks.registerPointCut.mock.calls[2][0].lines).toMatchObject([{ soldQty: 2 }]);
+    expect(screen.getByLabelText("Seleccionar Reloj Citizen")).not.toBeChecked();
+  });
+
+  it("retiro: una captura editada no reutiliza el intentId de una respuesta perdida y se conserva", async () => {
+    withPoint();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
+    mocks.withdrawFromPoint.mockRejectedValueOnce(new Error("Network request failed"));
+    mocks.withdrawFromPoint.mockResolvedValueOnce({
+      withdrawn: false,
+      intentMismatch: true,
+      existingOperation: { id: "retiro_guardado", units: 1 },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar retiro" }));
+    await screen.findByText(/Network request failed/i);
+    fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+
+    const quantity = screen.getAllByLabelText("Piezas de Reloj Citizen")[0] as HTMLInputElement;
+    fireEvent.change(quantity, { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar retiro" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/retiro_guardado ya se registró con 1 pieza.*captura actual no se aplicó/i);
+    expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(2);
+    const [first, second] = mocks.withdrawFromPoint.mock.calls;
+    expect(second[0].intentId).toBe(first[0].intentId);
+    expect(second[0].lines).toMatchObject([{ qty: 2 }]);
+    expect(alert.textContent).toMatch(/retiro_guardado|1 pieza/i);
+    expect(screen.getByRole("button", { name: "Iniciar otro retiro" })).toBeEnabled();
+    expect(quantity.value).toBe("2");
+    expect(screen.getByLabelText("Seleccionar Reloj Citizen")).toBeChecked();
+
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar otro retiro" }));
+    expect(screen.getByText(/retiro_guardado ya registró 1 pieza\. La captura editada no se aplicó;.*operación adicional/i)).toBeInTheDocument();
+    mocks.withdrawFromPoint.mockResolvedValueOnce({ withdrawn: true, units: 2 });
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar retiro" }));
+    await screen.findByText(/Retiro: 2 piezas/i);
+    expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(3);
+    expect(mocks.withdrawFromPoint.mock.calls[2][0].intentId).not.toBe(first[0].intentId);
+    expect(mocks.withdrawFromPoint.mock.calls[2][0].lines).toMatchObject([{ qty: 2 }]);
+    expect(screen.getByLabelText("Seleccionar Reloj Citizen")).not.toBeChecked();
+  });
+
+  it.each(["corte", "retiro"] as const)("%s: una captura con conflicto sigue visible si el inventario retira la selección", async (kind) => {
+    withPoint();
+    state.pointEntries.push({
+      ...ISSUE_ENTRY,
+      id: "pe-cartera",
+      productId: "p2",
+      productName: "Cartera",
+      variantId: "v-cafe",
+      variantColor: "Café",
+      quantity: 3,
+      markedPriceCents: 68000,
+    });
+    const isCut = kind === "corte";
+    const operation = isCut ? mocks.registerPointCut : mocks.withdrawFromPoint;
+    const previousId = isCut ? "corte_guardado" : "retiro_guardado";
+    operation.mockRejectedValueOnce(new Error("Network request failed"));
+    operation.mockResolvedValueOnce(isCut
+      ? { registered: false, intentMismatch: true, existingOperation: { id: previousId, units: 1 } }
+      : { withdrawn: false, intentMismatch: true, existingOperation: { id: previousId, units: 1 } });
+
+    const view = mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: isCut ? "Registrar corte" : "Retirar al almacén" }));
+    fireEvent.click(screen.getByRole("button", { name: isCut ? "Confirmar corte" : "Confirmar retiro" }));
+    await screen.findByText(/Network request failed/i);
+    fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: isCut ? "Registrar corte" : "Retirar al almacén" }));
+    fireEvent.click(screen.getByRole("button", { name: isCut ? "Confirmar corte" : "Confirmar retiro" }));
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+
+    state.pointEntries[0] = { ...ISSUE_ENTRY, consumedQty: ISSUE_ENTRY.quantity };
+    state.pointEntries = [...state.pointEntries];
+    view.rerender(
+      <ToastProvider>
+        <RoutedPoints />
+      </ToastProvider>
+    );
+    expect(await screen.findByText(new RegExp(`${previousId} ya se registró; la captura nueva no se aplicó`))).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Seleccionar Cartera · Café"));
+    fireEvent.click(screen.getByRole("button", { name: isCut ? "Registrar corte" : "Retirar al almacén" }));
+    const confirm = screen.getByRole("button", { name: isCut ? "Confirmar corte" : "Confirmar retiro" });
+    expect(confirm).toBeDisabled();
+    expect(operation).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: isCut ? "Iniciar otro corte" : "Iniciar otro retiro" }));
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    await screen.findByText(isCut ? /Corte registrado/i : /Retiro: 1 piezas/i);
+    expect(operation).toHaveBeenCalledTimes(3);
+    expect(operation.mock.calls[2][0].intentId).not.toBe(operation.mock.calls[0][0].intentId);
+  });
+
+  it.each([
+    ["corte", "cancelar el diálogo", () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancelar operación" }));
+    }],
+    ["corte", "limpiar la selección", () => {
+      fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+      fireEvent.click(screen.getByRole("button", { name: "Limpiar" }));
+    }],
+    ["retiro", "cancelar el diálogo", () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancelar operación" }));
+    }],
+    ["retiro", "limpiar la selección", () => {
+      fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+      fireEvent.click(screen.getByRole("button", { name: "Limpiar" }));
+    }],
+  ])("%s: %s no borra la intención de un resultado desconocido", async (kind, _label, discard) => {
+    withPoint();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "2" } });
+    const operation = kind === "corte" ? mocks.registerPointCut : mocks.withdrawFromPoint;
+    operation.mockRejectedValueOnce(new Error("Network request failed"));
+    fireEvent.click(screen.getByRole("button", { name: kind === "corte" ? "Registrar corte" : "Retirar al almacén" }));
+    fireEvent.click(screen.getByRole("button", { name: kind === "corte" ? "Confirmar corte" : "Confirmar retiro" }));
+    await screen.findByText(/Network request failed/i);
+
+    discard();
+
+    // Lo descartado sigue a la vista: su resultado sigue sin saberse.
+    expect(await screen.findByText(new RegExp(`No llegó la respuesta del último ${kind}`, "i"))).toBeInTheDocument();
+    // La captura siguiente viaja bajo la MISMA intención: si la primera llegó
+    // a registrarse, el servidor responde sobre ella; nunca escribe dos veces.
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: kind === "corte" ? "Registrar corte" : "Retirar al almacén" }));
+    fireEvent.click(screen.getByRole("button", { name: kind === "corte" ? "Confirmar corte" : "Confirmar retiro" }));
+    await screen.findByText(kind === "corte" ? /Corte registrado/i : /Retiro: 1 piezas/i);
+    expect(operation).toHaveBeenCalledTimes(2);
+    const [first, second] = operation.mock.calls;
+    expect(first[0].intentId).toBeTruthy();
+    expect(second[0].intentId).toBe(first[0].intentId);
+  });
+
+  it("corte: cambiar de punto y volver conserva la intención pendiente", async () => {
+    withPoint();
+    state.points.push({
+      id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina", active: true,
+      commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+    });
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "2" } });
+    mocks.registerPointCut.mockRejectedValueOnce(new Error("Network request failed"));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Network request failed/i);
+    fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "¿Descartar la captura del corte?" })).getByRole("button", { name: "Descartar y salir" }));
+    await screen.findByLabelText("Buscar puntos");
+
+    // Otro punto mientras tanto: la intención del primero se aparca, no se borra.
+    fireEvent.click(screen.getByText("Vitrina"));
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await screen.findByLabelText("Buscar puntos");
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    expect(await screen.findByText(/No llegó la respuesta del último corte/i)).toBeInTheDocument();
+
+    // Al volver al punto, revisar recupera la captura original aunque la ficha
+    // haya limpiado el estado de selección al salir.
+    fireEvent.click(screen.getByRole("button", { name: "Revisar ese corte" }));
+    const revisado = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(revisado).getByText("2 × $100.00")).toBeInTheDocument();
+    expect(within(revisado).getByRole("button", { name: "Confirmar corte" })).toBeEnabled();
+    mocks.registerPointCut.mockResolvedValueOnce({ registered: false, alreadyRegistered: true, totals: { netCents: 15000 } });
+    fireEvent.click(within(revisado).getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/ya estaba registrado/i);
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).toBe(mocks.registerPointCut.mock.calls[0][0].intentId);
+
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Corte registrado/i);
+    const [first, second] = mocks.registerPointCut.mock.calls;
+    expect(second[0].intentId).toBe(first[0].intentId);
+
+    // A confirmed outcome retires the parked retry. Reopening the point must
+    // not revive it as if a response were still missing.
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "¿Descartar la captura del corte?" })).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await screen.findByLabelText("Buscar puntos");
+    fireEvent.click(screen.getByText("Vitrina"));
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await screen.findByLabelText("Buscar puntos");
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    expect(screen.queryByText(/No llegó la respuesta del último corte/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut.mock.calls[2][0].intentId).not.toBe(first[0].intentId);
+  });
+
+  it("retiro: 250 variedades de una pieza exceden el presupuesto de escrituras y se explica antes de confirmar", async () => {
+    withPoint();
+    state.pointEntries = Array.from({ length: 250 }, (_, i) => ({
+      ...ISSUE_ENTRY, id: `pe${i}`, productId: `p${i}`, productName: `Pieza ${i}`,
+    }));
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar todas las filas visibles"));
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    // 250 productos + 250 entradas + la operación = 501 escrituras: Firestore
+    // sólo admite 500 por transacción. La operación no puede completarse.
+    expect(screen.getByRole("button", { name: "Confirmar retiro" })).toBeDisabled();
+    expect(screen.getByText(/Retíralo en partes más pequeñas/i)).toBeInTheDocument();
+    expect(mocks.withdrawFromPoint).not.toHaveBeenCalled();
+  });
+
+  it("retiro: 240 variedades de una pieza sí caben en el presupuesto de escrituras", async () => {
+    withPoint();
+    state.pointEntries = Array.from({ length: 240 }, (_, i) => ({
+      ...ISSUE_ENTRY, id: `pe${i}`, productId: `p${i}`, productName: `Pieza ${i}`,
+    }));
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar todas las filas visibles"));
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    expect(screen.getByRole("button", { name: "Confirmar retiro" })).toBeEnabled();
+  });
+
+  it("corte: 497 entregas de una misma variedad exceden el presupuesto de escrituras", async () => {
+    withPoint();
+    state.pointEntries = Array.from({ length: 497 }, (_, i) => ({ ...ISSUE_ENTRY, id: `lot${i}`, quantity: 1 }));
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "497" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    expect(screen.getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
+    expect(screen.getByText(/Regístralo en partes más pequeñas/i)).toBeInTheDocument();
+    expect(mocks.registerPointCut).not.toHaveBeenCalled();
   });
 
   it("cobro: el reintento lleva el MISMO intentId", async () => {
@@ -1322,6 +1765,60 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     state.pointOperations = [CORTE_3P];
   }
 
+  it("#620 M1: si el corte se cobra en paralelo, el diálogo abierto explica por qué se bloqueó", async () => {
+    withCorteOf3();
+    const view = mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+    // Mientras revisa la corrección, otra sesión cobra el corte.
+    state.pointOperations = [
+      ...state.pointOperations.map((op) => op.id === "corte_3p" ? { ...op, status: "cobrado" as const } : op),
+      { id: "cobro_x", storeId: "store_olivia", pointId: POINT.id, kind: "cobro" as const, corteId: "corte_3p", amountCents: 163200, method: "cash" as const, date: "2026-11-27", confirmedBy: "u1", confirmedAt: "2026-11-27T10:00:00.000Z" } as never,
+    ];
+    view.rerender(
+      <ToastProvider>
+        <RoutedPoints />
+      </ToastProvider>
+    );
+    const dialogo = screen.getByRole("dialog", { name: "Corregir corte" });
+    expect(await within(dialogo).findByText(/ya tiene su cobro registrado/i)).toBeInTheDocument();
+    expect(within(dialogo).getByRole("button", { name: "Corregir corte" })).toBeDisabled();
+  });
+
+  it("#620 M2: una captura inválida no pinta resumen vacío; a cero piezas se explica que el camino es Anular", () => {
+    withCorteOf3();
+    // Un movimiento posterior vuelve esta corrección de sólo reducción.
+    state.pointOperations.push({
+      ...CORTE_3P, id: "corte_post", confirmedAt: "2026-11-26T13:00:00.000Z",
+      lines: [{ productId: "p2", variantId: "v-negra", markedPriceCents: 68000, soldQty: 1 }],
+    } as never);
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte (sólo reducir)" }).slice(-1)[0]);
+    // Aumento inválido (3 → 5): el aviso se lee y no hay resumen engañoso.
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "5" } });
+    expect(screen.getByRole("alert").textContent).toMatch(/respeta las cantidades del corte original/);
+    expect(screen.queryByText(/Corregido: 0 piezas/)).toBeNull();
+    // Cero piezas: el botón espera y se explica el camino correcto.
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "0" } });
+    expect(screen.getByText(/usa «Anular corte»/i)).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]).toBeDisabled();
+  });
+
+  it("#620 M2: un aumento que excede la disponibilidad no sugiere anular el corte", () => {
+    withCorteOf3();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "11" } });
+
+    expect(screen.queryByText(/Corregido: 0 piezas/)).toBeNull();
+    expect(screen.queryByText(/usa «Anular corte»/i)).toBeNull();
+  });
+
   it("la ficha lista el corte concreto con fecha, estado e importe y ofrece corregirlo desde el registro", () => {
     withCorteOf3();
     mount();
@@ -1346,6 +1843,46 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(within(detail).getAllByText("$1,632.00").length).toBeGreaterThan(0);
   });
 
+  it("#620 (UX): la fila del corte anuncia sus piezas con variante y el camino de corrección cuando ya está cobrado", () => {
+    withCorteOf3();
+    const view = mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    // M3: producto y variante leídos en la fila, no sólo el importe.
+    expect(screen.getByText(/3 Café · Cartera de piel/)).toBeTruthy();
+    view.unmount();
+    // Ventas cobradas: el bloqueo dice cómo corregirse.
+    state.pointOperations = [
+      { ...CORTE_3P, status: "cobrado" as const },
+      { id: "cobro_x", storeId: "store_olivia", pointId: POINT.id, kind: "cobro" as const, corteId: "corte_3p", amountCents: 163200, method: "cash" as const, date: "2026-11-27", confirmedBy: "u1", confirmedAt: "2026-11-27T10:00:00.000Z" } as never,
+    ];
+    const cobrado = mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    expect(screen.getByText(/El corte ya tiene su cobro registrado\./)).toBeTruthy();
+    expect(screen.getByText(/Para corregirlo, pide el ajuste desde el cierre de su mes\./)).toBeTruthy();
+    cobrado.unmount();
+  });
+
+  it("#620 (UX): la fila anuncia «sólo reducir» cuando hay movimientos posteriores y el corte corregido conserva su lugar por fecha", () => {
+    withCorteOf3();
+    state.pointOperations = [
+      CORTE_3P,
+      // Movimiento posterior (retiro) al corte → la corrección es de sólo reducción.
+      { id: "reti_post", storeId: "store_olivia", pointId: POINT.id, kind: "retiro" as const, lines: [], entryAllocations: [], units: 1, confirmedBy: "u1", confirmedAt: "2026-11-26T13:00:00.000Z" } as never,
+      // Un corte confirmado DESPUÉS pero con fecha efectiva ANTERIOR queda después en la lista por fecha.
+      { ...CORTE_3P, id: "corte_temprano", effectiveDate: "2026-11-20", confirmedAt: "2026-11-27T09:00:00.000Z", lines: [{ productId: "p2", variantId: "v-negra", markedPriceCents: 68000, soldQty: 1 }] },
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    // La fila lo anuncia antes de abrir el diálogo.
+    expect(screen.getByRole("button", { name: "Corregir corte (sólo reducir)" })).toBeTruthy();
+    // Orden por fecha efectiva: 20 nov (temprano) antes que 26 nov (el corregido).
+    const fechas = screen.getAllByText(/2[06] nov.*2026/).map((node) => node.textContent ?? "");
+    expect(fechas[0]).toMatch(/20 nov/);
+    expect(fechas[1]).toMatch(/26 nov/);
+
   it("recupera la captura original: cantidad por variante, disponibilidad restaurada y resumen original", () => {
     withCorteOf3();
     mount();
@@ -1359,6 +1896,10 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect((vendidas[0] as HTMLInputElement).value).toBe("3");
     expect((vendidas[1] as HTMLInputElement).value).toBe("");
     expect(screen.getByText(/Original: 3 piezas/)).toBeTruthy();
+    // #620 M3: la variante se lee COMPLETA en la línea (nombre + color), sin truncar.
+    const dialogo = screen.getByRole("dialog", { name: "Corregir corte" });
+    expect(within(dialogo).getAllByText("Cartera de piel").length).toBe(2); // Café y Negra
+    expect(within(dialogo).getAllByText("Café").length).toBeGreaterThan(0);
     // Al abrir, original y corregido coinciden: el efecto se revisa al editar.
     expect(screen.getAllByText(/neto \$1,632/).length).toBe(2);
     // Sin motivo no hay confirmación posible.
@@ -1459,7 +2000,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     // #583 code review (Mayor): el cobro es una vía independiente — un corte
     // por cobrar CON movimientos posteriores conserva su ruta de cobro.
     expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte (sólo reducir)" }));
     expect(screen.getAllByLabelText("Vendidas")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "+ Agregar baja" })).toBeNull();
     // The original had no write-offs and none can be added: no empty Bajas block.
@@ -1611,7 +2152,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     // Only the replacement is still correctable: the original is annulled and the later cut is paid.
-    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte (sólo reducir)" }));
     // The same limit as on its original: the replacement can only be reduced.
     expect(screen.getByText("Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.")).toBeTruthy();
     expect(screen.getByText(/2 en el corte/)).toBeTruthy();
@@ -2149,6 +2690,8 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
     // Escritorio y móvil renderizan su propio campo de piezas.
     fireEvent.change(screen.getAllByLabelText(`Piezas de ${fila}`)[0], { target: { value: "3" } });
     fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    // #608: salir con captura pide la decisión explícita antes de descartar.
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Descartar y salir" }));
     fireEvent.click(await screen.findByRole("button", { name: /Mostrador entrada/ }));
 
     // La selección es la única captura (#598): en el otro punto empieza en blanco.
@@ -2330,6 +2873,63 @@ describe("#574 ficha del punto: vista propia, columnas y búsqueda", () => {
 // (#583). Both must compose: the full visita (corte → retiro → resurtido) and
 // the correction of the last eligible corte happen FROM the own view, keep it
 // open, and keep its context (historial, búsqueda, regreso al listado).
+describe("#609 «Retirar» y la captura del corte distinguen la variante sin cortar el nombre", () => {
+  const LONG_NAME = "Collar Baúl Vintage con Dije de Molino";
+  function withTwoVariantsInPoint() {
+    state.products = [{
+      ...plainProduct(),
+      id: "p9",
+      name: LONG_NAME,
+      quantityOnHand: undefined,
+      variants: [
+        { id: "v-oro", color: "Oro Rosa", quantityOnHand: 4, createdAt: NOW, updatedAt: NOW },
+        { id: "v-plata", color: "Plata Vieja", quantityOnHand: 6, createdAt: NOW, updatedAt: NOW },
+      ],
+    } as Product];
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+    ];
+    const entry = (id: string, variantId: string, variantColor: string, quantity: number): PointEntry => ({
+      id, storeId: "store_olivia", pointId: "store_olivia__mostrador", productId: "p9",
+      productName: LONG_NAME, variantId, variantColor, entryDate: "2026-11-01", quantity, consumedQty: 0,
+      markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW, updatedAt: NOW,
+    });
+    state.pointEntries = [entry("pe-oro", "v-oro", "Oro Rosa", 10), entry("pe-plata", "v-plata", "Plata Vieja", 6)];
+  }
+
+  it("«Retirar»: dos variantes del mismo nombre largo se distinguen de un vistazo", () => {
+    withTwoVariantsInPoint();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${LONG_NAME} · Oro Rosa` }));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${LONG_NAME} · Plata Vieja` }));
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    const dialog = screen.getByRole("dialog");
+    const itemNames = [...dialog.querySelectorAll("li > p.font-semibold")].map((item) => item.textContent);
+    expect(itemNames).toHaveLength(2);
+    expect(itemNames[0]).toContain(`${LONG_NAME} · Oro Rosa`);
+    expect(itemNames[1]).toContain(`${LONG_NAME} · Plata Vieja`);
+    // El nombre no se corta: sin truncate, con quiebre de línea.
+    const nameP = dialog.querySelector("li > p.font-semibold") as HTMLParagraphElement;
+    expect(nameP.className).not.toContain("truncate");
+    expect(nameP.className).toContain("break-words");
+    expect(within(dialog).getByText(/Punto 10 → 9/)).toBeTruthy();
+    expect(within(dialog).getByText(/Punto 6 → 5/)).toBeTruthy();
+  });
+
+  it("la captura del corte muestra la variante completa y el nombre sin cortar", () => {
+    withTwoVariantsInPoint();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${LONG_NAME} · Oro Rosa` }));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${LONG_NAME} · Plata Vieja` }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    const dialog = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(dialog).getByText(`${LONG_NAME} · Oro Rosa`)).toBeInTheDocument();
+    expect(within(dialog).getByText(`${LONG_NAME} · Plata Vieja`)).toBeInTheDocument();
+  });
+});
+
 describe("#574 × #583 cruce: visita completa y corrección desde la ficha como vista propia", () => {
   const PUNTO = "store_olivia__mostrador";
 
@@ -3415,7 +4015,13 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     });
   });
 
-  it("corte: desmarcar la última fila seleccionada retira el intento", async () => {
+  // #605 (H1, dictamen de código sobre 92cb6e20): descartar una captura con
+  // resultado desconocido ya no retira el intento — la captura siguiente lo
+  // reutiliza para que el servidor deduplique (already-registered o
+  // intentMismatch) y nunca aplique dos veces. Los intentos con resultado
+  // CONOCIDO (rechazo del servidor, ya reconciliado) sí se retiran al
+  // descartar.
+  it("corte: desmarcar la última fila seleccionada conserva el intento de un resultado desconocido", async () => {
     mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
     mount();
     fireEvent.click(screen.getByText("Centro"));
@@ -3432,10 +4038,10 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
     await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(2));
-    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(primera.intentId);
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).toBe(primera.intentId);
   });
 
-  it("vaciar la selección con la casilla de cabecera retira el intento", async () => {
+  it("vaciar la selección con la casilla de cabecera conserva el intento de un resultado desconocido", async () => {
     mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
     mount();
     fireEvent.click(screen.getByText("Centro"));
@@ -3454,10 +4060,10 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
     await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(2));
-    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(primera.intentId);
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).toBe(primera.intentId);
   });
 
-  it("retiro: «Cancelar operación», desmarcar la última fila o un retiro confirmado retiran el intento", async () => {
+  it("retiro: «Cancelar operación» y desmarcar la última fila conservan el intento desconocido; un retiro confirmado retira el intento", async () => {
     mocks.withdrawFromPoint.mockRejectedValueOnce(respuestaPerdida());
     mount();
     fireEvent.click(screen.getByText("Centro"));
@@ -3474,7 +4080,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Confirmar retiro" }));
     await waitFor(() => expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(2));
     const segunda = mocks.withdrawFromPoint.mock.calls[1][0];
-    expect(segunda.intentId).not.toBe(primera.intentId);
+    expect(segunda.intentId).toBe(primera.intentId);
     fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Volver a selección" }));
 
     fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` })); // desmarcar la última fila
@@ -3484,7 +4090,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     fireEvent.click(within(screen.getByRole("dialog", { name: "Retirar al almacén" })).getByRole("button", { name: "Confirmar retiro" }));
     await screen.findByText(/Retiro: 2 piezas/i);
     const tercera = mocks.withdrawFromPoint.mock.calls[2][0];
-    expect(tercera.intentId).not.toBe(segunda.intentId);
+    expect(tercera.intentId).toBe(segunda.intentId);
 
     // Un retiro confirmado retira el intento: la siguiente captura es otra operación.
     state.pointEntries = [entry("pe-c"), entry("pe-d", { quantity: 3 })];
@@ -3561,7 +4167,9 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     expect(await screen.findByRole("checkbox", { name: `Seleccionar ${FILA}` })).not.toBeChecked();
   });
 
-  it("la captura que sigue a «Cancelar operación» es una operación nueva", async () => {
+  // #605 (H1): la captura que sigue a un descarte con resultado desconocido
+  // reutiliza la MISMA intención — el servidor deduplica por ella.
+  it("la captura que sigue a «Cancelar operación» reutiliza la intención del resultado desconocido", async () => {
     mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
     mount();
     fireEvent.click(screen.getByText("Centro"));
@@ -3580,10 +4188,10 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     mocks.registerPointCut.mockResolvedValueOnce({ registered: true, totals: { netCents: 16000 } });
     fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
     await screen.findByText(/Corte registrado/i);
-    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(primera.intentId);
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).toBe(primera.intentId);
   });
 
-  it("«Limpiar» termina la operación: la captura que sigue lleva otra intención", async () => {
+  it("«Limpiar» conserva la intención del resultado desconocido para la captura que sigue", async () => {
     mocks.registerPointCut.mockRejectedValueOnce(respuestaPerdida());
     mount();
     fireEvent.click(screen.getByText("Centro"));
@@ -3599,7 +4207,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar corte" })).getByRole("button", { name: "Confirmar corte" }));
     await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledTimes(2));
-    expect(mocks.registerPointCut.mock.calls[1][0].intentId).not.toBe(primera.intentId);
+    expect(mocks.registerPointCut.mock.calls[1][0].intentId).toBe(primera.intentId);
   });
 
   it("un rechazo del servidor se lee dentro del diálogo y conserva lo capturado", async () => {
@@ -3765,10 +4373,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       expect(mocks.registerPointCut).not.toHaveBeenCalled();
     });
 
-    it("si otra sesión se lleva TODA la selección con el diálogo abierto, la confirmación lleva su intención y el servidor explica el rechazo", async () => {
-      mocks.registerPointCut.mockRejectedValueOnce(
-        rechazoDelServidor("No hay suficientes piezas a ese precio para vender 2: faltan 2.")
-      );
+    it("si otra sesión se lleva TODA la selección con el diálogo abierto, muestra el faltante y bloquea el corte", async () => {
       mount();
       fireEvent.click(screen.getByText("Centro"));
       marcarAmbas();
@@ -3784,17 +4389,15 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       state.pointEntries = [...perfume(3), ...broche().map((piece) => ({ ...piece, consumedQty: piece.quantity }))];
       repintar();
 
-      // La confirmación nunca viaja sin intención: el servidor recibe la del intento y dice el rechazo en su lengua.
-      fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
-      expect(await within(dialogo).findByRole("alert")).toHaveTextContent("No hay suficientes piezas a ese precio para vender 2: faltan 2.");
+      // El detalle vivo ya sabe que no hay piezas: explica el faltante y evita un rechazo genérico del servidor.
+      expect(within(dialogo).getByRole("alert")).toHaveTextContent("No hay suficientes piezas a ese precio para vender 2: faltan 2.");
+      expect(within(dialogo).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
       expect(within(dialogo).queryByText(/identificador de intento/i)).toBeNull();
-      expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
-      expect(mocks.registerPointCut.mock.calls[0][0].intentId).toMatch(/^[0-9a-z-]{10,}$/);
+      expect(mocks.registerPointCut).not.toHaveBeenCalled();
 
       // Al volver no queda selección: no hay nada que confirmar hasta capturar de nuevo.
       fireEvent.click(within(dialogo).getByRole("button", { name: "Volver a selección" }));
       expect(screen.queryByRole("button", { name: "Registrar corte" })).toBeNull();
-      const primeraIntencion = mocks.registerPointCut.mock.calls[0][0].intentId;
 
       // Vuelven las piezas y captura OTRA venta: empieza de cero — otra intención, la fecha de hoy,
       // la comisión del punto y sin observaciones ajenas.
@@ -3808,16 +4411,14 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       mocks.registerPointCut.mockResolvedValueOnce({ registered: true, totals: { netCents: 4000 } });
       fireEvent.click(within(nueva).getByRole("button", { name: "Confirmar corte" }));
       await screen.findByText(/Corte registrado/i);
-      const segunda = mocks.registerPointCut.mock.calls[1][0];
+      const segunda = mocks.registerPointCut.mock.calls[0][0];
       expect(segunda.intentId).toMatch(/^[0-9a-z-]{10,}$/);
-      expect(segunda.intentId).not.toBe(primeraIntencion);
       expect(segunda.effectiveDate).toBe(todayIso());
       expect(segunda.commissionRate).toBe(0.2);
       expect(segunda.observations).toBe("Cierre del día");
     });
 
-    it("retiro: si la selección se va entera con el diálogo abierto, la confirmación lleva su intención", async () => {
-      mocks.withdrawFromPoint.mockRejectedValueOnce(rechazoDelServidor("No hay suficientes piezas en el punto para retirar 2."));
+    it("retiro: si la selección se va entera con el diálogo abierto, conserva la cantidad y bloquea confirmar", async () => {
       mount();
       fireEvent.click(screen.getByText("Centro"));
       marcarAmbas();
@@ -3827,10 +4428,9 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       const dialogo = screen.getByRole("dialog", { name: "Retirar al almacén" });
       state.pointEntries = [...perfume(3), ...broche().map((piece) => ({ ...piece, consumedQty: piece.quantity }))];
       repintar();
-      fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar retiro" }));
-      expect(await within(dialogo).findByRole("alert")).toHaveTextContent("No hay suficientes piezas en el punto para retirar 2.");
-      expect(mocks.withdrawFromPoint).toHaveBeenCalledTimes(1);
-      expect(mocks.withdrawFromPoint.mock.calls[0][0].intentId).toMatch(/^[0-9a-z-]{10,}$/);
+      expect(within(dialogo).getByRole("alert")).toHaveTextContent("Se conservó la cantidad capturada");
+      expect(within(dialogo).getByRole("button", { name: "Confirmar retiro" })).toBeDisabled();
+      expect(mocks.withdrawFromPoint).not.toHaveBeenCalled();
     });
 
     it("si la fila vuelve con piezas nuevas, regresa sin marcar y sin el reparto viejo", async () => {
@@ -3860,10 +4460,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       await waitFor(() => expect(screen.getByRole("button", { name: "Registrar corte" })).toBeEnabled());
     });
 
-    it("con el diálogo abierto, la fila agotada sólo choca con el servidor; después ya no se ofrece", async () => {
-      mocks.registerPointCut.mockRejectedValueOnce(
-        rechazoDelServidor("No hay suficientes piezas a ese precio para vender 2: faltan 2. No hay suficientes piezas a ese precio para vender 1: faltan 1.")
-      );
+    it("con el diálogo abierto, la disponibilidad agotada se explica antes de confirmar; después ya no se ofrece", async () => {
       mount();
       fireEvent.click(screen.getByText("Centro"));
       marcarAmbas();
@@ -3879,10 +4476,10 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       state.pointEntries = [...broche(), ...perfume(3)];
       fireEvent.change(within(dialogo).getByLabelText("Observaciones"), { target: { value: "Cierre del día" } });
 
-      // Lo único que puede viajar es lo que ella ya estaba revisando; el servidor lo rechaza sin escribir nada.
-      fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
-      expect(await within(dialogo).findByRole("alert")).toHaveTextContent("No hay suficientes piezas a ese precio para vender 2: faltan 2.");
-      expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
+      // El dialogo recalcula contra la existencia actual; conserva la captura y evita el envío inválido.
+      expect(within(dialogo).getByRole("alert")).toHaveTextContent("No hay suficientes piezas a ese precio para vender 2: faltan 2.");
+      expect(within(dialogo).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
+      expect(mocks.registerPointCut).not.toHaveBeenCalled();
 
       // Al volver, Perfume ya salió con aviso: lo que sigue es sólo Broche.
       fireEvent.click(within(dialogo).getByRole("button", { name: "Volver a selección" }));
@@ -3894,7 +4491,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       expect(within(dialogo).queryByText(/Perfume/)).toBeNull();
       fireEvent.click(within(dialogo).getByRole("button", { name: "Confirmar corte" }));
       await screen.findByText(/Corte registrado/i);
-      expect(mocks.registerPointCut.mock.calls[1][0].lines).toEqual([{ productId: "p2", variantId: "v_rose", markedPriceCents: 5000, soldQty: 1 }]);
+      expect(mocks.registerPointCut.mock.calls[0][0].lines).toEqual([{ productId: "p2", variantId: "v_rose", markedPriceCents: 5000, soldQty: 1 }]);
     });
   });
 
@@ -3969,7 +4566,7 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
       expect(motivo).toHaveTextContent("Cambió el inventario del corte. Vuelve a la selección y revisa las piezas antes de confirmar.");
       expect(within(reabierto).getByText("3 × $100.00")).toBeInTheDocument();
       expect(within(reabierto).getByLabelText("Comisión (%)")).toHaveValue("25");
-      expect(within(reabierto).getByRole("button", { name: "Confirmar corte" })).toBeEnabled();
+      expect(within(reabierto).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
 
       // Rechazo declarado: no se escribió nada. La captura sigue en la selección para corregirla.
       fireEvent.click(within(reabierto).getByRole("button", { name: "Volver a selección" }));
@@ -4142,7 +4739,7 @@ describe("#597: «Vendidas» marca en Cortes cada corte que vendió esa variedad
   it("actuar sobre un corte retira SU marca; salir de la pestaña retira las demás", async () => {
     await seguirElVinculo();
 
-    fireEvent.click(within(cutRow("corte_mixto")!).getByRole("button", { name: "Corregir corte" }));
+    fireEvent.click(within(cutRow("corte_mixto")!).getByRole("button", { name: /Corregir corte/ }));
     expect(marked("corte_mixto")).toBe(false);
     expect(caption("corte_mixto")).toBeNull();
     expect(marked("corte_viejo")).toBe(true);
@@ -4418,6 +5015,40 @@ describe("#598: las acciones del corte y del retiro quedan siempre al alcance", 
     expect(within(dialogo).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
   });
 
+  it("actualiza el corte abierto al cambiar el precio y la disponibilidad, conserva la captura y bloquea confirmar", () => {
+    mount();
+    fireEvent.click(screen.getByText("Norte"));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    const dialogo = screen.getByRole("dialog", { name: "Registrar corte" });
+    const confirm = within(dialogo).getByRole("button", { name: "Confirmar corte" });
+    expect(confirm).toBeEnabled();
+    state.pointEntries = state.pointEntries.map((entry) => ({ ...entry, markedPriceCents: 0, consumedQty: 5 }));
+    mocks.state = state;
+    fireEvent(window, new PopStateEvent("popstate"));
+    const updatedDialog = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(updatedDialog).getByText("Quedan 0 piezas en el punto.")).toBeInTheDocument();
+    expect(within(updatedDialog).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
+    expect(within(updatedDialog).getByText("1 × $100.00")).toBeInTheDocument();
+    expect(within(updatedDialog).queryByText("Venta bruta")).toBeNull();
+  });
+
+  it("actualiza el retiro abierto cuando otra sesión consume la existencia y conserva la cantidad capturada", () => {
+    mount();
+    fireEvent.click(screen.getByText("Norte"));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Seleccionar ${FILA}` }));
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    const dialogo = screen.getByRole("dialog", { name: "Retirar al almacén" });
+    expect(within(dialogo).getByRole("button", { name: "Confirmar retiro" })).toBeEnabled();
+    state.pointEntries = state.pointEntries.map((entry) => ({ ...entry, consumedQty: 5 }));
+    mocks.state = state;
+    fireEvent(window, new PopStateEvent("popstate"));
+    const updatedDialog = screen.getByRole("dialog", { name: "Retirar al almacén" });
+    expect(within(updatedDialog).getByText("Punto 0 → 0")).toBeInTheDocument();
+    expect(within(updatedDialog).getByRole("button", { name: "Confirmar retiro" })).toBeDisabled();
+    expect(within(updatedDialog).getByText(/Se conservó la cantidad capturada/i)).toBeInTheDocument();
+  });
+
   it("el diálogo del retiro fija sus acciones igual y su rechazo se lee junto a «Confirmar retiro»", async () => {
     mocks.withdrawFromPoint.mockRejectedValueOnce(
       rechazoDelServidor("Cambió el inventario del retiro. Vuelve a la selección y revisa las piezas.")
@@ -4436,5 +5067,115 @@ describe("#598: las acciones del corte y del retiro quedan siempre al alcance", 
     expect(cuerpo).not.toContainElement(motivo);
     expect(motivo).toHaveFocus();
     expect(within(dialogo).getByRole("button", { name: "Confirmar retiro" })).toBeEnabled();
+  });
+});
+
+describe("#620 r2 — cortes navegables: orden por fecha efectiva, búsqueda y carga progresiva", () => {
+  const POINT = { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW };
+  const corte = (id: string, effectiveDate: string, confirmedAt: string, over: Record<string, unknown> = {}) => ({
+    id, storeId: "store_olivia", pointId: POINT.id, kind: "corte" as const, status: "pendiente_de_cobro" as const,
+    effectiveDate, commissionRate: 0.2, confirmedBy: "u1", confirmedAt,
+    lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 1 }],
+    writeOffs: [], saleAllocations: [], writeOffAllocations: [],
+    totals: { grossSaleCents: 68000, commissionCents: 13600, netCents: 54400, soldCostCents: 30000, pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 24400, remainingUnits: 9 },
+    ...over,
+  });
+
+  function withCortes(ops: Array<ReturnType<typeof corte>>) {
+    state.points = [POINT];
+    state.pointEntries = [
+      { id: "pe-cafe", storeId: "store_olivia", pointId: POINT.id, productId: "p2", variantId: "v-cafe", productName: "Cartera de piel", variantColor: "Café", entryDate: "2026-11-20", quantity: 30, consumedQty: 0, markedPriceCents: 68000, unitCostCents: 30000, createdAt: NOW, updatedAt: NOW } as never,
+    ];
+    state.pointOperations = ops as never;
+  }
+  function openCortes() {
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+  }
+
+  it("la lista ordena por la fecha EFECTIVA que lee la operadora (la más reciente primero), no por la de confirmación", () => {
+    // Confirmó PRIMERO el corte efectivo 20-sep y DESPUÉS el del 26-sep: la
+    // operadora lee las fechas efectivas y lo reciente va arriba (repro de la
+    // revisión: el orden por confirmación invertía lo que ella lee).
+    withCortes([
+      corte("c_20", "2026-09-20", "2026-09-20T10:00:00.000Z"),
+      corte("c_26", "2026-09-26", "2026-09-26T10:00:00.000Z"),
+    ]);
+    mount();
+    openCortes();
+    const rows = screen.getAllByText(/neto/);
+    const text = rows.map((row) => row.textContent ?? "").join("|");
+    const at26 = text.indexOf("26");
+    const at20 = text.indexOf("20 sep");
+    expect(at26).toBeGreaterThanOrEqual(0);
+    expect(at20).toBeGreaterThanOrEqual(0);
+    expect(at26).toBeLessThan(at20);
+  });
+
+  it("búsqueda por pieza y filtro por estado llevan al corte sin recorrer la lista", () => {
+    withCortes([
+      corte("c_cartera", "2026-09-20", "2026-09-20T10:00:00.000Z"),
+      { ...corte("c_perfume", "2026-09-21", "2026-09-21T10:00:00.000Z"), lines: [{ productId: "p1", variantId: "", markedPriceCents: 95000, soldQty: 1 }] },
+      { ...corte("c_cobrado", "2026-09-22", "2026-09-22T10:00:00.000Z", { status: "cobrado" }) },
+    ]);
+    mount();
+    openCortes();
+    // Búsqueda por pieza.
+    fireEvent.change(screen.getByLabelText("Buscar por fecha, pieza o estado"), { target: { value: "perfume" } });
+    expect(document.getElementById("cut-row-c_perfume")).toBeTruthy();
+    expect(document.getElementById("cut-row-c_cartera")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Buscar por fecha, pieza o estado"), { target: { value: "" } });
+    // Filtro por estado: sólo pendientes de cobro (dos filas neto; el cobrado sale).
+    fireEvent.change(screen.getByLabelText(/Estado del corte/i), { target: { value: "pendiente_de_cobro" } });
+    expect(screen.getAllByText(/neto/).length).toBe(2);
+    expect(screen.getAllByText(/por cobrar/i).length).toBe(2);
+  });
+
+  it("con decenas de cortes, carga progresiva: 20 filas y «Cargar más» trae el resto", () => {
+    withCortes(
+      Array.from({ length: 25 }, (_, i) => corte(`c_${String(i).padStart(2, "0")}`, `2026-09-${String(i + 1).padStart(2, "0")}`, `2026-09-${String(i + 1).padStart(2, "0")}T10:00:00.000Z`))
+    );
+    mount();
+    openCortes();
+    expect(screen.getAllByRole("button", { name: /Corregir corte/ }).length).toBeLessThanOrEqual(20);
+    fireEvent.click(screen.getByRole("button", { name: /Cargar más/ }));
+    expect(screen.getAllByText(/neto/).length).toBe(25);
+  });
+
+  it("distingue cortes repetidos por hora de registro sin exponer su ID interno", () => {
+    withCortes([
+      corte("corte_interno_a", "2026-09-29", "2026-09-29T16:42:10.000Z"),
+      corte("corte_interno_b", "2026-09-29", "2026-09-29T17:18:35.000Z"),
+    ]);
+    mount();
+    openCortes();
+    expect(screen.getByText(/Corte · 11:18:35/)).toBeInTheDocument();
+    expect(screen.getByText(/Corte · 10:42:10/)).toBeInTheDocument();
+    expect(screen.queryByText(/corte_interno_/i)).toBeNull();
+  });
+
+  it("la anulación explica por nombre y variante qué piezas regresan", () => {
+    withCortes([corte("corte_anular", "2026-09-29", "2026-09-29T17:18:35.000Z", {
+      lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 2 }],
+      writeOffs: [{ productId: "p1", markedPriceCents: 95000, qty: 1, reason: "daño" }],
+    })]);
+    mount();
+    openCortes();
+    fireEvent.click(screen.getByRole("button", { name: "Anular corte" }));
+    const dialog = screen.getByRole("dialog", { name: "Anular corte" });
+    expect(within(dialog).getByText(/Piezas que regresan al punto/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/2 vendidas · Café · Cartera de piel/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/1 de baja · Perfume Chanel Chance 100 ml/)).toBeInTheDocument();
+  });
+
+  it("el diálogo de corrección da espacio a productos, motivo y confirmación", () => {
+    withCortes([corte("corte_corregir", "2026-11-29", "2026-11-29T17:18:35.000Z")]);
+    mount();
+    openCortes();
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    const dialog = screen.getByRole("dialog", { name: "Corregir corte" });
+    expect(within(dialog).getByRole("textbox", { name: /Vendidas · Cartera de piel/ })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Motivo de la corrección")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Corregir corte" })).toBeInTheDocument();
   });
 });

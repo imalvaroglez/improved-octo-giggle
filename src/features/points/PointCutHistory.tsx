@@ -7,7 +7,7 @@
 // paid corte's badge already says «cobrado», so its reason is not repeated
 // under every row and no collect action is offered there.
 import { Fragment } from "react";
-import { Badge, Button, CheckboxField, Money, SelectField } from "../../design-system";
+import { Badge, Button, CheckboxField, Money, SelectField, TextField } from "../../design-system";
 import type { StatusTone } from "../../design-system";
 import { formatDate } from "../../lib/dates";
 import type { CorteUndoCheck } from "../../lib/pointOfSale";
@@ -30,7 +30,8 @@ const NO_AMOUNT = "—";
 export function PointCutHistory({
   cortes, periods, period, onPeriodChange, pendingOnly, onPendingOnlyChange, pendingCount,
   includeArchived, onIncludeArchivedChange, statusLabel, undoOf, motiveOf, onDetail, onPay, onCorrect, onAnnul,
-  markLabel, soldHereOf, onActed,
+  markLabel, soldHereOf, onActed, query, onQueryChange, status, onStatusChange,
+  totalCount, visibleCount, onLoadMore,
 }: {
   /** The cortes the current filters leave, newest first. */
   cortes: PointOperation[];
@@ -60,6 +61,13 @@ export function PointCutHistory({
   soldHereOf?: (corte: PointOperation) => number;
   /** #597: the operator acted on a corte — its mark leaves. */
   onActed?: (corteId: string) => void;
+  query: string;
+  onQueryChange: (query: string) => void;
+  status: "todos" | "pendiente_de_cobro" | "cobrado" | "anulado";
+  onStatusChange: (status: "todos" | "pendiente_de_cobro" | "cobrado" | "anulado") => void;
+  totalCount: number;
+  visibleCount: number;
+  onLoadMore: () => void;
 }) {
   return (
     <div className="space-y-2">
@@ -78,6 +86,22 @@ export function PointCutHistory({
           Por cobrar ({pendingCount})
         </Button>
         <CheckboxField label="Mostrar anulados y reemplazados" checked={includeArchived} onChange={onIncludeArchivedChange} />
+      </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <TextField label="Buscar por fecha o pieza" value={query} onChange={(event) => onQueryChange(event.target.value)} />
+        <div className="sm:w-56">
+          <SelectField
+            label="Estado del corte"
+            value={status}
+            onChange={(value) => onStatusChange(value === "cobrado" || value === "anulado" || value === "pendiente_de_cobro" ? value : "todos")}
+            options={[
+              { value: "todos", label: "Todos los estados" },
+              { value: "pendiente_de_cobro", label: "Pendientes de cobro" },
+              { value: "cobrado", label: "Cobrados" },
+              { value: "anulado", label: "Anulados o corregidos" },
+            ]}
+          />
+        </div>
       </div>
       {cortes.length === 0 ? (
         <p className="text-sm text-on-surface-soft">
@@ -105,9 +129,9 @@ export function PointCutHistory({
               const soldHere = markLabel ? soldHereOf?.(corte) ?? 0 : 0;
               const marked = soldHere > 0;
               // UX-01: «cobrado» already says it in the chip — never repeated under the row.
-              const reason = corte.status === "cobrado" || undo.canUndo
+              const reason = undo.canUndo
                 ? null
-                : `${undo.reasons[0] ?? ""}${corte.status === "anulado" && motiveOf(corte) ? ` Motivo: ${motiveOf(corte)}` : ""}`;
+                : `${undo.reasons[0] ?? ""}${corte.status === "cobrado" ? " Para corregirlo, pide el ajuste desde el cierre de su mes." : ""}${corte.status === "anulado" && motiveOf(corte) ? ` Motivo: ${motiveOf(corte)}` : ""}`;
               // A corte with an explanation takes two rows that read as one: its
               // cells, then the reason across the full width. (A spanning cell
               // inside the same row widens the table instead of wrapping under it.)
@@ -168,7 +192,7 @@ export function PointCutHistory({
                         <Button variant="ghost" size="sm" onClick={() => onDetail(corte)}>Ver detalle del corte</Button>
                         {undo.canUndo && (
                           <>
-                            <Button variant="ghost" size="sm" onClick={() => onCorrect(corte)}>Corregir corte</Button>
+                            <Button variant="ghost" size="sm" onClick={() => onCorrect(corte)}>{undo.reductionOnly ? "Corregir corte (sólo reducir)" : "Corregir corte"}</Button>
                             <Button variant="ghost" size="sm" onClick={() => onAnnul(corte)}>Anular corte</Button>
                           </>
                         )}
@@ -194,6 +218,7 @@ export function PointCutHistory({
           </tbody>
         </table>
       )}
+      {totalCount > visibleCount && <Button size="sm" variant="ghost" className="w-full" onClick={onLoadMore}>Cargar más ({totalCount - visibleCount} restantes)</Button>}
     </div>
   );
 }

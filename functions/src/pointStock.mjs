@@ -6,6 +6,7 @@
 // follow-up (best-effort, retryable alone) — never a second money path.
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
+import { stockTooLarge, withdrawTooLarge } from "./firestoreBudget.mjs";
 
 // Mirrors firestore.rules isAllowlistedSuperAdmin (see applyCredit.mjs).
 const PLATFORM_ADMIN_EMAILS = new Set([
@@ -15,12 +16,15 @@ const PLATFORM_ADMIN_EMAILS = new Set([
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-async function requireOperator(db, storeId, auth) {
+async function requireOperator(tx, db, storeId, auth) {
   const uid = auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
   const email = String(auth?.token?.email ?? "").toLowerCase();
-  if (PLATFORM_ADMIN_EMAILS.has(email)) return;
-  const snap = await db.collection("adminStores").doc(storeId).get();
+  // #610: a platform email only counts when the token proves it VERIFIED —
+  // the same condition firestore.rules demands from super_admin. An
+  // unverified account claiming the address falls through to membership.
+  if (PLATFORM_ADMIN_EMAILS.has(email) && auth?.token?.email_verified === true) return;
+  const snap = await tx.get(db.collection("adminStores").doc(storeId));
   const members = snap.get("memberUids") ?? [];
   const owner = snap.get("ownerUid");
   if (!members.includes(uid) && owner !== uid) {
@@ -48,6 +52,19 @@ async function readPoint(tx, db, storeId, pointId) {
     throw new HttpsError("failed-precondition", "El punto de venta está desactivado.");
   }
   return snap;
+}
+
+function withdrawIntentPayload(lines, expectedAllocations) {
+  return JSON.stringify({
+    lines: lines.map((line) => [line.productId, line.variantId ?? "", line.qty]),
+    expectedAllocations: expectedAllocations.map(({ entryId, quantity }) => [entryId, quantity]),
+  });
+}
+
+function savedWithdrawIntentPayload(saved) {
+  return saved.get("intentPayload") ?? withdrawIntentPayload(
+    saved.get("lines") ?? [], saved.get("entryAllocations") ?? [],
+  );
 }
 
 /** The sellable shelf this line draws from: the variant's own or the
@@ -105,15 +122,29 @@ export const stockPointFromWarehouse = onCall(
         throw new HttpsError("invalid-argument", "El costo unitario no es válido.");
       }
     }
-
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const opId = `surt_${intentId}`;
+    // #617: the idempotent answer must match store, point AND payload — a
+    // repeated intent with a different load is refused, never blessed.
+    const stockPayload = JSON.stringify({
+      physicalDate,
+      lines: lines.map((line) => [line.productId, line.variantId ?? "", line.qty, line.markedPriceCents, line.unitCostCents ?? null]),
+    });
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       const opRef = db.collection("pointOperations").doc(opId);
       const saved = await tx.get(opRef);
       if (saved.exists) {
+        if (saved.get("storeId") !== storeId || saved.get("pointId") !== pointId) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
+        const stored = saved.get("intentPayload") ?? JSON.stringify({
+          physicalDate: saved.get("physicalDate"),
+          lines: (saved.get("lines") ?? []).map((line) => [line.productId, line.variantId ?? "", line.qty, line.markedPriceCents, line.unitCostCents ?? null]),
+        });
+        if (stored !== stockPayload) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
         return { stocked: false, alreadyStocked: true, entryCount: saved.get("entryCount"), units: saved.get("units") };
       }
       await readPoint(tx, db, storeId, pointId);
@@ -144,6 +175,12 @@ export const stockPointFromWarehouse = onCall(
         if (line.variantId) total.byVariant.set(line.variantId, (total.byVariant.get(line.variantId) ?? 0) + line.qty);
         else total.plain += line.qty;
         surTotals.set(line.productId, total);
+      }
+      if (stockTooLarge(surTotals.size, lines.length)) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Este surtido toca demasiados productos y entregas para una sola operación. Hazlo en partes más pequeñas."
+        );
       }
       for (const [productId, total] of surTotals) {
         const snap = productSnaps.get(productId);
@@ -218,6 +255,7 @@ export const stockPointFromWarehouse = onCall(
         intentionId: intentId,
         physicalDate,
         lines,
+        intentPayload: stockPayload,
         entryCount: lines.length,
         units,
         confirmedBy: by,
@@ -254,15 +292,40 @@ export const withdrawFromPoint = onCall(
         throw new HttpsError("invalid-argument", "Cada línea necesita una cantidad mayor a cero.");
       }
     }
+    if (!Array.isArray(expectedAllocations) || expectedAllocations.some((allocation) =>
+      typeof allocation?.entryId !== "string" || !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0)) {
+      throw new HttpsError("invalid-argument", "Revisa las piezas seleccionadas.");
+    }
+    if (new Set(expectedAllocations.map((allocation) => allocation.entryId)).size !== expectedAllocations.length) {
+      throw new HttpsError("invalid-argument", "Cada entrega seleccionada debe aparecer una sola vez.");
+    }
+    const intentPayload = withdrawIntentPayload(lines, expectedAllocations);
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
+    // #617 r2 (revisión): the idempotent retry must prove the SAME store,
+    // point AND load — finding `reti_${intentId}` alone blessed a different
+    // quantity as «already withdrawn» (repro: 1 pieza, reintento con qty 2).
+    const withdrawPayload = JSON.stringify({
+      lines: lines.map((line) => [line.productId, line.variantId ?? "", line.qty]),
+    });
 
     const opId = `reti_${intentId}`;
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       const opRef = db.collection("pointOperations").doc(opId);
       const saved = await tx.get(opRef);
       if (saved.exists) {
+        if (saved.get("storeId") !== storeId || saved.get("pointId") !== pointId) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
+        if (savedWithdrawIntentPayload(saved) !== intentPayload) {
+          return {
+            withdrawn: false,
+            alreadyWithdrawn: false,
+            intentMismatch: true,
+            existingOperation: { id: opId, units: saved.get("units") },
+          };
+        }
         return { withdrawn: false, alreadyWithdrawn: true, units: saved.get("units") };
       }
       await readPoint(tx, db, storeId, pointId);
@@ -270,7 +333,9 @@ export const withdrawFromPoint = onCall(
       // Fresh entries; FIFO allocation per dimension (any price — a return
       // is not a sale).
       const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
-      const entries = entriesSnap.docs.map((docSnap) => ({ ref: docSnap.ref, ...docSnap.data() }));
+      const entries = entriesSnap.docs
+        .filter((docSnap) => docSnap.get("storeId") === storeId)
+        .map((docSnap) => ({ ...docSnap.data(), id: docSnap.id, ref: docSnap.ref }));
       const fifoSorted = entries
         .filter((entry) => entry.productId)
         .sort((a, b) =>
@@ -344,20 +409,23 @@ export const withdrawFromPoint = onCall(
         restores.set(restoreKey, (restores.get(restoreKey) ?? 0) + line.qty);
         units += line.qty;
       }
-      if (expectedAllocations !== undefined) {
-        // #598: the preview travels as the allocations the operator reviewed. A
-        // malformed expectation is refused as an argument, never read as a match.
-        if (!Array.isArray(expectedAllocations) || expectedAllocations.some((allocation) =>
-          typeof allocation?.entryId !== "string" || !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0)) {
-          throw new HttpsError("invalid-argument", "Revisa las piezas seleccionadas.");
-        }
-        // Same entries as the FIFO computed (no repeated or missing one: the
-        // distinct ids must cover the whole consumption), each with the
-        // quantity the operator reviewed.
-        if (new Set(expectedAllocations.map((allocation) => allocation.entryId)).size !== consumption.size ||
-          expectedAllocations.some((allocation) => consumption.get(allocation.entryId) !== allocation.quantity)) {
-          throw new HttpsError("failed-precondition", "Cambiaron las entradas del retiro. Vuelve a la selección y revisa las piezas.");
-        }
+      // #598: the preview travels as the allocations the operator reviewed.
+      // Same entries as the FIFO computed (no repeated or missing one: the
+      // distinct ids must cover the whole consumption), each with the
+      // quantity the operator reviewed.
+      if (new Set(expectedAllocations.map((allocation) => allocation.entryId)).size !== consumption.size ||
+        expectedAllocations.some((allocation) => consumption.get(allocation.entryId) !== allocation.quantity)) {
+        throw new HttpsError("failed-precondition", "Cambiaron las entradas del retiro. Vuelve a la selección y revisa las piezas.");
+      }
+      // #605 (H2): the whole retiro is ONE transaction — one write per
+      // distinct product doc, one per consumed entry, the operation doc.
+      // Firestore aborts anything past MAX_TRANSACTION_WRITES; refuse here,
+      // in Spanish, before a single write is staged.
+      if (withdrawTooLarge(new Set([...restores.keys()].map((key) => key.split(":")[0])).size, consumption.size)) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Este retiro toca demasiadas entregas y productos distintos para una sola operación. Retíralo en partes más pequeñas."
+        );
       }
       const restoredDocs = new Set();
       for (const [restoreKey] of restores) {
@@ -389,6 +457,7 @@ export const withdrawFromPoint = onCall(
         kind: "retiro",
         intentionId: intentId,
         lines,
+        intentPayload,
         entryAllocations: [...consumption.entries()].map(([entryId, quantity]) => ({ entryId, quantity })),
         units,
         confirmedBy: by,

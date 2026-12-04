@@ -30,6 +30,7 @@ import type {
 } from "../types";
 import { CURRENT_ORDER_SCHEMA_VERSION } from "../types";
 import { loadPreferredStoreId, savePreferredStoreId } from "../lib/storage";
+import { projectionProbeMarker } from "../lib/projectionProbe";
 import { migrateCatalog } from "../lib/catalog";
 import { uid } from "../lib/ids";
 import { nowIso, todayIso } from "../lib/dates";
@@ -437,10 +438,10 @@ type StoreContextValue = {
   /** #279 QA (MAYOR-3): classify (or reclassify) a received purchase's
    * payment method — the only edit received evidence allows besides
    * saleCostAdjustments (rules-enforced). */
-  classifyPurchasePayment: (purchase: Purchase, paymentMethod: PurchasePaymentMethod | undefined) => Promise<void>;
+  classifyPurchasePayment: (purchase: Purchase, classification: { paymentMethod?: PurchasePaymentMethod; ticketPaymentMethods: Record<string, PurchasePaymentMethod> }) => Promise<Purchase>;
   /**
    * Bulk-create private draft products and save the purchase that links them
-   * in one atomic commit (cloud-only: the PDF import flow requires cloud).
+   * in one atomic cloud commit.
    * One reducer action reflects the whole batch locally.
    */
   createDraftProductsForPurchase: (products: Product[], purchase: Purchase) => Promise<void>;
@@ -546,6 +547,12 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 export function StoreProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const cloud = !!user;
+  // #488 r2: one heartbeat per provider mount. NOTE: it only proves the
+  // channel of the document IT mounted in — the spec's per-document [channel]
+  // marker is the one that discriminates "never fired" from "record lost".
+  useEffect(() => {
+    if (import.meta.env.DEV) console.info(projectionProbeMarker("heartbeat", "heartbeat"));
+  }, []);
   const [state, dispatch] = useReducer(reducer, undefined, emptyAppState);
   // Background retries must use this render's catalog, not their old capture.
   const latestState = useRef(state);
@@ -589,7 +596,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     retryWrite: () => Promise<unknown> = write
   ) {
     const ownerUid = user?.uid;
-    void write().catch((error) => {
+    // #488 write-side probe: pairs with the read-side poll probe. A flake
+    // failure will now tell whether the projection write STARTED, FINISHED
+    // or THREW — distinguishing a lost write from one that never ran.
+    // Single flight: the ORIGINAL call is observed, never repeated.
+    // #488 r2: every marker carries a ts= so the spec classifier can tell an
+    // INTERRUPTED flight (threw) from one still IN FLIGHT (start without a
+    // terminal marker inside the poll budget) or STUCK (unresolved past it).
+    // Markers come from the shared builder — the string contract is pinned by
+    // projectionProbe.test.ts, not by convention.
+    if (import.meta.env.DEV) console.info(projectionProbeMarker("start", label));
+    const flight = write().then(
+      (value) => {
+        if (import.meta.env.DEV) console.info(projectionProbeMarker("ok", label));
+        return value;
+      },
+      (error) => {
+        if (import.meta.env.DEV) console.info(projectionProbeMarker("threw", label, { err: error }));
+        throw error;
+      }
+    );
+    void flight.catch((error) => {
       console.error(`[Firestore] No se pudo ${label}:`, error);
       if (!ownerUid || currentUid.current !== ownerUid) return;
       const version = ++syncErrorVersion.current;
@@ -1278,9 +1305,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       dispatch({ type: "DELETE_SUPPLIER", supplierId });
       await deleteEntity(currentUser, "suppliers", supplierId);
     },
-    classifyPurchasePayment: async (purchase, paymentMethod) => {
-      await persistEntity("purchases", { ...purchase, paymentMethod, updatedAt: nowIso() } as unknown as { id: string } & Record<string, unknown>);
-      dispatch({ type: "REPLACE_CLOUD_STATE", state: { ...state, purchases: state.purchases.map((existing) => (existing.id === purchase.id ? { ...existing, paymentMethod, updatedAt: nowIso() } : existing)) } });
+    classifyPurchasePayment: async (purchase, classification) => {
+      // #558: payment classification only — the per-ticket overlay is the
+      // report-only field the rules accept on RECEIVED evidence (MAYOR-3
+      // extension): date, costs, stock, tickets and append-only evidence stay
+      // byte-identical; nothing here can touch inventory.
+      const built: Purchase = {
+        ...purchase,
+        paymentMethod: classification.paymentMethod,
+        ticketPaymentMethods: classification.ticketPaymentMethods,
+        updatedAt: nowIso(),
+      };
+      await persistEntity("purchases", built as unknown as { id: string } & Record<string, unknown>);
+      dispatch({ type: "UPDATE_PURCHASE", purchase: built });
+      return built;
     },
     upsertPurchase: async (purchase, expectedRevision, baseline) => {
       requireAuthenticatedUser();

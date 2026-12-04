@@ -11,7 +11,7 @@
 //      bumps — atomically. Admin transactions have no rules budget and no
 //      phases, so there is no interrupted state to recover: it commits or
 //      it throws, and the retry is idempotent by ledger id.
-// Zero-cost guardrails (mirrors importPurchasePdf): callable only, retry
+// Zero-cost guardrails: callable only, retry
 // disabled, no min instances, small memory, tight timeout.
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
@@ -35,7 +35,10 @@ async function requireOperator(db, storeId, auth) {
   const uid = auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
   const email = String(auth?.token?.email ?? "").toLowerCase();
-  if (PLATFORM_ADMIN_EMAILS.has(email)) return;
+  // #610: a platform email only counts when the token proves it VERIFIED —
+  // the same condition firestore.rules demands from super_admin. An
+  // unverified account claiming the address falls through to membership.
+  if (PLATFORM_ADMIN_EMAILS.has(email) && auth?.token?.email_verified === true) return;
   const snap = await db.collection("adminStores").doc(storeId).get();
   const members = snap.get("memberUids") ?? [];
   const owner = snap.get("ownerUid");

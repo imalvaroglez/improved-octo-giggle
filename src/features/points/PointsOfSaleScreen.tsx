@@ -5,7 +5,7 @@
 // prices (from the order, exact cents), and the TRUSTED callable does the
 // whole movement in one transaction. Cortes/cobros/anulación and manual
 // Surtir/Retirar arrive in later cuts.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { PendingAttemptNotice, PointInventory } from "./PointInventory";
@@ -33,7 +33,7 @@ import {
   TextArea,
   useToast,
 } from "../../design-system";
-import { navigate } from "../../lib/router";
+import { navigate, setRouteGuard } from "../../lib/router";
 import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
 import { loadClosesForStore, PointCommissionRefusal } from "../../app/firebase/firestoreData";
@@ -42,6 +42,24 @@ import { orderTotals } from "../../lib/orders";
 import { formatMoneyExact, parseAmount } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
 import { REGULAR_TIER_ID, tiersForStore } from "../../lib/pricing";
+
+/** #609: keep product names and variants legible in dense inventory rows. */
+function PointRowIdentity({ name, variant, detail }: {
+  name: string;
+  variant?: string;
+  detail: ReactNode;
+}) {
+  return (
+    <div className="min-w-0 flex-1">
+      <p className="break-words text-sm font-medium text-on-surface">{name}</p>
+      <p className="break-words text-xs text-on-surface-soft">
+        {variant ? <span className="font-medium text-on-surface">{variant}</span> : null}
+        {variant ? " · " : ""}
+        {detail}
+      </p>
+    </div>
+  );
+}
 
 /** One sellable row per product + color + marked price with pieces left —
  * the shared aggregation of the corte capture and the #583 correction. */
@@ -90,6 +108,7 @@ import {
   orderConversionImpediments,
   planCorte,
   pointSummaries,
+  withdrawTooLarge,
   type PointSummary,
 } from "../../lib/pointOfSale";
 import {
@@ -117,10 +136,22 @@ const LIST_SEARCH_ID = "points-list-search";
 type OperationAttempt = {
   intentId: string;
   snapshot: PointEntry[] | null;
+  selection?: PointSelection;
+  cutDate?: string;
+  commissionPct?: string;
+  observations?: string;
+  previousOperation?: { id: string; units: number };
+  reconciliationRequired?: true;
   /** #598: the selection this attempt was born from ran out of pieces by
    * itself. The attempt stays reviewable, but the next capture is another
    * operation (fresh intent, stock as it is now). */
   detached?: true;
+  /** #605 (H1): the operator DISCARDED a capture whose outcome is unknown
+   * («Cancelar operación», «Limpiar», unchecking its last row, leaving the
+   * point). The notice stays reviewable AND the next capture reuses this
+   * intent: a first try that committed can then only answer
+   * already-registered or intentMismatch — never a second write. */
+  discarded?: true;
 };
 
 /** Refusals the server states BEFORE writing anything: the outcome is known
@@ -288,6 +319,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     if (editError) editNameRef.current?.focus();
   }, [editError]);
   const [selection, setSelection] = useState<PointSelection | null>(null);
+  const [hasInventorySelection, setHasInventorySelection] = useState(false);
+  const [pendingExit, setPendingExit] = useState<{ kind: "button" } | { kind: "path"; path: string } | { kind: "back" } | null>(null);
+  const hasInventorySelectionRef = useRef(false);
   const [selectionClearSignal, setSelectionClearSignal] = useState(0);
   const [confirmEntries, setConfirmEntries] = useState<PointEntry[]>([]);
   const [cutObservations, setCutObservations] = useState("");
@@ -424,18 +458,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // stocking dialog resolves each variant's own/shared price with it).
   const tierId = openPoint?.priceTierId ?? activeStore?.defaultTierId ?? "t_retail";
 
-  const withdrawal = useMemo(() => (withdrawing ? selection?.dimensions ?? [] : []).map((dimension) => {
-    const entries = confirmEntries.filter((entry) =>
-      entry.productId === dimension.productId && entry.variantId === dimension.variantId);
-    const { allocations, shortUnits } = consumeFromEntries(entries, dimension.quantity);
-    const available = entries.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
-    const product = state.products.find((item) => item.id === dimension.productId && item.storeId === storeId);
-    const warehouse = dimension.variantId
-      ? product?.variants?.find((variant) => variant.id === dimension.variantId)?.quantityOnHand
-      : product?.quantityOnHand;
-    return { dimension, entries, allocations, shortUnits, available, warehouse };
-  }), [withdrawing, selection, confirmEntries, state.products, storeId]);
-
   const pointOperations = useMemo(
     () =>
       openPoint
@@ -503,7 +525,36 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // first, each identified by date, status and net. Undo actions (corregir /
   // anular) live ON the registro, offered only when the shared eligibility
   // (mirror of the server guard) says the transaction will accept it.
-  const pointCortes = useMemo(() => pointOperations.filter((op) => op.kind === "corte"), [pointOperations]);
+  // #620 r2 (revisión P1): the order follows the EFFECTIVE date the operator
+  // READS (newest first — the frequent task is charging/correcting recent
+  // cuts), never the confirmation instant: registering a cut effective 20-sep
+  // after one effective 26-sep must not invert what she reads.
+  const pointCortes = useMemo(() => {
+    return pointOperations
+      .filter((op) => op.kind === "corte")
+      .slice()
+      .sort(
+        (a, b) =>
+          (b.effectiveDate ?? b.confirmedAt ?? "").localeCompare(a.effectiveDate ?? a.confirmedAt ?? "")
+          || (b.confirmedAt ?? "").localeCompare(a.confirmedAt ?? "")
+          || b.id.localeCompare(a.id)
+      );
+  }, [pointOperations]);
+  const corteReferenceById = useMemo(() => {
+    const counts = new Map<string, number>();
+    const labels = new Map<string, string>();
+    for (const corte of pointCortes) {
+      const timestamp = Date.parse(corte.confirmedAt);
+      const time = Number.isFinite(timestamp)
+        ? new Intl.DateTimeFormat("es-MX", { timeZone: "America/Mexico_City", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(timestamp)
+        : "hora no disponible";
+      const base = `Corte · ${time}`;
+      const index = (counts.get(base) ?? 0) + 1;
+      counts.set(base, index);
+      labels.set(corte.id, index === 1 ? base : `${base} · ${index}`);
+    }
+    return labels;
+  }, [pointCortes]);
   // #583: the undo motive (anulación o corrección) rides on the evidence op —
   // the registro keeps it consultable next to the corte it rewrote.
   // #599: the history by period — annulled and replaced cortes stay hidden
@@ -527,6 +578,38 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     }
     return map;
   }, [pointOperations]);
+  // #620 M3: cut rows read their pieces — product and variant resolve from the
+  // store's catalog; the point entries carry the fallback label.
+  const catalogById = useMemo(() => new Map(state.products.filter((p) => p.storeId === storeId).map((p) => [p.id, p])), [state.products, storeId]);
+  const productNameOf = useCallback((productId: string) => catalogById.get(productId)?.name
+    ?? pointEntries.find((entry) => entry.productId === productId)?.productName
+    ?? "Pieza", [catalogById, pointEntries]);
+  const variantLabelOf = useCallback((productId: string, variantId: string) => {
+    const product = catalogById.get(productId);
+    const color = product?.variants?.find((v) => v.id === variantId)?.color;
+    if (color) return color;
+    return pointEntries.find((entry) => entry.productId === productId && entry.variantId === variantId)?.variantColor ?? "";
+  }, [catalogById, pointEntries]);
+  // #620 r2 (UX): a representative collection needs search, a state filter and
+  // progressive load — finding a recent cut must not scroll 60 rows.
+  const [corteQuery, setCorteQuery] = useState("");
+  const [corteStatus, setCorteStatus] = useState<"todos" | "pendiente_de_cobro" | "cobrado" | "anulado">("todos");
+  const [corteVisible, setCorteVisible] = useState(20);
+  const cortesNavegables = useMemo(() => {
+    const needle = corteQuery.trim().toLowerCase();
+    return historyCuts.filter((corte) => {
+      if (corteStatus !== "todos" && (corte.status ?? "") !== corteStatus) return false;
+      if (!needle) return true;
+      const piezas = [...(corte.lines ?? [])]
+        .filter((line) => line.soldQty > 0)
+        .map((line) => {
+          const variant = line.variantId ? variantLabelOf(line.productId, line.variantId) : "";
+          return `${variant} ${productNameOf(line.productId)}`;
+        })
+        .join(" ");
+      return `${corteReferenceById.get(corte.id) ?? ""} ${formatDate(corte.effectiveDate ?? "")} ${piezas} ${corteStatusLabel(corte)}`.toLowerCase().includes(needle);
+    });
+  }, [historyCuts, corteQuery, corteStatus, productNameOf, variantLabelOf, corteReferenceById]);
   const correctTarget = pointOperations.find((op) => op.id === correcting) ?? null;
   const correctEligibility = correctTarget && corteUndoImpediments(correctTarget, pointOperations, sealedPeriods);
   const reductionOnly = correctEligibility?.reductionOnly ?? false;
@@ -645,6 +728,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setHistoryPeriod("");
     setIncludeArchived(false);
     setPendingOnly(false);
+    setHasInventorySelection(false);
+    setPendingExit(null);
+    setCorteQuery("");
+    setCorteStatus("todos");
+    setCorteVisible(20);
     setPointTab("mercancia");
     setCutOpen(false);
     setCommissionPct("");
@@ -664,11 +752,27 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setExhibOpening(false);
     setPayMethod("cash");
   }, [openPointId]);
+  useEffect(() => {
+    hasInventorySelectionRef.current = hasInventorySelection;
+  }, [hasInventorySelection]);
+  useEffect(() => {
+    if (openPointId === null) {
+      setRouteGuard(null);
+      return;
+    }
+    setRouteGuard({
+      guardedPath: window.location.pathname,
+      refuseLeave: () => hasInventorySelectionRef.current,
+      onBlocked: (exit) => setPendingExit(exit.nativeBack ? { kind: "back" } : { kind: "path", path: exit.intendedPath }),
+    });
+    return () => setRouteGuard(null);
+  }, [openPointId]);
   // #594: a refusal stays until the operator edits the capture again.
   useEffect(() => { setAnnulError(null); }, [annulMotive]);
   useEffect(() => { setCorrectError(null); }, [correctQtyByRow, correctBajas, correctMotive]);
 
   const annulTarget = pointOperations.find((op) => op.id === annulling) ?? null;
+  const annulEligibility = annulTarget ? corteUndoImpediments(annulTarget, pointOperations, sealedPeriods) : null;
   const annulMonthSealed = annulTarget?.effectiveDate ? sealedPeriods.has(annulTarget.effectiveDate.slice(0, 7)) : false;
   const annulPieces = annulTarget ? annulSummary(annulTarget) : null;
   const payingCorteOp = pointOperations.find((op) => op.id === payingCorte) ?? null;
@@ -708,6 +812,26 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       listReturn.current = { scope: listScope, pointId: "", scrollY: 0, focusId: LIST_SEARCH_ID };
       navigate("/ventas/puntos");
     }
+  }
+
+  function requestBackToPoints() {
+    if (hasInventorySelection) {
+      setPendingExit({ kind: "button" });
+      return;
+    }
+    backToPoints();
+  }
+
+  function confirmDiscardAndLeave() {
+    const exit = pendingExit;
+    setPendingExit(null);
+    hasInventorySelectionRef.current = false;
+    setHasInventorySelection(false);
+    setSelection(null);
+    setSelectionClearSignal((signal) => signal + 1);
+    if (exit?.kind === "path") navigate(exit.path, {}, false, true);
+    else if (exit?.kind === "back") window.history.back();
+    else backToPoints();
   }
 
   function closeCreation() {
@@ -795,11 +919,69 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // dialog's date, rate and observations belong to the attempt too.
   const [cutAttempt, setCutAttempt] = useState<OperationAttempt | null>(null);
   const [withdrawAttempt, setWithdrawAttempt] = useState<OperationAttempt | null>(null);
+  // New confirmations follow live Firestore projections while the dialog is
+  // open. Only an attempt with an unknown outcome keeps its original snapshot
+  // so retrying the same intent remains idempotent.
+  const cutValidationEntries = cutAttempt?.snapshot ? confirmEntries : pointEntries;
+  const cutPlan = useMemo(() => cutOpen
+    ? planCorte(cutValidationEntries, cutLines, selection?.writeOffs ?? [], effectiveCommission, cutDate)
+    : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, cutValidationEntries, effectiveCommission]);
+  const withdrawal = useMemo(() => (withdrawing ? selection?.dimensions ?? [] : []).map((dimension) => {
+    const withdrawalEntries = withdrawAttempt?.snapshot ? confirmEntries : pointEntries;
+    const entries = withdrawalEntries.filter((entry) =>
+      entry.productId === dimension.productId && entry.variantId === dimension.variantId);
+    const { allocations, shortUnits } = consumeFromEntries(entries, dimension.quantity);
+    const available = entries.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
+    const product = state.products.find((item) => item.id === dimension.productId && item.storeId === storeId);
+    const warehouse = dimension.variantId
+      ? product?.variants?.find((variant) => variant.id === dimension.variantId)?.quantityOnHand
+      : product?.quantityOnHand;
+    return { dimension, entries, allocations, shortUnits, available, warehouse };
+  }), [withdrawing, selection, confirmEntries, withdrawAttempt?.snapshot, pointEntries, state.products, storeId]);
+  // #605 (H2): the retiro is ONE Firestore transaction — one write per
+  // distinct product doc, one per consumed entry, the operation doc. What
+  // the engine would abort mid-flight is refused here, in Spanish, with the
+  // way out (the server enforces the same figure; see firestoreBudget.mjs).
+  const withdrawTooLargeToCommit = useMemo(() => {
+    if (!withdrawing) return false;
+    const products = new Set<string>();
+    const touchedEntries = new Set<string>();
+    for (const row of withdrawal) {
+      products.add(row.dimension.productId);
+      for (const allocation of row.allocations) touchedEntries.add(allocation.entryId);
+    }
+    return withdrawTooLarge(products.size, touchedEntries.size);
+  }, [withdrawing, withdrawal]);
   // An attempt belongs to the point being served. This state is declared after
   // the early return of «bajo pedido» stores, so it resets in its own effect.
+  // #605 (H1): an attempt whose outcome is unknown survives even switching
+  // points — parked per point and restored (detached: its selection is gone,
+  // its intent is not) when the ficha reopens. Known outcomes start clean;
+  // the parked map only ever holds reviewable unknowns.
+  const parkedAttemptsRef = useRef(new Map<string, { cut?: OperationAttempt; withdraw?: OperationAttempt }>());
+  const servedPointRef = useRef<string | null>(openPointId);
+  function clearParkedAttempt(pointId: string, kind: "cut" | "withdraw") {
+    const parked = parkedAttemptsRef.current.get(pointId);
+    if (!parked) return;
+    delete parked[kind];
+    if (!parked.cut && !parked.withdraw) parkedAttemptsRef.current.delete(pointId);
+    else parkedAttemptsRef.current.set(pointId, parked);
+  }
   useEffect(() => {
-    setCutAttempt(null);
-    setWithdrawAttempt(null);
+    const from = servedPointRef.current;
+    if (from === openPointId) return;
+    servedPointRef.current = openPointId;
+    if (from) {
+      const slot = parkedAttemptsRef.current.get(from) ?? {};
+      if (cutAttempt?.snapshot) slot.cut = cutAttempt;
+      if (withdrawAttempt?.snapshot) slot.withdraw = withdrawAttempt;
+      if (slot.cut || slot.withdraw) parkedAttemptsRef.current.set(from, slot);
+    }
+    const parked = openPointId ? parkedAttemptsRef.current.get(openPointId) : undefined;
+    setCutAttempt(parked?.cut ? { ...parked.cut, detached: true, discarded: true } : null);
+    setWithdrawAttempt(parked?.withdraw ? { ...parked.withdraw, detached: true, discarded: true } : null);
+    // Attempts are read as of the switch; they only change by user action or here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openPointId]);
   // A refusal is the only explanation of these dialogs, so it is read inside
   // them: the floating notice stays under the dialog's veil.
@@ -865,16 +1047,35 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
    * sends that intention again, so the server answers about it (already
    * registered, or a stated refusal) instead of writing a second time. */
   function reviewCutAttempt() {
-    if (!cutAttempt?.snapshot) return;
-    setConfirmEntries(cutAttempt.snapshot);
+    if (!cutAttempt || (!cutAttempt.snapshot && !cutAttempt.reconciliationRequired)) return;
+    setSelection(cutAttempt.selection ?? null);
+    setConfirmEntries(cutAttempt.snapshot ?? pointEntries);
+    if (cutAttempt.cutDate !== undefined) setCutDate(cutAttempt.cutDate);
+    if (cutAttempt.commissionPct !== undefined) setCommissionPct(cutAttempt.commissionPct);
+    if (cutAttempt.observations !== undefined) setCutObservations(cutAttempt.observations);
     setCutError(null);
     setCutOpen(true);
   }
   function reviewWithdrawAttempt() {
-    if (!withdrawAttempt?.snapshot) return;
-    setConfirmEntries(withdrawAttempt.snapshot);
+    if (!withdrawAttempt || (!withdrawAttempt.snapshot && !withdrawAttempt.reconciliationRequired)) return;
+    setSelection(withdrawAttempt.selection ?? null);
+    setConfirmEntries(withdrawAttempt.snapshot ?? pointEntries);
     setWithdrawError(null);
     setWithdrawing(true);
+  }
+
+  function startNewCutAfterMismatch() {
+    if (!cutAttempt?.reconciliationRequired || !cutAttempt.previousOperation) return;
+    setCutAttempt({ intentId: uid(), snapshot: null, previousOperation: cutAttempt.previousOperation });
+    setConfirmEntries(pointEntries);
+    setCutError(null);
+  }
+
+  function startNewWithdrawAfterMismatch() {
+    if (!withdrawAttempt?.reconciliationRequired || !withdrawAttempt.previousOperation) return;
+    setWithdrawAttempt({ intentId: uid(), snapshot: null, previousOperation: withdrawAttempt.previousOperation });
+    setConfirmEntries(pointEntries);
+    setWithdrawError(null);
   }
 
   /** #598: the attempts without an answer, once their dialogs are closed. */
@@ -883,6 +1084,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       <>
         {cutAttempt?.snapshot && !cutOpen && <PendingAttemptNotice what="corte" onReview={reviewCutAttempt} />}
         {withdrawAttempt?.snapshot && !withdrawing && <PendingAttemptNotice what="retiro" onReview={reviewWithdrawAttempt} />}
+        {cutAttempt?.reconciliationRequired && !cutOpen && (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-on-surface">
+            <p role="status" className="min-w-0 flex-1">El corte {cutAttempt.previousOperation?.id} ya se registró; la captura nueva no se aplicó.</p>
+            <Button size="sm" variant="secondary" onClick={reviewCutAttempt}>Revisar captura</Button>
+          </div>
+        )}
+        {withdrawAttempt?.reconciliationRequired && !withdrawing && (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-on-surface">
+            <p role="status" className="min-w-0 flex-1">El retiro {withdrawAttempt.previousOperation?.id} ya se registró; la captura nueva no se aplicó.</p>
+            <Button size="sm" variant="secondary" onClick={reviewWithdrawAttempt}>Revisar captura</Button>
+          </div>
+        )}
       </>
     );
   }
@@ -923,6 +1136,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         ...(cutObservations.trim() ? { observations: cutObservations.trim() } : {}),
         expectedSaleAllocations: cutPlan.saleAllocations,
       });
+      if (result.intentMismatch && result.existingOperation) {
+        const existingOperation = result.existingOperation;
+        setCutAttempt((attempt) => attempt ? {
+          ...attempt,
+          snapshot: null,
+          previousOperation: existingOperation,
+          reconciliationRequired: true,
+        } : attempt);
+        setCutError(
+          `El corte ${existingOperation.id} ya se registró con ${existingOperation.units} ${existingOperation.units === 1 ? "pieza" : "piezas"}. La captura actual no se aplicó; revisa las cantidades antes de iniciar otro corte.`
+        );
+        return;
+      }
       const net = result.totals?.netCents;
       toast.success(
         result.registered
@@ -936,6 +1162,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCommissionPct("");
       setCutDate(todayIso());
       setCutObservations("");
+      clearParkedAttempt(openPoint.id, "cut");
       setCutAttempt(null);
       setCutError(null);
     } catch (error) {
@@ -980,6 +1207,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   async function confirmWithdraw() {
     if (!openPoint) return;
     if (!withdrawal.length || withdrawal.some((item) => item.shortUnits > 0)) return;
+    // #605 (H2): the resguardo behind the disabled button — never stage a
+    // retiro the Firestore transaction limit cannot commit.
+    if (withdrawTooLargeToCommit) return;
     const lines = withdrawal.map(({ dimension: { quantity, ...dimension } }) => ({ ...dimension, qty: quantity }));
     setBusy(true);
     try {
@@ -987,6 +1217,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         storeId, pointId: openPoint.id, intentId: withdrawAttempt?.intentId ?? "", lines,
         expectedAllocations: withdrawal.flatMap(({ allocations }) => allocations),
       });
+      if (result.intentMismatch && result.existingOperation) {
+        const existingOperation = result.existingOperation;
+        setWithdrawAttempt((attempt) => attempt ? {
+          ...attempt,
+          snapshot: null,
+          previousOperation: existingOperation,
+          reconciliationRequired: true,
+        } : attempt);
+        setWithdrawError(
+          `El retiro ${existingOperation.id} ya se registró con ${existingOperation.units} ${existingOperation.units === 1 ? "pieza" : "piezas"}. La captura actual no se aplicó; revisa las cantidades antes de iniciar otro retiro.`
+        );
+        return;
+      }
       toast.success(
         result.withdrawn
           ? `Retiro: ${result.units} piezas de vuelta al almacén.`
@@ -994,6 +1237,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       );
       setWithdrawing(false);
       setSelectionClearSignal((counter) => counter + 1);
+      clearParkedAttempt(openPoint.id, "withdraw");
       setWithdrawAttempt(null);
       setWithdrawError(null);
     } catch (error) {
@@ -1006,7 +1250,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   async function confirmAnnul() {
-    if (!openPoint || !annulTarget || !annulMotive.trim() || !corteUndoImpediments(annulTarget, pointOperations, sealedPeriods).canUndo) return;
+    if (!openPoint || !annulTarget || !annulMotive.trim()) return;
+    const eligibility = corteUndoImpediments(annulTarget, pointOperations, sealedPeriods);
+    if (!eligibility.canUndo) {
+      setAnnulError(`${eligibility.reasons.join(" ")} Cierra este diálogo y revisa el corte en Cortes.`);
+      return;
+    }
     setBusy(true);
     try {
       const result = await annulPointCut({
@@ -1248,7 +1497,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         {openPoint ? (
           <Card className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button variant="ghost" size="sm" onClick={backToPoints}>
+              <Button variant="ghost" size="sm" onClick={requestBackToPoints}>
                 Volver a puntos
               </Button>
               <Badge>{(() => { const oldest = summaries.get(openPoint.id)?.oldestEntryDate; return oldest ? `Pieza más antigua desde el ${formatDate(oldest)}` : "Ficha"; })()}</Badge>
@@ -1342,8 +1591,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       pendingAttempt={pendingAttemptNotices()}
                       busy={busy || cutOpen || withdrawing}
                       onSelectionCleared={() => {
-                        setCutAttempt(null);
-                        setWithdrawAttempt(null);
+                        // #605 (H1): discarding the selection must not erase
+                        // an attempt whose outcome is unknown — its intentId
+                        // is the only thing the server can deduplicate on.
+                        // The attempt stays reviewable and the next capture
+                        // reuses its intent (see onRegisterCut); a KNOWN
+                        // outcome (refusal, reconciled) retires cleanly.
+                        setCutAttempt((attempt) => (attempt?.snapshot ? { ...attempt, detached: true, discarded: true } : null));
+                        setWithdrawAttempt((attempt) => (attempt?.snapshot ? { ...attempt, detached: true, discarded: true } : null));
                       }}
                       onSelectionLost={() => {
                         // The selection left by itself: an attempt without an
@@ -1353,6 +1608,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         // server, which states the refusal — an empty
                         // intention would only earn an argument error (#598).
                         const lose = (attempt: OperationAttempt | null, dialogOpen: boolean): OperationAttempt | null => {
+                          // The server already identified the earlier movement.
+                          // Losing the edited selection cannot clear that
+                          // reconciliation warning; only an explicit discard
+                          // or «Iniciar otro» can move on with a new intent.
+                          if (attempt?.reconciliationRequired) return attempt;
                           if (attempt?.snapshot) return { ...attempt, detached: true };
                           // Its own dialog is still open: the confirm must reach the
                           // server with its intention. What is captured afterwards
@@ -1362,6 +1622,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         setCutAttempt((attempt) => lose(attempt, cutOpen));
                         setWithdrawAttempt((attempt) => lose(attempt, withdrawing));
                       }}
+                      onSelectionChanged={setHasInventorySelection}
                       onRegisterCut={(selected) => {
                         setSelection(selected);
                         // An unknown outcome retries what the operator reviewed
@@ -1369,10 +1630,23 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         const fresh = cutAttempt === null || cutAttempt.detached === true;
                         setConfirmEntries(!fresh && cutAttempt?.snapshot ? cutAttempt.snapshot : pointEntries);
                         if (fresh) {
-                          setCutDate(todayIso());
-                          setCommissionPct(suggestedCommission);
+                          const nextDate = todayIso();
+                          const nextCommission = suggestedCommission;
+                          setCutDate(nextDate);
+                          setCommissionPct(nextCommission);
                           setCutObservations("");
-                          setCutAttempt({ intentId: uid(), snapshot: null });
+                          // #605 (H1): a DISCARDED capture whose outcome is
+                          // unknown does not mint a fresh intent — whatever
+                          // the operator confirms next travels under the SAME
+                          // id, so a first try that committed can only answer
+                          // already-registered or intentMismatch, never a
+                          // second write. Its snapshot stays reviewable while
+                          // the dialog previews the new capture.
+                          setCutAttempt((attempt) => (attempt?.discarded
+                            ? { ...attempt, selection: selected, cutDate: nextDate, commissionPct: nextCommission, observations: "", detached: true, discarded: true }
+                            : { intentId: uid(), snapshot: null, selection: selected, cutDate: nextDate, commissionPct: nextCommission, observations: "" }));
+                        } else {
+                          setCutAttempt((attempt) => attempt ? { ...attempt, selection: selected } : { intentId: uid(), snapshot: null, selection: selected });
                         }
                         setCutError(null);
                         setCutOpen(true);
@@ -1381,7 +1655,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         setSelection(selected);
                         const fresh = withdrawAttempt === null || withdrawAttempt.detached === true;
                         setConfirmEntries(!fresh && withdrawAttempt?.snapshot ? withdrawAttempt.snapshot : pointEntries);
-                        if (fresh) setWithdrawAttempt({ intentId: uid(), snapshot: null });
+                        // #605 (H1): same rule as the corte — the next retiro
+                        // of a discarded unknown reuses its intent.
+                        if (fresh) {
+                          setWithdrawAttempt((attempt) => (attempt?.discarded
+                            ? { ...attempt, selection: selected, detached: true, discarded: true }
+                            : { intentId: uid(), snapshot: null, selection: selected }));
+                        } else {
+                          setWithdrawAttempt((attempt) => attempt ? { ...attempt, selection: selected } : { intentId: uid(), snapshot: null, selection: selected });
+                        }
                         setWithdrawError(null);
                         setWithdrawing(true);
                       }}
@@ -1408,7 +1690,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 // #597: «Vendidas» lands here with every cut that sold that variety
                 // marked — the list names neither product nor pieces by itself.
                 <PointCutHistory
-                  cortes={historyCuts}
+                  cortes={cortesNavegables.slice(0, corteVisible)}
                   periods={historyPeriods}
                   period={historyPeriod}
                   onPeriodChange={setHistoryPeriod}
@@ -1431,8 +1713,16 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   }}
                   onCorrect={openCorrection}
                   onAnnul={(corte) => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}
+                  query={corteQuery}
+                  onQueryChange={(value) => { setCorteQuery(value); setCorteVisible(20); }}
+                  status={corteStatus}
+                  onStatusChange={(value) => { setCorteStatus(value); setCorteVisible(20); }}
+                  totalCount={cortesNavegables.length}
+                  visibleCount={Math.min(corteVisible, cortesNavegables.length)}
+                  onLoadMore={() => setCorteVisible((value) => value + 40)}
                 />
               ) : <EmptyState title="Todavía no hay cortes" subtitle="Los cortes registrados aparecerán aquí." />
+
             ) : (
               <div className="space-y-3">
                 {pointExhibitorPieces.length === 0 ? (
@@ -1539,13 +1829,30 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       </div>
 
       <Dialog
+        open={pendingExit !== null}
+        onClose={() => setPendingExit(null)}
+        title="¿Descartar la captura del corte?"
+        tone="danger"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setPendingExit(null)}>Seguir capturando</Button>
+            <Button variant="danger" onClick={confirmDiscardAndLeave}>Descartar y salir</Button>
+          </>
+        }
+      >
+        <p className="text-sm text-on-surface-soft">
+          Seleccionaste piezas de este punto que aún no se registran. Si sales ahora, esa captura se pierde. Quédate para revisarla o descártala antes de salir.
+        </p>
+      </Dialog>
+
+      <Dialog
         open={creating}
         onClose={closeCreation}
         title="Nuevo punto de venta"
         footer={
           <>
             <Button variant="ghost" disabled={busy} onClick={closeCreation}>Cancelar</Button>
-            <Button disabled={busy || !hasVisibleText(name)} onClick={() => void createPoint()}>Crear punto</Button>
+            <Button id="point-create-submit" disabled={busy || !hasVisibleText(name)} onClick={() => void createPoint()}>Crear punto</Button>
           </>
         }
       >
@@ -1556,6 +1863,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           error={createError ?? undefined}
           value={name}
           onChange={(e) => { setName(e.target.value); setCreateError(null); }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              document.getElementById("point-create-submit")?.click();
+            }
+          }}
         />
         <p className="text-xs text-on-surface-soft">
           Para el piloto, el punto vende al nivel Regular y sugiere una comisión del 20%; se confirman en cada corte.
@@ -1657,6 +1970,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           <>
             <Button variant="ghost" disabled={busy} onClick={() => setEditingPoint(null)}>Cancelar</Button>
             <Button
+              id="point-edit-submit"
               disabled={busy || !hasVisibleText(editName) || editName.trim() === editingPoint?.expectedName}
               onClick={() => {
                 if (!openPoint || editingPoint?.id !== openPoint.id) return;
@@ -1697,6 +2011,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           error={editError ?? undefined}
           value={editName}
           onChange={(e) => { setEditName(e.target.value); setEditError(null); }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              document.getElementById("point-edit-submit")?.click();
+            }
+          }}
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
         />
       </Dialog>
@@ -1736,7 +2056,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           ) : (
             <>
               <Button variant="ghost" onClick={() => setAnnulling(null)}>Cancelar</Button>
-              <Button variant="secondary" disabled={busy || !annulMotive.trim()} onClick={() => void confirmAnnul()}>
+              <Button variant="secondary" disabled={busy || !annulEligibility?.canUndo || !annulMotive.trim()} onClick={() => void confirmAnnul()}>
                 Anular corte
               </Button>
             </>
@@ -1753,6 +2073,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             </div>
           ) : (
             <div className="space-y-2">
+              {!annulEligibility?.canUndo && (
+                <p role="status" className="text-sm text-danger">
+                  {(annulEligibility?.reasons ?? ["Este corte ya no se puede anular."]).join(" ")} Cierra este diálogo y revisa el corte en Cortes.
+                </p>
+              )}
               {annulError && <p role="alert" className="text-sm text-danger">{annulError}</p>}
               {/* #594: pieces and amounts of what goes back, before asking why. */}
               <p className="text-sm text-on-surface-soft">
@@ -1763,6 +2088,23 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   ? annulPieces.returns
                   : "Las piezas vendidas y dadas de baja vuelven exactamente como estaban y podrás capturar el corte de nuevo."}
               </p>
+              {annulTarget.lines?.some((line) => line.soldQty > 0) || annulTarget.writeOffs?.some((line) => line.qty > 0) ? (
+                <div>
+                  <p className="text-xs font-semibold text-on-surface">Piezas que regresan al punto</p>
+                  <ul className="mt-1 space-y-1 text-sm text-on-surface-soft">
+                    {(annulTarget.lines ?? []).filter((line) => line.soldQty > 0).map((line, index) => (
+                      <li key={`sold-${index}`}>
+                        {line.soldQty} {line.soldQty === 1 ? "vendida" : "vendidas"} · {line.variantId ? `${variantLabelOf(line.productId, line.variantId)} · ` : ""}{productNameOf(line.productId)}
+                      </li>
+                    ))}
+                    {(annulTarget.writeOffs ?? []).filter((line) => line.qty > 0).map((line, index) => (
+                      <li key={`writeoff-${index}`}>
+                        {line.qty} de baja · {line.variantId ? `${variantLabelOf(line.productId, line.variantId)} · ` : ""}{productNameOf(line.productId)}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               <TextField
                 label="Motivo"
                 placeholder="p. ej. se capturó dos veces"
@@ -1776,6 +2118,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
 
       <Dialog
         open={!!correctTarget}
+        wide
         onClose={() => setCorrecting(null)}
         title="Corregir corte"
         tone="danger"
@@ -1802,6 +2145,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               en un solo paso. El corte original queda vinculado para consultar su historial.
             </p>
             {reductionOnly && <p className="text-sm">Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.</p>}
+            {/* #620 M1: the corte changed while the operator reviews this
+                capture (a parallel cobro, an anulación) — the reason reads
+                HERE, not only in the row she can no longer see. */}
+            {!correctEligibility?.canUndo && (
+              <p role="status" className="text-sm text-danger">
+                {(correctEligibility?.reasons ?? ["Este corte ya no se puede corregir."]).join(" ")}{" "}
+                Cierra este diálogo y revisa el corte en Cortes.
+              </p>
+            )}
             {correctError && <p role="alert" className="text-sm text-danger">{correctError}</p>}
             {invalidCorrection && <p role="alert" className="text-sm text-danger">Revisa las cantidades. Usa piezas enteras y respeta las cantidades del corte original cuando haya movimientos posteriores.</p>}
             <TextField
@@ -1829,7 +2181,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               value={correctQuery}
               onChange={(e) => setCorrectQuery(e.target.value)}
             />
-            <div className="max-h-80 space-y-1 overflow-y-auto">
+            <div className="max-h-60 space-y-1 overflow-y-auto sm:max-h-80">
               {correctRows
                 .filter((row) => {
                   if (reductionOnly && !originalSaleQty.has(row.key)) return false;
@@ -1845,9 +2197,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         {reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} />
                       </p>
                     </div>
+
                     <div className="w-28">
                       <TextField
                         label="Vendidas"
+                        labelClassName="sr-only"
+                        aria-label={`Vendidas · ${row.entry.productName}${row.entry.variantColor ? ` ${row.entry.variantColor}` : ""}`}
                         inputMode="numeric"
                         placeholder="0"
                         // The dialog opens here, never on the stored rate: a stray key must
@@ -1896,7 +2251,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 </Button>}
               </div>
             </div>
-            {correctPlan ? (
+            {/* #620 M2: an INVALID capture paints no summary — "Corregido: 0
+                piezas · neto $0.00" over a refused plan is a lie. */}
+            {correctPlan && !invalidCorrection && correctPlan.errors.length === 0 ? (
               <div className="space-y-1 rounded-xl bg-paper p-3 ring-1 ring-edge text-sm">
                 <p className="text-on-surface-soft">
                   Original: {originalPieces} {originalPieces === 1 ? "pieza" : "piezas"}
@@ -1909,11 +2266,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 <p className="text-xs text-on-surface-soft">
                   Quedan {correctPlan.totals.remainingUnits} {correctPlan.totals.remainingUnits === 1 ? "pieza" : "piezas"} en el punto.
                 </p>
-                {correctPlan.errors.length > 0 ? (
-                  <p className="text-xs text-danger">{correctPlan.errors.join(" ")}</p>
-                ) : null}
               </div>
             ) : null}
+            {/* The plan's own refusal always reads — the summary above only
+                paints over a plan that can be confirmed (#620 M2). */}
+            {correctPlan && correctPlan.errors.length > 0 ? (
+              <p className="text-xs text-danger">{correctPlan.errors.join(" ")}</p>
+            ) : null}
+            {/* #620 M2: zero pieces is the annulment's job — say so instead of
+                leaving a disabled button with no way forward. */}
+            {!invalidCorrection && correctPlan?.errors.length === 0 && correctedPieces === 0 && correctedBajas === 0 && (
+              <p className="text-xs text-on-surface-soft">Para quitar todas las piezas de este corte usa «Anular corte».</p>
+            )}
             <TextField
               label="Motivo de la corrección"
               placeholder="p. ej. eran 2 piezas, no 3"
@@ -1949,7 +2313,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   {cutError}
                 </p>
               )}
-              {cutPlan && cutPlan.errors.length > 0 && (
+              {!cutError && cutPlan && cutPlan.errors.length > 0 && (
                 <p role="alert" className="text-sm text-danger">
                   {cutPlan.errors.join(" ")}
                 </p>
@@ -1965,19 +2329,27 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <Button
               variant="secondary"
               onClick={() => {
-                // Discarding the selection ends the attempt.
+                // #605 (H1): cancelling discards the selection, never an
+                // unknown outcome — the attempt stays reviewable and the
+                // next capture reuses its intent (same rule as «Limpiar»).
                 setCutOpen(false);
-                setCutAttempt(null);
+                setCutAttempt((attempt) => (attempt?.snapshot ? { ...attempt, detached: true, discarded: true } : null));
                 setCutError(null);
                 setSelectionClearSignal((counter) => counter + 1);
               }}
             >
               Cancelar operación
             </Button>
+            {cutAttempt?.reconciliationRequired && (
+              <Button variant="secondary" onClick={startNewCutAfterMismatch}>
+                Iniciar otro corte
+              </Button>
+            )}
             <Button
               disabled={
                 busy ||
                 !cutRate ||
+
                 (!cutLines.length && !selection?.writeOffs?.length) ||
                 !isRealDate(cutDate) ||
                 !cutPlan ||
@@ -1991,6 +2363,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         }
       >
         <div className="space-y-3">
+          {cutAttempt?.previousOperation && (
+            <p role="status" className="text-sm text-on-surface-soft">
+              El corte {cutAttempt.previousOperation.id} ya registró {cutAttempt.previousOperation.units} {cutAttempt.previousOperation.units === 1 ? "pieza" : "piezas"}. La captura editada no se aplicó; si confirmas esta selección, será una operación adicional. Ajusta las cantidades si querías reemplazarla.
+            </p>
+          )}
           {cutAttempt?.snapshot && (
             <p className="text-sm text-on-surface-soft">
               No llegó la respuesta del intento anterior. Si ya se había registrado, confirmar de nuevo no lo duplica.
@@ -1998,7 +2375,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           )}
           <ul className="space-y-1">
             {cutLines.map((line) => {
-              const entry = confirmEntries.find((item) => item.productId === line.productId && item.variantId === line.variantId);
+              const entry = cutValidationEntries.find((item) => item.productId === line.productId && item.variantId === line.variantId);
               return (
                 <li key={JSON.stringify(line)} className="flex flex-wrap justify-between gap-x-3">
                   <span>
@@ -2015,7 +2392,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           {selection?.writeOffs?.map((loss, index) => {
             // Each baja names its piece: two losses with the same motive must
             // still be told apart at the last step.
-            const lossEntry = confirmEntries.find(
+            const lossEntry = cutValidationEntries.find(
               (item) => item.productId === loss.productId && item.variantId === loss.variantId
             );
             return (
@@ -2026,7 +2403,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             );
           })}
           <div className="grid gap-2 sm:grid-cols-2">
-            <TextField label="Fecha efectiva" type="date" value={cutDate} onChange={(event) => setCutDate(event.target.value)} />
+            <TextField label="Fecha efectiva" type="date" value={cutDate} onChange={(event) => {
+              const value = event.target.value;
+              setCutDate(value);
+              setCutAttempt((attempt) => attempt ? { ...attempt, cutDate: value } : attempt);
+            }} />
             <TextField
               label="Comisión (%)"
               inputMode="decimal"
@@ -2035,7 +2416,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               aria-describedby={!cutRate ? "cut-commission-error" : undefined}
               hint={commission.kind === "suggested" ? `En blanco se aplica la del punto: ${suggestedCommission}%.` : undefined}
               value={commissionPct}
-              onChange={(event) => setCommissionPct(event.target.value)}
+              onChange={(event) => {
+                const value = event.target.value;
+                setCommissionPct(value);
+                setCutAttempt((attempt) => attempt ? { ...attempt, commissionPct: value } : attempt);
+              }}
             />
           </div>
           {!cutRate && <p id="cut-commission-error" role="alert" className="text-sm text-danger">{COMMISSION_ERROR}</p>}
@@ -2043,16 +2428,33 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             label="Observaciones"
             maxLength={500}
             value={cutObservations}
-            onChange={(event) => setCutObservations(event.target.value)}
+            onChange={(event) => {
+              const value = event.target.value;
+              setCutObservations(value);
+              setCutAttempt((attempt) => attempt ? { ...attempt, observations: value } : attempt);
+            }}
           />
           {cutPlan && (
             <>
               {/* #598: two columns read well on a phone and halve the height;
                   the type stays the dialog's own. */}
+              {cutPlan.errors.length === 0 && (
               <div className="grid grid-cols-2 gap-x-3 gap-y-2 sm:gap-2">
                 <StatRow label="Venta bruta">
                   <Money exact amount={pesos(cutPlan.totals.grossSaleCents)} />
                 </StatRow>
+                {selection?.comparisonGrossCents !== undefined && selection.grossCents !== null &&
+                  selection.comparisonGrossCents !== selection.grossCents ? (
+                  <>
+                    <StatRow label="Antes de reasignar">
+                      <Money exact amount={pesos(selection.comparisonGrossCents)} />
+                    </StatRow>
+                    <StatRow label="Diferencia">
+                      {selection.grossCents > selection.comparisonGrossCents ? "+" : "−"}
+                      <Money exact amount={pesos(Math.abs(selection.grossCents - selection.comparisonGrossCents))} />
+                    </StatRow>
+                  </>
+                ) : null}
                 {/* #598 «tasa en el resumen»: the applied rate, never the point's suggestion unannounced. */}
                 <StatRow label={commissionInvalid ? "Comisión (revisa el porcentaje)" : `Comisión (${commissionPercentText(cutRate?.rate ?? pointRate, cutRate?.decimal)}%)`}>
                   {/* #598: no figure that depends on a rate the operator did not write is painted as known. */}
@@ -2079,6 +2481,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   </StatRow>
                 )}
               </div>
+              )}
               <p>Quedan {cutPlan.totals.remainingUnits} piezas en el punto.</p>
             </>
           )}
@@ -2107,16 +2510,23 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <Button
               variant="secondary"
               onClick={() => {
+                // #605 (H1): same rule as the corte — the intent of an
+                // unknown outcome is never erased by cancelling.
                 setWithdrawing(false);
-                setWithdrawAttempt(null);
+                setWithdrawAttempt((attempt) => (attempt?.snapshot ? { ...attempt, detached: true, discarded: true } : null));
                 setWithdrawError(null);
                 setSelectionClearSignal((counter) => counter + 1);
               }}
             >
               Cancelar operación
             </Button>
+            {withdrawAttempt?.reconciliationRequired && (
+              <Button variant="secondary" onClick={startNewWithdrawAfterMismatch}>
+                Iniciar otro retiro
+              </Button>
+            )}
             <Button
-              disabled={busy || !withdrawal.length || withdrawal.some((row) => row.shortUnits > 0)}
+              disabled={busy || withdrawAttempt?.reconciliationRequired === true || withdrawTooLargeToCommit || !withdrawal.length || withdrawal.some((row) => row.shortUnits > 0)}
               onClick={() => void confirmWithdraw()}
             >
               Confirmar retiro
@@ -2125,20 +2535,35 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         }
       >
         <div className="space-y-3">
+          {withdrawAttempt?.previousOperation && (
+            <p role="status" className="text-sm text-on-surface-soft">
+              El retiro {withdrawAttempt.previousOperation.id} ya registró {withdrawAttempt.previousOperation.units} {withdrawAttempt.previousOperation.units === 1 ? "pieza" : "piezas"}. La captura editada no se aplicó; si confirmas esta selección, será una operación adicional. Ajusta las cantidades si querías reemplazarla.
+            </p>
+          )}
           {withdrawAttempt?.snapshot && (
             <p className="text-sm text-on-surface-soft">
               No llegó la respuesta del intento anterior. Si ya se había aplicado, confirmar de nuevo no lo duplica.
             </p>
           )}
+          {withdrawTooLargeToCommit && (
+            <p role="alert" className="text-sm text-danger">
+              Este retiro toca demasiadas entregas y productos distintos para una sola operación. Retíralo en partes más pequeñas.
+            </p>
+          )}
+          {withdrawal.some((row) => row.shortUnits > 0) && (
+            <p role="alert" className="text-sm text-danger">
+              Cambió la disponibilidad. Se conservó la cantidad capturada; vuelve a la selección y ajústala antes de confirmar el retiro.
+            </p>
+          )}
           <ul className="space-y-2">
             {withdrawal.map(({ dimension, entries, allocations, available, warehouse }) => (
               <li key={JSON.stringify(dimension)} className="border-b border-rule pb-2">
-                <p className="font-semibold">
+                <p className="font-semibold break-words">
                   {entries[0]?.productName ?? "Producto"}
                   {entries[0]?.variantColor ? ` · ${entries[0].variantColor}` : ""} × {dimension.quantity}
                 </p>
                 <p>
-                  Punto {available} → {available - dimension.quantity}
+                  Punto {available} → {Math.max(0, available - dimension.quantity)}
                 </p>
                 {warehouse !== undefined && (
                   <p>

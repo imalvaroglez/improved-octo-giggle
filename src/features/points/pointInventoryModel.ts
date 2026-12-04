@@ -154,7 +154,7 @@ export function splitPricesOf(row: InventoryRow, split: Record<string, string> |
     })
     .map(([price]) => Number(price))
     .sort((a, b) => a - b);
-  return [...row.distinctPrices, ...ranOut];
+  return [...row.distinctPrices.filter((price) => price > 0), ...ranOut];
 }
 
 /** One resolved selection line — exactly what a corte line needs (#524 shape). */
@@ -175,6 +175,8 @@ export type PointSelectionDimension = {
 
 /** The contextual selection handed to the parent (#597). */
 export type PointSelection = {
+  /** Last reviewed total when the operator explicitly reallocates stale-price pieces. */
+  comparisonGrossCents?: number;
   writeOffs?: Array<{ productId: string; variantId?: string; markedPriceCents: number; qty: number; reason: string }>;
   /** One line per product + variant + price with assigned pieces. The
    * callable consumes them FIFO at that price — allocation stays server-side. */
@@ -255,11 +257,17 @@ export function resolveSelection(rows: InventoryRow[], draft: SelectionDraft): P
     }
 
     const split = draft.byPrice[key] ?? {};
-    if (row.distinctPrices.length <= 1 && Object.keys(split).length === 0) {
+    const salePrices = row.distinctPrices.filter((price) => price > 0);
+    if (salePrices.length <= 1 && Object.keys(split).length === 0) {
       // One price and nothing captured by price: the row resolves directly.
-      const markedPriceCents = row.distinctPrices[0] ?? 0;
+      const markedPriceCents = salePrices[0] ?? 0;
       if (markedPriceCents > 0) {
-        lines.push({ productId: row.productId, ...(row.variantId ? { variantId: row.variantId } : {}), markedPriceCents, quantity: qty });
+        const pricedCapacity = availableAtPrice(row, markedPriceCents);
+        const pricedQty = Math.min(qty, pricedCapacity);
+        if (pricedQty > 0) lines.push({ productId: row.productId, ...(row.variantId ? { variantId: row.variantId } : {}), markedPriceCents, quantity: pricedQty });
+        unpricedUnits += qty - pricedQty;
+      } else {
+        unpricedUnits += qty;
       }
       continue;
     }
@@ -275,6 +283,10 @@ export function resolveSelection(rows: InventoryRow[], draft: SelectionDraft): P
       }
       if (priceQty <= 0) continue;
       assigned += priceQty;
+      if (priceCents <= 0) {
+        unpricedUnits += priceQty;
+        continue;
+      }
       const capacity = availableAtPrice(row, priceCents);
       if (priceQty > capacity) {
         const money = formatMoneyPlain(centsToPesos(priceCents));

@@ -16,7 +16,7 @@ import {
   useToast,
 } from "../../design-system";
 import { suppliersForStore, productsForStore } from "../../lib/selectors";
-import { todayIso, nowIso, parseSpanishDate, formatDate } from "../../lib/dates";
+import { todayIso, nowIso, formatDate } from "../../lib/dates";
 import { lastPaymentMethodUsed, PURCHASE_PAYMENT_METHOD_LABEL } from "../financial/position";
 import type { PurchasePaymentMethod } from "../../types";
 import { formatMoney, formatMoneyExact, parseAmount, sanitizeDecimalInput } from "../../lib/money";
@@ -31,7 +31,7 @@ import {
   purchaseSaleExpenseTotalCents,
 } from "../../lib/purchases";
 import { suggestedProductFor } from "../../lib/supplierLinks";
-import { openPurchasePdf } from "../../app/firebase/pdfImport";
+import { openPurchasePdf } from "../../app/firebase/purchaseDocument";
 import { StalePurchaseError } from "../../app/firebase/firestoreData";
 import {
   effectivePurchaseStatus,
@@ -56,10 +56,8 @@ import {
 } from "../../types";
 import { purchaseReviewIssues, ticketAmountKey, type PurchaseReviewIssue } from "./purchaseReview";
 import { SupplierForm } from "./SupplierForm";
-import { PurchasePdfImport, type PdfApplyPayload } from "./PurchasePdfImport";
 
-// Shared purchase editor — the single destination for BOTH entries (manual
-// capture and PDF import). Saving only persists the Purchase (a draft);
+// Saving only persists the Purchase as a draft.
 // "Receive merchandise" (Recibir mercancía) is the only operation that moves inventory.
 // Ticket-scoped capture; global filters and trip expenses live in review.
 // Navigation and totals remain reachable without returning to the page top.
@@ -99,13 +97,21 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   const baselineRef = useRef<Purchase>(purchase);
   const [draft, setDraft] = useState<Purchase>(() => {
     const editable = effectivePurchaseStatus(purchase) !== "received";
-    const tickets = purchase.tickets?.length ? purchase.tickets : [legacyPurchaseTicket(purchase)];
+    // #558: the TICKET is the classification unit. Editing seeds each ticket
+    // with the contextual suggestion (#279 MAYOR-2: what the form shows is
+    // what it saves); a received purchase keeps its historical, purchase-level
+    // classification until the operator reclassifies ticket by ticket.
+    const suggested = editable ? purchase.paymentMethod ?? defaultMethod : undefined;
+    const tickets = (purchase.tickets?.length ? purchase.tickets : [legacyPurchaseTicket(purchase)]).map((ticket) =>
+      ticket.paymentMethod || !suggested ? ticket : { ...ticket, paymentMethod: suggested }
+    );
     return {
       ...purchase,
-      ...(editable ? { tickets, costingMethod: "latest_purchase" as const } : {}),
+      tickets,
+      ...(editable ? { costingMethod: "latest_purchase" as const } : {}),
       // #279 QA (MAYOR-2): the contextual default is SELECTED — what the
       // form displays is what it saves (an untouched capture classifies).
-      ...(editable && !purchase.paymentMethod && defaultMethod ? { paymentMethod: defaultMethod } : {}),
+      ...(editable && suggested ? { paymentMethod: suggested } : {}),
       lines: purchase.lines.map((line) => ({ ...line, lineId: line.lineId ?? uid("pl"), ...(editable ? { ticketId: line.ticketId ?? tickets[0].id } : {}) })),
     };
   });
@@ -127,7 +133,6 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   const [savingLate, setSavingLate] = useState(false);
   const [amountDrafts, setAmountDrafts] = useState<Record<string, string>>({});
   const [productQueries, setProductQueries] = useState<Record<string, string>>({});
-  const [pdfBusy, setPdfBusy] = useState(false);
 
   useEffect(() => {
     if (!focusTarget) return;
@@ -146,6 +151,38 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   const locked = effectivePurchaseStatus(draft) === "received";
   const editDisabled = locked || saving || receiving || bulkCreating;
   const tickets = draft.tickets ?? [legacyPurchaseTicket(draft)];
+  // #558: per-ticket classification state. Effective method = the received
+  // evidence overlay first (#558), then the ticket's own field (editable
+  // captures); the uniform method (all tickets agree) mirrors the purchase
+  // level for the suggestion engine; a legacy received purchase without
+  // ticket evidence keeps its historical label.
+  const effectiveTicketMethod = (ticket: PurchaseTicket) =>
+    draft.ticketPaymentMethods?.[ticket.id] ?? ticket.paymentMethod;
+  const ticketMethods = tickets.map(effectiveTicketMethod);
+  const uniformTicketMethod = ticketMethods.length > 0
+    && ticketMethods.every((method) => method !== undefined && method === ticketMethods[0])
+    ? ticketMethods[0]
+    : undefined;
+  const hasTicketEvidence = (purchase.tickets ?? []).some((ticket) =>
+    purchase.ticketPaymentMethods?.[ticket.id] !== undefined || ticket.paymentMethod !== undefined);
+  const legacyWholePurchase = !hasTicketEvidence && purchase.paymentMethod !== undefined;
+  const classificationDirty = locked && (
+    uniformTicketMethod !== purchase.paymentMethod
+    || tickets.some((ticket) => {
+      const saved = (purchase.tickets ?? []).find((candidate) => candidate.id === ticket.id);
+      return effectiveTicketMethod(ticket) !== (saved ? purchase.ticketPaymentMethods?.[ticket.id] ?? saved.paymentMethod : undefined);
+    })
+  );
+  /** The overlay sent on a received correction: every ticket's effective
+   * method (undefined entries stay pending by absence). */
+  const classificationOverlay = () => {
+    const overlay: Record<string, PurchasePaymentMethod> = {};
+    for (const ticket of tickets) {
+      const method = effectiveTicketMethod(ticket);
+      if (method) overlay[ticket.id] = method;
+    }
+    return overlay;
+  };
   // #211 r3 (UX review): the real weekly flow TYPES the supplier instead of
   // picking it from the list. A typed name that matches an existing supplier
   // resolves to its id — without this, the suggestion and «Recordar» were
@@ -415,33 +452,6 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
     updateLine(idx, { sourceAmountType: type, unitCost: type === "unit" ? l.sourceAmount : l.sourceAmount / (l.quantity || 1) });
   }
 
-  function applyPdf(payload: PdfApplyPayload) {
-    // An import replaces this ticket's amounts, never another ticket's text.
-    setAmountDrafts((previous) => {
-      const next = { ...previous };
-      for (const field of ["discount", "shipping", "tax", "totalConfirmed"]) delete next[ticketAmountKey(activeTicket.id, field)];
-      return next;
-    });
-    const parsedDate = payload.dateLabel ? parseSpanishDate(payload.dateLabel) : null;
-    setDraft((d) => invalidateMismatch({
-      ...d,
-      origin: "pdf",
-      // Imported lines get their stable identity at ingestion (idempotent: only
-      // lines without a lineId adopt one).
-      lines: [...d.lines, ...payload.lines.map((line) => ({ ...line, lineId: line.lineId ?? uid("pl"), ticketId: activeTicket.id }))],
-      tickets: (d.tickets ?? tickets).map((ticket) => ticket.id === activeTicket.id ? {
-        ...ticket, folio: payload.supplierOrder ?? ticket.folio,
-        supplierName: payload.supplierCandidate ?? ticket.supplierName,
-        documentPath: payload.documentPath, documentFingerprint: payload.fingerprint,
-        discount: payload.discount, shipping: payload.shipping,
-        totalConfirmed: payload.total ?? ticket.totalConfirmed,
-      } : ticket),
-      // taxIncluded stays documental (parser data): it is already inside the
-      // line amounts, so persisting it into Purchase.tax would double-count.
-      ...(parsedDate && tickets.length === 1 ? { date: parsedDate.iso, dateInferred: parsedDate.inferredYear } : {}),
-    }));
-  }
-
   async function saveDraft(receive = false) {
     if (saving || receiving) return;
     if (!cloud) {
@@ -474,6 +484,14 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
       subtotal: merchandise,
       totalConfirmed: purchaseConfirmedTotal(draft),
       status: receive ? "ready" : status,
+      // #558: the purchase level only asserts a method when EVERY ticket
+      // agrees on the same one; mixed or pending classifications stay per
+      // ticket.
+      paymentMethod: tickets.length > 0
+        && tickets.every((ticket) => ticket.paymentMethod !== undefined)
+        && tickets.every((ticket) => ticket.paymentMethod === tickets[0].paymentMethod)
+        ? (tickets[0].paymentMethod as PurchasePaymentMethod)
+        : undefined,
       updatedAt: nowIso(),
     };
     setSaving(true);
@@ -548,8 +566,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
     }
   }
 
-  // Bulk-create one private product per unlinked line (cloud-only; PDF import
-  // requires cloud anyway). SKUs avoid collisions within the batch.
+  // Bulk-create one private product per unlinked line (cloud-only). SKUs avoid collisions within the batch.
   async function bulkCreateProducts() {
     if (!activeStore || !cloud) return;
     if (invalidInput || incompleteExpenseCount > 0) {
@@ -628,7 +645,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
           {counts.new_product > 0 && <FilterChip active={filter === "new_product"} onClick={() => setFilter("new_product")} label={`Nuevos (${counts.new_product})`} />}
           {counts.linked > 0 && <FilterChip active={filter === "linked"} onClick={() => setFilter("linked")} label={`Vinculadas (${counts.linked})`} />}
         </div>}
-        {visible.length === 0 && <p className="text-sm text-ink-soft">{review ? "No hay productos con este filtro." : "Agrega los productos de este ticket o importa su PDF."}</p>}
+        {visible.length === 0 && <p className="text-sm text-ink-soft">{review ? "No hay productos con este filtro." : "Agrega los productos de este ticket."}</p>}
         {visible.map(({ line, status: st, idx }) => (
           <Card key={line.lineId} className="p-3! bg-surface-muted! space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -767,7 +784,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
           </Card>
         ))}
         {!locked && <div className="flex flex-wrap gap-2">
-          {!review && <Button id={`add:${activeTicket.id}`} size="sm" variant="secondary" disabled={pdfBusy || editDisabled} onClick={addLine}>+ Agregar línea</Button>}
+          {!review && <Button id={`add:${activeTicket.id}`} size="sm" variant="secondary" disabled={editDisabled} onClick={addLine}>+ Agregar línea</Button>}
           {cloud && visibleUnlinked > 1 && !visibleUnknown && <Button size="sm" variant="secondary" disabled={editDisabled || invalidInput || incompleteExpenseCount > 0} onClick={() => void bulkCreateProducts()}>
             {bulkCreating ? "Creando…" : `Crear ${visibleUnlinked} productos`}
           </Button>}
@@ -784,12 +801,12 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
         </Card>
       </div>
       <div className="sticky top-(--admin-header-height,0px) z-30 bg-paper border-y border-edge py-2 space-y-2">
-        <TabList id={tabsId} label="Tickets y revisión" value={tabValue} disabled={pdfBusy || saving || receiving || bulkCreating}
+        <TabList id={tabsId} label="Tickets y revisión" value={tabValue} disabled={saving || receiving || bulkCreating}
           items={[...tickets.map((ticket, index) => ({ value: ticket.id, label: ticketLabel(ticket, index) })), { value: "review", label: "Revisión general" }]}
           onChange={(value) => value === "review" ? setReview(true) : selectTicket(value)} />
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm font-semibold text-ink min-w-0 wrap-break-word">{review ? "Todos los tickets y gastos de la compra" : ticketLabel(activeTicket, tickets.indexOf(activeTicket))}</p>
-          {!locked && <Button size="sm" variant="secondary" disabled={pdfBusy || editDisabled} onClick={addTicket}>+ Agregar ticket</Button>}
+          {!locked && <Button size="sm" variant="secondary" disabled={editDisabled} onClick={addTicket}>+ Agregar ticket</Button>}
         </div>
       </div>
       <section id={`${tabsId}-panel`} role="tabpanel" aria-labelledby={`${tabsId}-tab-${tabValue}`} className="space-y-4">
@@ -806,10 +823,18 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
                   <h3 className="font-semibold text-ink">{ticketLabel(ticket, index)}</h3>
                   <Badge tone={issues.length ? "warning" : "success"}>{issues.length ? `${issues.length} pendientes` : locked ? "Recibido" : "Completo"}</Badge>
                 </div>
-                <dl className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm">
+                <dl className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-sm">
                   <div><dt className="text-ink-soft">Calculado</dt><dd>{formatMoneyExact(totals.calculated)}</dd></div>
                   <div><dt className="text-ink-soft">Pagado</dt><dd>{formatMoneyExact(ticket.totalConfirmed)}</dd></div>
                   <div><dt className="text-ink-soft">Diferencia</dt><dd>{formatMoneyExact(Math.abs(totals.calculated - ticket.totalConfirmed))}</dd></div>
+                  <div>
+                    <dt className="text-ink-soft">Forma de pago</dt>
+                    <dd>{effectiveTicketMethod(ticket)
+                      ? PURCHASE_PAYMENT_METHOD_LABEL[effectiveTicketMethod(ticket)!]
+                      : locked && legacyWholePurchase
+                        ? `${PURCHASE_PAYMENT_METHOD_LABEL[purchase.paymentMethod!]} (toda la compra)`
+                        : "Pendiente de clasificar"}</dd>
+                  </div>
                 </dl>
                 {issues.length > 0 && <ul className="space-y-1">{issues.slice(0, 3).map((issue, i) => (
                   <li key={`${issue.target}:${i}`}><Button variant="ghost" className="text-left text-danger! whitespace-normal" onClick={() => openIssue(issue)}>
@@ -889,37 +914,11 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
           {draft.dateInferred && <p className="text-xs text-on-surface-soft mt-1">Año sugerido según el documento — edítalo si no es correcto.</p>}
         </div>
         <div>
-          <SelectField
-            label="Forma de pago"
-            value={draft.paymentMethod ?? ""}
-            onChange={(value) => setDraft({ ...draft, ...(value ? { paymentMethod: value as PurchasePaymentMethod } : { paymentMethod: undefined }) })}
-            hint={editDisabled ? "Clasificar la compra mueve el dinero entre caja y adeudo de tarjeta; el inventario no cambia." : undefined}
-            options={[
-              { value: "", label: "Sin clasificar" },
-              ...PAYMENT_METHOD_OPTIONS.map((option) => (
-                option.value === defaultMethod && !purchase.paymentMethod
-                  ? { ...option, label: `${option.label} (última)` }
-                  : option
-              )),
-            ]}
-          />
-          {editDisabled && draft.paymentMethod !== purchase.paymentMethod && (
-            <Button
-              className="mt-2"
-              size="sm"
-              variant="secondary"
-              disabled={savingLate}
-              onClick={() => {
-                setSavingLate(true);
-                classifyPurchasePayment(purchase, draft.paymentMethod)
-                  .then(() => toast.success("Forma de pago guardada."))
-                  .catch(() => toast.error("No se pudo guardar la forma de pago. Inténtalo de nuevo."))
-                  .finally(() => setSavingLate(false));
-              }}
-            >
-              Guardar forma de pago
-            </Button>
-          )}
+          {locked && legacyWholePurchase ? (
+            <p className="text-xs text-on-surface-soft">
+              Compra clasificada históricamente como {PURCHASE_PAYMENT_METHOD_LABEL[purchase.paymentMethod!]} (toda la compra).
+            </p>
+          ) : null}
         </div>
         <div className="space-y-1">
           <TextField
@@ -929,6 +928,53 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
             disabled={editDisabled}
             onChange={(e) => updateTicket({ folio: e.target.value || undefined })}
           />
+          <SelectField
+            label="Forma de pago"
+            value={effectiveTicketMethod(activeTicket) ?? ""}
+            disabled={saving || receiving || bulkCreating}
+            onChange={(value) => locked
+              ? setDraft((prev) => {
+                  // Overlay sobre evidencia recibida: sin método = sin entrada.
+                  const overlay = { ...prev.ticketPaymentMethods };
+                  if (value) overlay[activeTicket.id] = value as PurchasePaymentMethod;
+                  else delete overlay[activeTicket.id];
+                  return { ...prev, ticketPaymentMethods: overlay };
+                })
+              : updateTicket({ paymentMethod: value ? (value as PurchasePaymentMethod) : undefined })}
+            hint={locked ? "Clasificar mueve el dinero entre caja y adeudo de tarjeta; el inventario no cambia." : undefined}
+            options={[
+              { value: "", label: "Pendiente de clasificar" },
+              ...PAYMENT_METHOD_OPTIONS.map((option) =>
+                option.value === defaultMethod && !activeTicket.paymentMethod && !purchase.paymentMethod
+                  ? { ...option, label: `${option.label} (última)` }
+                  : option
+              ),
+            ]}
+          />
+          {locked && classificationDirty ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={savingLate}
+              onClick={() => {
+                setSavingLate(true);
+                classifyPurchasePayment(purchase, { paymentMethod: uniformTicketMethod, ticketPaymentMethods: classificationOverlay() })
+                  .then(() => {
+                    toast.success("Forma de pago guardada.");
+                  })
+                  .catch((error) => {
+                    // #558: a revision conflict explains itself and the
+                    // capture stays open on the form.
+                    toast.error(error instanceof StalePurchaseError
+                      ? error.message
+                      : "No se pudo guardar la forma de pago. Inténtalo de nuevo.");
+                  })
+                  .finally(() => setSavingLate(false));
+              }}
+            >
+              Guardar forma de pago
+            </Button>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2 text-xs text-on-surface-soft">
             {draft.origin === "pdf" && <Badge tone="info">PDF importado</Badge>}
             {locked && <Badge tone="success">Recibida</Badge>}
@@ -953,13 +999,6 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
           </div>
         </div>
       </div>
-
-      {/* ── Entrada PDF (solo hasta que ya hay líneas importadas) ── */}
-      {!locked && !draft.lines.some((line) => line.ticketId === activeTicket.id) && (
-        <fieldset disabled={editDisabled} className="flex justify-end min-w-0">
-          <PurchasePdfImport key={activeTicket.id} onApply={applyPdf} existingFingerprints={tickets.map((ticket) => ticket.documentFingerprint).filter((value): value is string => !!value)} onBusyChange={setPdfBusy} />
-        </fieldset>
-      )}
 
       {/* ── Resolución global de importes ── */}
       {activeUnknownCount > 0 && !locked && (
@@ -1066,8 +1105,8 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
           </div>
         )}
         <div className="flex flex-wrap gap-2 border-t border-edge pt-3">
-          {tickets.indexOf(activeTicket) > 0 && <Button size="sm" variant="secondary" disabled={pdfBusy || editDisabled && !locked} onClick={() => { const id = tickets[tickets.indexOf(activeTicket) - 1].id; selectTicket(id); setFocusTarget(ticketAmountKey(id, "totalConfirmed")); }}>Ticket anterior</Button>}
-          {tickets.indexOf(activeTicket) < tickets.length - 1 && <Button size="sm" variant="secondary" disabled={pdfBusy || editDisabled && !locked} onClick={() => { const id = tickets[tickets.indexOf(activeTicket) + 1].id; selectTicket(id); setFocusTarget(ticketAmountKey(id, "totalConfirmed")); }}>Siguiente ticket</Button>}
+          {tickets.indexOf(activeTicket) > 0 && <Button size="sm" variant="secondary" disabled={editDisabled && !locked} onClick={() => { const id = tickets[tickets.indexOf(activeTicket) - 1].id; selectTicket(id); setFocusTarget(ticketAmountKey(id, "totalConfirmed")); }}>Ticket anterior</Button>}
+          {tickets.indexOf(activeTicket) < tickets.length - 1 && <Button size="sm" variant="secondary" disabled={editDisabled && !locked} onClick={() => { const id = tickets[tickets.indexOf(activeTicket) + 1].id; selectTicket(id); setFocusTarget(ticketAmountKey(id, "totalConfirmed")); }}>Siguiente ticket</Button>}
           <Button size="sm" variant="secondary" onClick={showReview}>Revisar toda la compra</Button>
           {!locked && tickets.length > 1 && !draft.lines.some((line) => line.ticketId === activeTicket.id) && <Button size="sm" variant="ghost" disabled={editDisabled} onClick={removeTicket}>Quitar ticket vacío</Button>}
         </div>
@@ -1284,10 +1323,10 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
               {blockReason && <Button size="sm" variant="ghost" className="text-xs text-danger! text-left whitespace-normal" onClick={showReview}>{blockReason} · Ver pendientes</Button>}
             </div>
             <div className="flex gap-2 mt-1.5">
-              <Button variant="secondary" className="flex-1" disabled={saving || receiving || pdfBusy || bulkCreating || incompleteExpenseCount > 0} onClick={() => void saveDraft(false)}>
+              <Button variant="secondary" className="flex-1" disabled={saving || receiving || bulkCreating || incompleteExpenseCount > 0} onClick={() => void saveDraft(false)}>
                 {saving ? "Guardando…" : "Guardar borrador"}
               </Button>
-              <Button className="flex-1" disabled={saving || bulkCreating || pdfBusy || !canReceive || incompleteExpenseCount > 0 || receiving} onClick={() => void saveDraft(true)}>
+              <Button className="flex-1" disabled={saving || bulkCreating || !canReceive || incompleteExpenseCount > 0 || receiving} onClick={() => void saveDraft(true)}>
                 {receiving ? "Recibiendo…" : "Recibir mercancía"}
               </Button>
             </div>

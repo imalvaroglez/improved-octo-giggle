@@ -202,6 +202,28 @@ describe("resolveSelection · selección contextual", () => {
     expect(selection.problems).toEqual([]);
   });
 
+  it("precio de venta $0 queda sin precio, bloquea el corte y conserva una ruta para retirarlo de la selección", () => {
+    const noPrice = buildInventoryRows(
+      [entry("e-free", { productId: "p_muestra", productName: "Muestra", quantity: 1, markedPriceCents: 0 })],
+      []
+    );
+    const selection = resolveSelection(noPrice, { qty: { [noPrice[0].key]: "1" }, byPrice: {} });
+    expect(selection.unpricedUnits).toBe(1);
+    expect(selection.grossCents).toBeNull();
+    expect(selection.lines).toEqual([]);
+
+    const mixedPrice = buildInventoryRows([
+      entry("e-free-mixed", { productId: "p_muestra", productName: "Muestra", quantity: 1, markedPriceCents: 0 }),
+      entry("e-priced-mixed", { productId: "p_muestra", productName: "Muestra", quantity: 1, markedPriceCents: 12000 }),
+    ], []);
+    const mixed = resolveSelection(mixedPrice, {
+      qty: { [mixedPrice[0].key]: "2" },
+      byPrice: { [mixedPrice[0].key]: { "12000": "1" } },
+    });
+    expect(mixed.lines).toEqual([{ productId: "p_muestra", markedPriceCents: 12000, quantity: 1 }]);
+    expect(mixed.unpricedUnits).toBe(1);
+  });
+
   it("reparto por precio: 1 a $215 y 1 a $220 produce dos líneas y bruto exacto", () => {
     const key = multi[0].key;
     const selection = resolveSelection(multi, {

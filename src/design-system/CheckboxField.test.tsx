@@ -24,6 +24,12 @@ describe("CheckboxField · labels sin anidar (#324)", () => {
     expect(screen.getByText("solo visible")).toBeTruthy();
   });
 
+
+  it("#609: la franja clicable mide al menos ~40 px de alto (min-h-10), no sólo la casilla de 20", () => {
+    const { container } = render(<CheckboxField label="Ver sólo filas con cambios" checked={false} onChange={() => {}} />);
+    const label = container.querySelector("label");
+    expect(label?.className).toContain("min-h-10");
+  });
   it("disabled: el texto no dispara onChange", () => {
     const onChange = vi.fn();
     render(<CheckboxField label="Bloqueada" checked={false} disabled onChange={onChange} />);

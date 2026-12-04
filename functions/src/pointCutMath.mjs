@@ -8,6 +8,8 @@
 // All money is exact cents; the commission is the rate's EXACT decimal over
 // the gross, rounded ONCE half up (#599 — see commissionCentsOf).
 
+import { MAX_TRANSACTION_WRITES, CUT_FIXED_WRITES } from "./firestoreBudget.mjs";
+
 function fifoKey(entry) {
   return [entry.entryDate, entry.createdAt ?? "", entry.id ?? ""].join("|");
 }
@@ -82,6 +84,19 @@ export function planCortePort(entries, lines, writeOffs, commissionRate, effecti
     }
     writeOffAllocations.push({ lineIndex: index, allocations });
   });
+
+  // #605 (H2): one transaction, at most MAX_TRANSACTION_WRITES writes — the
+  // corte itself plus room for its later anulación/corrección. Mirrors
+  // planCorte in src/lib/pointOfSale.ts; pointCutMathPort.test keeps both
+  // sides in lockstep.
+  const touchedEntries = new Set(
+    [...saleAllocations, ...writeOffAllocations].flatMap((group) => group.allocations.map((allocation) => allocation.entryId))
+  );
+  if (touchedEntries.size > MAX_TRANSACTION_WRITES - CUT_FIXED_WRITES) {
+    errors.push(
+      `Este corte toca ${touchedEntries.size} entregas distintas; el máximo por operación es ${MAX_TRANSACTION_WRITES - CUT_FIXED_WRITES}. Regístralo en partes más pequeñas.`
+    );
+  }
 
   const remainingUnits = [...state.values()].reduce((sum, cell) => sum + cell.left, 0);
   return summarizeCutAllocations(entries, lines, saleAllocations, writeOffAllocations, commissionRate, remainingUnits, errors);
