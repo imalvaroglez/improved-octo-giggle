@@ -110,7 +110,7 @@ export function IncidentSheet({ order, open, onClose }: { order: Order; open: bo
   return (
     <Sheet open={open} onClose={onClose} title="Incidencia del pedido">
       <div className="space-y-4">
-        {incidents.length === 0 && (
+        {incidents.length === 0 && !order.convertedToPointId && (
           <p className="text-sm text-on-surface-soft">
             Registra el problema apenas lo reporte la clienta: pieza, cantidad y motivo. Después acuerdas la solución y,
             cuando ocurra, confirmas la recepción de la pieza dañada junto con la entrega.

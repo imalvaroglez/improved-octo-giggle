@@ -72,5 +72,17 @@ describe("#563 r2: incidencias de un pedido convertido orientan el siguiente pas
     expect(screen.getByText(/ya es historial/i)).toBeInTheDocument();
     expect(screen.getByText(/Puntos de venta/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Registrar problema" })).toBeNull();
+    // M1 (adversarial): el texto imperativo de pedidos vivos no convive con la nota de historial.
+    expect(screen.queryByText(/Registra el problema apenas lo reporte/i)).toBeNull();
+  });
+
+  it("con eventos ya registrados: la incidencia sigue consultable y la orientación no se repite por tarjeta", () => {
+    const withEvents: OrderIncident = {
+      ...incident,
+      events: [{ id: "e-open", kind: "opened", at: NOW, by: "u1" }],
+    };
+    mount({ ...convertedOrder, incidents: [withEvents, { ...incident, id: "inc-2" }] });
+    expect(screen.getAllByText(/ya es historial/i)).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Registrar problema" })).toBeNull();
   });
 });

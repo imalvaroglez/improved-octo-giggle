@@ -1007,11 +1007,13 @@ export async function saveOrderWithStockTx(
     // removes or reshapes it re-derives a smaller effective total and invents
     // saldo a favor; fail closed BEFORE any money/stock math runs. Edits
     // unrelated to the evidence (notes, other lines) pass untouched.
+    // #563: a converted order is history — the ordinary save is one of the
+    // paths that must reject it (the editor shows a read-only notice). It runs
+    // FIRST so the operator always gets the «where it is managed» explanation,
+    // not a line-level evidence error for a document that no longer edits.
+    if (previous) assertOrderNotConverted(snap.data() as Record<string, unknown>);
     const evidenceError = incidentEvidenceError(previous, orderItems(order));
     if (evidenceError) throw new IncidentEvidenceError(evidenceError);
-    // #563: a converted order is history — the ordinary save is one of the
-    // paths that must reject it (the editor shows a read-only notice).
-    if (previous) assertOrderNotConverted(snap.data() as Record<string, unknown>);
     // #584: delivered pieces are evidence of what the clienta received — an
     // edit that removes their line, swaps the piece, or drops below the
     // delivered count strands the append-only delivery ledger (orphan

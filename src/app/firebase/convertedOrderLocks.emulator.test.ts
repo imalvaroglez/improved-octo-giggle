@@ -252,10 +252,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("candados del pedido conve
 
     it("un lote enteramente válido (dos borradores) SÍ pasa: el cerrojo no rompe lotes legítimos", async () => {
       const fs2 = env.authenticatedContext("c563-user").firestore();
+      await setDoc(doc(fs2, "orders/c563-draft-2"), {
+        id: "c563-draft-2", storeId: STORE, customerId: "c563-clienta",
+        items: [], deposit: 0, orderStatus: "asked", paymentStatus: "unpaid", revision: 1,
+        createdAt: NOW, updatedAt: NOW,
+      });
       const batch = writeBatch(fs2);
       batch.update(doc(fs2, "orders/c563-draft"), { notes: "lote legítimo" });
+      batch.update(doc(fs2, "orders/c563-draft-2"), { notes: "segundo del lote" });
       await expect(batch.commit()).resolves.toBeUndefined();
       expect((await getDoc(doc(fs2, "orders/c563-draft"))).data()!.notes).toBe("lote legítimo");
+      expect((await getDoc(doc(fs2, "orders/c563-draft-2"))).data()!.notes).toBe("segundo del lote");
     });
   });
 
