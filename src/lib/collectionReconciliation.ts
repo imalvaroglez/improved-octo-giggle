@@ -233,7 +233,31 @@ export type CloseReconciliationDoc = {
   observed?: ObservedByMedium;
   /** #632: the BUSINESS total of the shared card statement for the period —
    * the aggregate Fer confirms; the unclassified remainder stays visible. */
-  cardStatement?: { sharedCents?: number; businessCents?: number };
+  cardStatement?: {
+    sharedCents?: number;
+    businessCents?: number;
+    confirmedBy?: string;
+    confirmedAt?: string;
+    dueDate?: string;
+    dueDateHistory?: Array<{
+      event: "due_date_changed" | "due_date_removed";
+      previousDueDate: string | null;
+      nextDueDate: string | null;
+      reason?: string;
+      changedBy: string;
+      changedAt: string;
+    }>;
+    confirmationRetirements?: Array<{
+      event: "statement_confirmation_retired";
+      previousSharedCents?: number;
+      previousBusinessCents?: number;
+      previousConfirmedBy?: string;
+      previousConfirmedAt?: string;
+      reason: string;
+      retiredBy: string;
+      retiredAt: string;
+    }>;
+  };
   personalCardCharges?: PersonalCardCharge[];
   priorDistributionTransfers?: PriorDistributionTransfer[];
   /** #631 r2: fingerprint of the collection SOURCES this verification

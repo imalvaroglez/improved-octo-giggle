@@ -179,11 +179,12 @@ export function ProfitDistributionScreen() {
       cardPayments: financial.cardPayments.filter((payment) => onOrAfterActivation(payment.date)).map((payment) => ({ date: payment.date, cents: payment.amountCents })),
       personalCharges: reconciliations.flatMap((doc_) => (doc_.personalCardCharges ?? []).filter((charge) => onOrAfterActivation(charge.date)).map((charge) => ({ date: charge.date, cents: charge.amountCents }))),
       statementConfirmations: reconciliations
-        .filter((doc_) => typeof doc_.cardStatement?.businessCents === "number" || typeof doc_.cardStatement?.sharedCents === "number")
+      .filter((doc_) => typeof doc_.cardStatement?.businessCents === "number" || typeof doc_.cardStatement?.sharedCents === "number" || !!doc_.cardStatement?.dueDate)
         .map((doc_) => ({
           period: doc_.period,
           ...(typeof doc_.cardStatement?.businessCents === "number" ? { businessCents: doc_.cardStatement.businessCents } : {}),
           ...(typeof doc_.cardStatement?.sharedCents === "number" ? { sharedCents: doc_.cardStatement.sharedCents } : {}),
+        ...(doc_.cardStatement?.dueDate ? { dueDate: doc_.cardStatement.dueDate } : {}),
         })),
     });
     const paidCentsByDistribution: Record<string, number> = {};
@@ -198,6 +199,7 @@ export function ProfitDistributionScreen() {
       registeredCashCents: position.registeredCashCents,
       pendingCardObligationCents: cycles.pendingObligationCents,
       committedCents,
+      cycles: cycles.cycles,
       view: distributionAvailability({
         registeredCashCents: position.registeredCashCents,
         pendingCardObligationCents: cycles.pendingObligationCents,
@@ -358,6 +360,16 @@ export function ProfitDistributionScreen() {
                 <ul className="space-y-0.5">
                   {liquidity.view.restrictions.map((restriction) => (
                     <li key={restriction} className="text-xs text-on-surface-soft">· {restriction}</li>
+                  ))}
+                </ul>
+              )}
+              {liquidity.cycles.length > 0 && (
+                <ul className="space-y-0.5 border-t border-rule/60 pt-1">
+                  {liquidity.cycles.map((cycle) => (
+                    <li key={cycle.period} className="flex flex-wrap justify-between gap-x-3 text-xs text-on-surface-soft">
+                      <span>Corte nominal {cycle.period} (estimada) · Fecha límite {cycle.dueDate ?? "desconocida"}</span>
+                      <span>Pago efectivo {cycle.paymentDates.length ? cycle.paymentDates.join(", ") : "sin pagos registrados"} · pendiente {money(cycle.pendingCents)}</span>
+                    </li>
                   ))}
                 </ul>
               )}

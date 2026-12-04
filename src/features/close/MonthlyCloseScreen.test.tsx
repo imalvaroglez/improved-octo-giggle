@@ -566,7 +566,8 @@ describe("#631 — conciliación de cobros por medio", () => {
     const saved = mocks.saveCloseReconciliation.mock.calls[0][0] as {
       cardStatement?: { sharedCents?: number; businessCents?: number };
     };
-    expect(saved.cardStatement).toEqual({ sharedCents: 200000, businessCents: 80000 });
+    expect(saved.cardStatement).toEqual(expect.objectContaining({ sharedCents: 200000, businessCents: 80000, confirmedBy: "u_owner" }));
+    expect(typeof (saved.cardStatement as Record<string, unknown>).confirmedAt).toBe("string");
   });
 
   it("rechaza importes negativos del estado compartido antes de guardar", async () => {
@@ -587,6 +588,96 @@ describe("#631 — conciliación de cobros por medio", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/máximo dos decimales/i);
     expect(mocks.saveCloseReconciliation).not.toHaveBeenCalled();
+  });
+
+  it("guarda la fecha límite del ciclo con historial de valor anterior, actor y momento", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    const dueDate = await screen.findByLabelText("Fecha límite de pago (del estado de cuenta)");
+    fireEvent.change(dueDate, { target: { value: "2026-12-15" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
+    await waitFor(() => expect(mocks.saveCloseReconciliation).toHaveBeenCalledTimes(1));
+    const saved = mocks.saveCloseReconciliation.mock.calls[0][0] as { cardStatement?: { dueDate?: string; dueDateHistory?: Array<Record<string, unknown>> } };
+    expect(saved.cardStatement?.dueDate).toBe("2026-12-15");
+    expect(saved.cardStatement?.dueDateHistory?.[0]).toEqual(expect.objectContaining({
+      event: "due_date_changed", previousDueDate: null, nextDueDate: "2026-12-15", changedBy: "u_owner",
+    }));
+    expect(typeof saved.cardStatement?.dueDateHistory?.[0].changedAt).toBe("string");
+  });
+
+  it("muestra la fecha confirmada y no la retira al guardar un campo vacío sin acción explícita", async () => {
+    mocks.loadCloseReconciliation.mockResolvedValue({
+      id: "s1__current", storeId: "s1", period: "current", revision: 1,
+      cardStatement: { businessCents: 70000, dueDate: "2026-12-15" }, updatedBy: "u_owner", updatedAt: "",
+    } as never);
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    const dueDate = await screen.findByLabelText("Fecha límite de pago (del estado de cuenta)");
+    fireEvent.change(dueDate, { target: { value: "" } });
+    expect(await screen.findByText(/Fecha límite confirmada:/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/acción explícita de retiro/i);
+    expect(mocks.saveCloseReconciliation).not.toHaveBeenCalled();
+  });
+
+  it("retira importes solo con motivo y confirmación, dejando historial sin saldo cero", async () => {
+    mocks.loadCloseReconciliation.mockResolvedValue({
+      id: "s1__current", storeId: "s1", period: "current", revision: 4,
+      cardStatement: { sharedCents: 80000, businessCents: 70000, dueDate: "2026-12-15" }, updatedBy: "u_owner", updatedAt: "",
+    } as never);
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    expect(await screen.findByText(/Confirmado actualmente: compartido \$800\.00 · negocio \$700\.00/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retirar confirmación de importes" }));
+    const confirm = screen.getByRole("button", { name: "Confirmar retiro" });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Motivo del retiro"), { target: { value: "El estado pertenecía a otra cuenta" } });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(mocks.saveCloseReconciliation).toHaveBeenCalledTimes(1));
+    const saved = mocks.saveCloseReconciliation.mock.calls[0][0] as { cardStatement?: Record<string, unknown> };
+    expect(saved.cardStatement).not.toHaveProperty("sharedCents");
+    expect(saved.cardStatement).not.toHaveProperty("businessCents");
+    expect(saved.cardStatement).toEqual(expect.objectContaining({ dueDate: "2026-12-15" }));
+    expect(saved.cardStatement?.confirmationRetirements).toEqual([expect.objectContaining({
+      event: "statement_confirmation_retired", previousSharedCents: 80000, previousBusinessCents: 70000,
+      previousConfirmedBy: "u_owner", previousConfirmedAt: "",
+      reason: "El estado pertenecía a otra cuenta", retiredBy: "u_owner",
+    })]);
+    expect(typeof (saved.cardStatement?.confirmationRetirements as Array<Record<string, unknown>>)[0].retiredAt).toBe("string");
+  });
+
+  it("vaciar los importes y guardar conserva la confirmación activa y la muestra aparte", async () => {
+    mocks.loadCloseReconciliation.mockResolvedValue({
+      id: "s1__current", storeId: "s1", period: "current", revision: 1,
+      cardStatement: { sharedCents: 80000, businessCents: 70000 }, updatedBy: "u_owner", updatedAt: "",
+    } as never);
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.change(await screen.findByLabelText("Total del estado compartido (opcional)"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Negocio en el estado (opcional)"), { target: { value: "" } });
+    expect(await screen.findByText(/Confirmado actualmente: compartido \$800\.00 · negocio \$700\.00/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/confirmados siguen vigentes/i);
+    expect(mocks.saveCloseReconciliation).not.toHaveBeenCalled();
+  });
+
+  it("quitar vencimiento requiere motivo y registra el cambio sin alterar el importe de negocio", async () => {
+    mocks.loadCloseReconciliation.mockResolvedValue({
+      id: "s1__current", storeId: "s1", period: "current", revision: 2,
+      cardStatement: { businessCents: 70000, dueDate: "2026-12-15" }, updatedBy: "u_owner", updatedAt: "",
+    } as never);
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByLabelText("Fecha límite de pago (del estado de cuenta)");
+    fireEvent.click(await screen.findByRole("button", { name: "Quitar fecha confirmada" }));
+    const confirm = screen.getByRole("button", { name: "Confirmar retiro" });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Motivo del retiro"), { target: { value: "La fecha del estado cambió" } });
+    fireEvent.click(confirm);
+    fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
+    await waitFor(() => expect(mocks.saveCloseReconciliation).toHaveBeenCalledTimes(1));
+    const saved = mocks.saveCloseReconciliation.mock.calls[0][0] as { cardStatement?: { businessCents?: number; dueDate?: string; dueDateHistory?: Array<Record<string, unknown>> } };
+    expect(saved.cardStatement?.businessCents).toBe(70000);
+    expect(saved.cardStatement?.dueDate).toBeUndefined();
+    expect(saved.cardStatement?.dueDateHistory?.[0]).toEqual(expect.objectContaining({
+      event: "due_date_removed", previousDueDate: "2026-12-15", nextDueDate: null,
+      reason: "La fecha del estado cambió", changedBy: "u_owner",
+    }));
   });
 });
 

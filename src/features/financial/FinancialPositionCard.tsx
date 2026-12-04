@@ -102,11 +102,12 @@ export function FinancialPositionCard() {
     cardPayments: financial.cardPayments.filter((payment) => onOrAfterActivation(payment.date)).map((payment) => ({ date: payment.date, cents: payment.amountCents })),
     personalCharges: reconciliations.flatMap((doc_) => (doc_.personalCardCharges ?? []).filter((charge) => onOrAfterActivation(charge.date)).map((charge) => ({ date: charge.date, cents: charge.amountCents }))),
     statementConfirmations: reconciliations
-      .filter((doc_) => typeof doc_.cardStatement?.businessCents === "number" || typeof doc_.cardStatement?.sharedCents === "number")
+    .filter((doc_) => typeof doc_.cardStatement?.businessCents === "number" || typeof doc_.cardStatement?.sharedCents === "number" || !!doc_.cardStatement?.dueDate)
       .map((doc_) => ({
         period: doc_.period,
         ...(typeof doc_.cardStatement?.businessCents === "number" ? { businessCents: doc_.cardStatement.businessCents } : {}),
         ...(typeof doc_.cardStatement?.sharedCents === "number" ? { sharedCents: doc_.cardStatement.sharedCents } : {}),
+      ...(doc_.cardStatement?.dueDate ? { dueDate: doc_.cardStatement.dueDate } : {}),
       })),
   });
   // #632 r2 (hallazgo de revisión): transfers Fer linked to a reparto in her
@@ -228,7 +229,7 @@ export function FinancialPositionCard() {
             {cycles.cycles.map((cycle) => (
               <div key={cycle.period} className="flex flex-wrap items-baseline justify-between gap-2 text-xs border-b border-rule/60 pb-1 last:border-0">
                 <span className="text-on-surface-soft">
-                  {cycle.period}
+                  Corte nominal: {cycle.period} (estimado) · Fecha límite: {cycle.dueDate ? formatDay(cycle.dueDate) : "desconocida"}
                   {cycle.personalCents > 0 ? ` · personal ${formatMoneyExact(cycle.personalCents / 100)}` : ""}
                   {cycle.sharedStatementCents !== null ? ` · estado compartido ${formatMoneyExact(cycle.sharedStatementCents / 100)}` : ""}
                   {cycle.statementBusinessCents !== null ? ` · negocio confirmado ${formatMoneyExact(cycle.statementBusinessCents / 100)}` : ""}
@@ -236,6 +237,7 @@ export function FinancialPositionCard() {
                 <span className="tnum text-on-surface-soft">
                   negocio {formatMoneyExact(cycle.businessChargedCents / 100)} · pagado {formatMoneyExact(cycle.paymentsCents / 100)} ·{" "}
                   <span className={cycle.pendingCents > 0 ? "text-danger" : ""}>pendiente {formatMoneyExact(cycle.pendingCents / 100)}</span>
+                  {cycle.paymentDates.length > 0 ? ` · pago efectivo ${cycle.paymentDates.map(formatDay).join(", ")}` : " · pago efectivo: sin pagos registrados"}
                   {cycle.unclassifiedCents !== null && cycle.unclassifiedCents !== 0 ? ` · diferencia de negocio ${formatMoneyExact(cycle.unclassifiedCents / 100)}` : ""}
                   {cycle.sharedUnclassifiedCents !== null && cycle.sharedUnclassifiedCents !== 0 ? ` · sin clasificar ${formatMoneyExact(cycle.sharedUnclassifiedCents / 100)}` : ""}
                 </span>

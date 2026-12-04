@@ -72,11 +72,16 @@ export type CardStatementConfirmation = {
   period: string;
   businessCents?: number;
   sharedCents?: number;
+  dueDate?: string;
 };
 
 export type CardCycle = {
   /** Nominal cycle (YYYY-MM of the charges) — an estimation, clearly labeled. */
   period: string;
+  /** Bank due date captured from the statement; null means unknown. */
+  dueDate: string | null;
+  /** Effective dates of real card payments applied to this cycle FIFO. */
+  paymentDates: string[];
   /** Business charges of the cycle: inventory purchases + operating expenses. */
   businessChargedCents: number;
   purchasesCents: number;
@@ -170,9 +175,11 @@ export function cardObligations(input: {
       const obligationBase = statement !== null ? Math.max(businessCharged, statement) : businessCharged;
       let applied = 0;
       let need = obligationBase;
+      const paymentDates: string[] = [];
       while (need > 0 && paymentIndex < sortedPayments.length) {
         const take = Math.min(need, paymentRemaining);
         applied += take;
+        if (take > 0 && !paymentDates.includes(sortedPayments[paymentIndex].date)) paymentDates.push(sortedPayments[paymentIndex].date);
         need -= take;
         paymentRemaining -= take;
         if (paymentRemaining === 0) {
@@ -182,6 +189,8 @@ export function cardObligations(input: {
       }
       return {
         period: bucket.period,
+        dueDate: confirmation?.dueDate ?? null,
+        paymentDates,
         businessChargedCents: businessCharged,
         purchasesCents: bucket.purchases,
         expensesCents: bucket.expenses,

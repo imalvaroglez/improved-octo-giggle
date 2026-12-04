@@ -421,6 +421,12 @@ export function MonthlyCloseScreen() {
   // #632: the BUSINESS total of the shared card statement Fer confirms.
   const [cardStatementText, setCardStatementText] = useState("");
   const [sharedCardStatementText, setSharedCardStatementText] = useState("");
+  const [dueDateText, setDueDateText] = useState("");
+  const [dueDateRemovalOpen, setDueDateRemovalOpen] = useState(false);
+  const [dueDateRemovalReason, setDueDateRemovalReason] = useState("");
+  const [dueDateChangeReason, setDueDateChangeReason] = useState("");
+  const [statementRetirementOpen, setStatementRetirementOpen] = useState(false);
+  const [statementRetirementReason, setStatementRetirementReason] = useState("");
   // #631 r2 (revisión): the identity whose reconciliation FINISHED loading —
   // drafts never survive an identity switch, and saving is disabled until the
   // load of the CURRENT store+period resolves (no crossing contexts).
@@ -449,6 +455,8 @@ export function MonthlyCloseScreen() {
     setPriorTransfers([]);
     setCardStatementText("");
     setSharedCardStatementText("");
+    setDueDateText("");
+    setDueDateChangeReason("");
     setReconLoadedId(null);
     loadCloseReconciliation(activeStoreId, periodKey)
       .then((doc_) => {
@@ -460,6 +468,7 @@ export function MonthlyCloseScreen() {
         setPriorTransfers(doc_?.priorDistributionTransfers ?? []);
         setCardStatementText(typeof doc_?.cardStatement?.businessCents === "number" ? String(doc_.cardStatement.businessCents / 100) : "");
         setSharedCardStatementText(typeof doc_?.cardStatement?.sharedCents === "number" ? String(doc_.cardStatement.sharedCents / 100) : "");
+        setDueDateText(doc_?.cardStatement?.dueDate ?? "");
         setReconLoadedId(identity);
       })
       .catch(() => {
@@ -595,8 +604,24 @@ export function MonthlyCloseScreen() {
       setReconSaveError("Los importes del estado de la tarjeta no pueden ser negativos.");
       return;
     }
+    const previousDueDate = reconciliation?.cardStatement?.dueDate ?? null;
+    const nextDueDate = dueDateText || null;
+    const nextBusinessCents = businessStatement == null ? null : Math.round(businessStatement * 100);
+    const nextSharedCents = sharedStatement == null ? null : Math.round(sharedStatement * 100);
+    const statementAmountsChanged = nextBusinessCents !== (reconciliation?.cardStatement?.businessCents ?? null) ||
+      nextSharedCents !== (reconciliation?.cardStatement?.sharedCents ?? null);
+    if ((typeof reconciliation?.cardStatement?.businessCents === "number" && businessStatement == null) ||
+      (typeof reconciliation?.cardStatement?.sharedCents === "number" && sharedStatement == null)) {
+      setReconSaveError("Los importes confirmados siguen vigentes. Usa la acción explícita de retiro si deben quitarse.");
+      return;
+    }
+    if (previousDueDate && !nextDueDate && !dueDateChangeReason) {
+      setReconSaveError("Para quitar la fecha límite confirmada, usa la acción explícita de retiro.");
+      return;
+    }
     setSavingRecon(true);
     try {
+      const savedAt = new Date().toISOString();
       const saved = await saveCloseReconciliation({
         id: closeReconciliationDocId(activeStore.id, periodKey),
         storeId: activeStore.id,
@@ -606,21 +631,85 @@ export function MonthlyCloseScreen() {
           : {}),
         ...(personalCharges.length > 0 ? { personalCardCharges: personalCharges } : {}),
         ...(priorTransfers.length > 0 ? { priorDistributionTransfers: priorTransfers } : {}),
-        ...(businessStatement != null || sharedStatement != null ? {
+        ...(businessStatement != null || sharedStatement != null || nextDueDate || previousDueDate !== nextDueDate || reconciliation?.cardStatement?.dueDateHistory?.length || reconciliation?.cardStatement?.confirmationRetirements?.length ? {
           cardStatement: {
             ...(sharedStatement != null ? { sharedCents: Math.round(sharedStatement * 100) } : {}),
             ...(businessStatement != null ? { businessCents: Math.round(businessStatement * 100) } : {}),
+            ...((businessStatement != null || sharedStatement != null) ? {
+              confirmedBy: statementAmountsChanged ? draftOwnerId ?? "" : reconciliation?.cardStatement?.confirmedBy ?? reconciliation?.updatedBy ?? draftOwnerId ?? "",
+              confirmedAt: statementAmountsChanged ? savedAt : reconciliation?.cardStatement?.confirmedAt ?? reconciliation?.updatedAt ?? savedAt,
+            } : {}),
+            ...(nextDueDate ? { dueDate: nextDueDate } : {}),
+            ...(reconciliation?.cardStatement?.confirmationRetirements?.length ? { confirmationRetirements: reconciliation.cardStatement.confirmationRetirements } : {}),
+            ...((reconciliation?.cardStatement?.dueDateHistory?.length || previousDueDate !== nextDueDate) ? {
+              dueDateHistory: [
+                ...(reconciliation?.cardStatement?.dueDateHistory ?? []),
+                ...(previousDueDate !== nextDueDate ? [{
+                  event: nextDueDate ? "due_date_changed" as const : "due_date_removed" as const,
+                  previousDueDate,
+                  nextDueDate,
+                  ...(dueDateChangeReason ? { reason: dueDateChangeReason } : {}),
+                  changedBy: draftOwnerId ?? "",
+                  changedAt: savedAt,
+                }] : []),
+              ],
+            } : {}),
           },
         } : {}),
         sourceFingerprint: collectionsSourcesFingerprint(close),
         revision: reconciliation?.revision ?? 0,
         updatedBy: draftOwnerId ?? "",
-        updatedAt: new Date().toISOString(),
+        updatedAt: savedAt,
       });
       setReconciliation(saved);
       setReconLoadedId(`${activeStore.id}__${periodKey}`);
+      setDueDateChangeReason("");
     } catch (error) {
       setReconSaveError(error instanceof Error ? error.message : "No se pudo guardar la conciliación.");
+    } finally {
+      setSavingRecon(false);
+    }
+  }
+
+  async function retireStatementConfirmation() {
+    if (!activeStore || !reconciliation || !statementRetirementReason.trim()) return;
+    const statement = reconciliation.cardStatement;
+    if (typeof statement?.businessCents !== "number" && typeof statement?.sharedCents !== "number") return;
+    const retiredAt = new Date().toISOString();
+    setSavingRecon(true);
+    setReconSaveError(null);
+    try {
+      const saved = await saveCloseReconciliation({
+        ...reconciliation,
+        cardStatement: {
+          ...(statement.dueDate ? { dueDate: statement.dueDate } : {}),
+          ...(statement.dueDateHistory?.length ? { dueDateHistory: statement.dueDateHistory } : {}),
+          confirmationRetirements: [
+            ...(statement.confirmationRetirements ?? []),
+            {
+              event: "statement_confirmation_retired",
+              ...(typeof statement.sharedCents === "number" ? { previousSharedCents: statement.sharedCents } : {}),
+              ...(typeof statement.businessCents === "number" ? { previousBusinessCents: statement.businessCents } : {}),
+              previousConfirmedBy: statement.confirmedBy ?? reconciliation.updatedBy,
+              previousConfirmedAt: statement.confirmedAt ?? reconciliation.updatedAt,
+              reason: statementRetirementReason.trim(),
+              retiredBy: draftOwnerId ?? "",
+              retiredAt,
+            },
+          ],
+        },
+        revision: reconciliation.revision,
+        updatedBy: draftOwnerId ?? "",
+        updatedAt: retiredAt,
+      });
+      setReconciliation(saved);
+      setCardStatementText("");
+      setSharedCardStatementText("");
+      setStatementRetirementOpen(false);
+      setStatementRetirementReason("");
+      setReconLoadedId(`${activeStore.id}__${periodKey}`);
+    } catch (error) {
+      setReconSaveError(error instanceof Error ? error.message : "No se pudo retirar la confirmación.");
     } finally {
       setSavingRecon(false);
     }
@@ -827,6 +916,28 @@ export function MonthlyCloseScreen() {
                     value={cardStatementText}
                     onChange={(event) => setCardStatementText(event.target.value)}
                   />
+                  {(typeof reconciliation?.cardStatement?.sharedCents === "number" || typeof reconciliation?.cardStatement?.businessCents === "number") && (
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-on-surface-soft">
+                      <p>
+                        Confirmado actualmente: {typeof reconciliation.cardStatement.sharedCents === "number" ? `compartido ${formatMoneyExact(reconciliation.cardStatement.sharedCents / 100)}` : ""}
+                        {typeof reconciliation.cardStatement.sharedCents === "number" && typeof reconciliation.cardStatement.businessCents === "number" ? " · " : ""}
+                        {typeof reconciliation.cardStatement.businessCents === "number" ? `negocio ${formatMoneyExact(reconciliation.cardStatement.businessCents / 100)}` : ""}
+                      </p>
+                      <Button size="sm" variant="ghost" disabled={savingRecon} onClick={() => { setStatementRetirementReason(""); setStatementRetirementOpen(true); }}>Retirar confirmación de importes</Button>
+                    </div>
+                  )}
+                  <TextField
+                    label="Fecha límite de pago (del estado de cuenta)"
+                    type="date"
+                    value={dueDateText}
+                    onChange={(event) => { setDueDateText(event.target.value); setDueDateChangeReason(""); }}
+                  />
+                  {reconciliation?.cardStatement?.dueDate && (
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-on-surface-soft">
+                      <span>Fecha límite confirmada: {formatDate(reconciliation.cardStatement.dueDate)}</span>
+                      <Button size="sm" variant="ghost" onClick={() => { setDueDateRemovalReason(""); setDueDateRemovalOpen(true); }}>Quitar fecha confirmada</Button>
+                    </div>
+                  )}
                 </div>
 
                 <p className="pt-2 text-sm font-semibold text-ink">Transferencia de reparto previo</p>
@@ -863,6 +974,45 @@ export function MonthlyCloseScreen() {
             )}
           </Card>
         )}
+
+        <Dialog
+          open={dueDateRemovalOpen}
+          title="Quitar fecha límite confirmada"
+          onClose={() => setDueDateRemovalOpen(false)}
+          footer={(
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setDueDateRemovalOpen(false)}>Cancelar</Button>
+              <Button
+                disabled={!dueDateRemovalReason.trim()}
+                onClick={() => {
+                  setDueDateText("");
+                  setDueDateChangeReason(dueDateRemovalReason.trim());
+                  setDueDateRemovalOpen(false);
+                }}
+              >Confirmar retiro</Button>
+            </div>
+          )}
+        >
+          <p className="text-sm text-on-surface">La fecha se quitará al guardar la conciliación. La obligación y el importe reservado no cambian.</p>
+          <TextField label="Motivo del retiro" value={dueDateRemovalReason} onChange={(event) => setDueDateRemovalReason(event.target.value)} />
+        </Dialog>
+
+        <Dialog
+          open={statementRetirementOpen}
+          title="Retirar confirmación de importes"
+          onClose={() => { if (!savingRecon) setStatementRetirementOpen(false); }}
+          footer={(
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" disabled={savingRecon} onClick={() => setStatementRetirementOpen(false)}>Cancelar</Button>
+              <Button disabled={savingRecon || !statementRetirementReason.trim()} onClick={() => void retireStatementConfirmation()}>
+                {savingRecon ? "Retirando…" : "Confirmar retiro"}
+              </Button>
+            </div>
+          )}
+        >
+          <p className="text-sm text-on-surface">Se retirarán los importes activos, sin registrar un saldo de $0 ni borrar el historial. La obligación y la disponibilidad se recalcularán con la evidencia restante.</p>
+          <TextField label="Motivo del retiro" value={statementRetirementReason} onChange={(event) => setStatementRetirementReason(event.target.value)} />
+        </Dialog>
 
         {paymentsFailed && (
           <Card className="bg-terracotta-soft/60! ring-terracotta/20">

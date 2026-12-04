@@ -97,6 +97,15 @@ describe("FinancialPositionCard (#632 — ciclos de tarjeta y disponibilidad)", 
     expect(screen.getByText("pendiente $800.00")).toBeTruthy();
   });
 
+  it("distingue corte estimado, vencimiento confirmado y fecha efectiva del pago", async () => {
+    mocks.purchases = [purchase({ totalConfirmed: 1000, paymentMethod: "credit_card" })];
+    mocks.financial = { status: "ready", activatedAt: "2026-11-01T00:00:00.000Z", cardPayments: [{ id: "cp1", storeId: "s1", date: "2026-11-20", amountCents: 30000, createdAt: "", createdBy: "u" }] };
+    mocks.reconciliations = [{ id: "s1__2026-11", storeId: "s1", period: "2026-11", cardStatement: { businessCents: 100000, dueDate: "2026-12-05" } }] as never[];
+    render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
+    expect(await screen.findByText(/Corte nominal: 2026-11 \(estimado\) · Fecha límite: 5 dic 2026/)).toBeTruthy();
+    expect(screen.getByText(/pago efectivo 20 nov 2026/)).toBeTruthy();
+  });
+
   it("no presenta caja libre si no se pudieron leer los repartos comprometidos", async () => {
     mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }];
     mocks.purchases = [purchase({ totalConfirmed: 700, paymentMethod: "credit_card" })];

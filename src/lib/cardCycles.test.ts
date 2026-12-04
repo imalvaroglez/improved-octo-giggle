@@ -134,6 +134,17 @@ describe("cardObligations r2 — obligación confirmada, discrepancias y orden (
     expect(availability.suggestedMaxDistributionCents).toBe(30000);
   });
 
+  it("distingue corte nominal, fecha límite confirmada y fecha efectiva del pago", () => {
+    const result = cardObligations({
+      charges: [],
+      cardPayments: [{ date: "2026-12-04", cents: 20000 }],
+      statementConfirmations: [{ period: "2026-10", businessCents: 70000, dueDate: "2026-12-05" }],
+    });
+    expect(result.cycles[0]).toEqual(expect.objectContaining({
+      period: "2026-10", dueDate: "2026-12-05", paymentDates: ["2026-12-04"], pendingCents: 50000,
+    }));
+  });
+
   it("cargos $500 con estado de negocio confirmado $800: la reserva refleja $800 y pagar $500 deja $300 pendientes", () => {
     const antes = cardObligations({
       charges: [{ date: "2026-11-05", cents: 50000, kind: "purchase", paymentMethod: "credit_card" }],
