@@ -159,6 +159,15 @@ test("#714 invalid order quantities stay out of summaries and block saving", asy
   if (testInfo.project.name === "mobile") {
     await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"]')).toContainText("Total $0.00");
   }
+
+  // This shared-page smoke suite reuses the browser context. Invalid captures
+  // are intentionally recoverable, so discard this test's local draft before
+  // the next editor scenario runs with its own customer.
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const recoveredDraft = page.getByText(/Borrador recuperado/);
+  await expect(recoveredDraft).toBeVisible();
+  await page.getByRole("button", { name: "Descartar", exact: true }).click();
+  await expect(recoveredDraft).toHaveCount(0);
 });
 
 test("@functions #568 entrega la última pieza desde Pedidos y la incorpora al primer surtido", async ({ sharedPage: page }) => {
