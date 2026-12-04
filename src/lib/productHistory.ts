@@ -17,7 +17,7 @@ export type ProductHistoryEvent = {
 };
 
 function positiveQuantity(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
 function variantLabel(product: Product, variantId?: string, snapshot?: string): string | undefined {
@@ -143,13 +143,14 @@ export function productHistoryEvents(
 
   const entriesById = new Map(pointEntries.filter((entry) => entry.storeId === product.storeId).map((entry) => [entry.id, entry]));
   for (const entry of entriesById.values()) {
-    if (entry.productId !== product.id) continue;
+    const quantity = positiveQuantity(entry.quantity);
+    if (entry.productId !== product.id || quantity === null) continue;
     const fromOrder = entry.originOrderId ? orders.find((order) => order.id === entry.originOrderId && order.storeId === product.storeId) : undefined;
     events.push({
       id: `point-entry:${entry.id}`,
       kind: "point",
       title: "Surtido en punto",
-      quantity: entry.quantity,
+      quantity,
       direction: "salida",
       ...(entry.variantId ? { variantId: entry.variantId, variantLabel: variantLabel(product, entry.variantId, entry.variantColor) } : {}),
       effectiveAt: entry.entryDate || undefined,

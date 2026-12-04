@@ -112,4 +112,24 @@ describe("productHistoryEvents", () => {
     expect(events[0]).not.toHaveProperty("quantity");
     expect(events[0]).not.toHaveProperty("effectiveAt");
   });
+
+  it("omits fractional and unsafe quantities instead of presenting them as piece movements", () => {
+    const events = productHistoryEvents(product, [
+      purchase("fractional-purchase", { lines: [{ productId: "watch-1", name: "Reloj Aurora", quantity: 1.5, unitCost: 100 }] }),
+      purchase("unsafe-purchase", { id: "unsafe-purchase", lines: [{ productId: "watch-1", name: "Reloj Aurora", quantity: Number.MAX_SAFE_INTEGER + 1, unitCost: 100 }] }),
+    ], [order({ deliveries: [{
+      id: "fractional-delivery", orderId: "order-1", storeId: "store-1", deliveredAt: "2026-11-03",
+      recordedAt: "2026-11-04", by: "user-1", lines: [{ productId: "watch-1", quantity: 0.5 }],
+    }] })], [{
+      id: "fractional-entry", storeId: "store-1", pointId: "point-1", productId: "watch-1",
+      productName: "Reloj Aurora", entryDate: "2026-11-08", quantity: 1.25, consumedQty: 0,
+      markedPriceCents: 10000, createdAt: "2026-11-08", updatedAt: "2026-11-08",
+    }], [{
+      id: "fractional-cut", storeId: "store-1", pointId: "point-1", kind: "corte",
+      lines: [{ productId: "watch-1", markedPriceCents: 10000, soldQty: 1.5 }],
+      confirmedBy: "user-1", confirmedAt: "2026-11-09",
+    }]);
+
+    expect(events).toEqual([]);
+  });
 });
