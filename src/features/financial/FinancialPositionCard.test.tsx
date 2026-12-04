@@ -74,6 +74,15 @@ describe("FinancialPositionCard (#632 — ciclos de tarjeta y disponibilidad)", 
     expect(screen.getByText(/para repartir se sugiere hasta/)).toHaveTextContent("$300.00");
   });
 
+  it("no etiqueta como sobrepago el pago de una deuda agregada confirmada sin tickets", async () => {
+    mocks.reconciliations = [{ id: "s1__2026-10", storeId: "s1", period: "2026-10", cardStatement: { businessCents: 70000 } }] as never[];
+    render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Pago de tarjeta" }));
+    fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "700" } });
+    expect(await screen.findByRole("button", { name: "Registrar pago" })).toBeEnabled();
+    expect(screen.queryByText(/excede el adeudo/i)).toBeNull();
+  });
+
   it("muestra por separado el saldo compartido y la parte desconocida, sin cargarla al negocio", async () => {
     mocks.purchases = [purchase({ totalConfirmed: 800, paymentMethod: "credit_card" })];
     mocks.reconciliations = [{

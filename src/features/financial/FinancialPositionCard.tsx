@@ -128,12 +128,15 @@ export function FinancialPositionCard() {
       })
     : null;
 
-  const cardDebtCents = position?.cardDebtCents ?? 0;
+  // Aggregate statement confirmations can establish a debt even when legacy
+  // tickets are absent. Use cycle debt only after all its reads succeeded.
+  const cardDebtCents = liquidityReady ? cycles.pendingObligationCents : position?.cardDebtCents ?? 0;
+  const canAssessOverpay = position !== null && liquidityReady;
   const draftAmountCents = (() => {
     const amount = parseAmount(amountText);
     return amount !== undefined ? Math.round(amount * 100) : 0;
   })();
-  const overpayCents = position && draftAmountCents > 0 ? draftAmountCents - cardDebtCents : 0;
+  const overpayCents = canAssessOverpay && draftAmountCents > 0 ? draftAmountCents - cardDebtCents : 0;
   const isOverpay = overpayCents > 0;
 
   async function savePayment() {
