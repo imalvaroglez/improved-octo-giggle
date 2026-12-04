@@ -1934,6 +1934,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           // (createPoint no envía un nombre vacío o en curso de guardado).
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void createPoint(); } }}
         />
+        {/* #611 r2 (dictamen UX): pegar un nombre de sólo caracteres invisibles
+            dejaba el botón deshabilitado sin explicación. Fuera del <label>
+            para no mutar el nombre accesible del campo. */}
+        {name.length > 0 && !hasVisibleText(name) && (
+          <p className="text-xs text-on-surface-soft mt-1">
+            El nombre quedó sólo con caracteres que no se ven (espacios o signos invisibles).
+            Escríbelo de nuevo dejando letras o números visibles para poder crear el punto.
+          </p>
+        )}
         <p className="text-xs text-on-surface-soft">
           Para el piloto, el punto vende al nivel Regular y sugiere una comisión del 20%; se confirman en cada corte.
         </p>
@@ -2052,6 +2061,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); renameFromDialog(); } }}
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
         />
+        {/* #611 r2 (dictamen UX): misma orientación al renombrar. */}
+        {editName.length > 0 && !hasVisibleText(editName) && (
+          <p className="text-xs text-on-surface-soft mt-1">
+            El nombre quedó sólo con caracteres que no se ven (espacios o signos invisibles).
+            Escríbelo de nuevo dejando letras o números visibles para poder guardar.
+          </p>
+        )}
       </Dialog>
       <Dialog
         open={!!annulTarget}

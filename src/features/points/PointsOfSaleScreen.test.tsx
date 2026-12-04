@@ -2850,3 +2850,38 @@ describe("#620 r2 — cortes navegables: orden por fecha efectiva, búsqueda y c
     expect(within(dialog).getByRole("button", { name: "Corregir corte" })).toBeInTheDocument();
   });
 });
+
+describe("#611 r2 (dictamen UX): un nombre de sólo caracteres invisibles explica cómo continuar", () => {
+  it("crear: pega caracteres invisibles → el botón sigue deshabilitado CON orientación visible; texto visible lo habilita", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    const campo = screen.getByLabelText("Nombre del punto");
+    // Pegar un nombre compuesto sólo de caracteres invisibles (ZWSP, ZWNJ, NBSP).
+    fireEvent.change(campo, { target: { value: "\u200b\u200d\u00a0\u200c" } });
+    expect(screen.getByRole("button", { name: "Crear punto" })).toBeDisabled();
+    expect(screen.getByText(/caracteres que no se ven/i)).toBeInTheDocument();
+    // Un caracter invisible ENTRE letras visibles es un nombre válido.
+    fireEvent.change(campo, { target: { value: "Vitrina\u200bnorte" } });
+    expect(screen.queryByText(/caracteres que no se ven/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Crear punto" })).toBeEnabled();
+  });
+
+  it("renombrar: mismo contrato de orientación en «Editar punto»", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    // El hint estático del editor vive dentro del <label>: consulta por regex.
+    const campo = screen.getByLabelText(/Nombre del punto/);
+    fireEvent.change(campo, { target: { value: "\u2060\u200b\u00a0" } });
+    expect(screen.getByRole("button", { name: "Guardar" })).toBeDisabled();
+    expect(screen.getByText(/caracteres que no se ven/i)).toBeInTheDocument();
+    fireEvent.change(campo, { target: { value: "Mostrador principal" } });
+    expect(screen.queryByText(/caracteres que no se ven/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Guardar" })).toBeEnabled();
+  });
+});
