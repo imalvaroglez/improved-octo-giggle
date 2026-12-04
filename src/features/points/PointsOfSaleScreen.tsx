@@ -605,15 +605,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }, [pointCortes, corteQuery, corteStatus, productNameOf, variantLabelOf, corteReferenceById]);
   const correctTarget = pointOperations.find((op) => op.id === correcting) ?? null;
   const correctEligibility = correctTarget && corteUndoImpediments(correctTarget, pointOperations, sealedPeriods);
-  const reductionOnly = correctEligibility?.reductionOnly ?? false;
-  const originalSaleQty = useMemo(() => {
-    const amounts = new Map<string, number>();
-    for (const line of correctTarget?.lines ?? []) {
-      const key = `${line.productId}|${line.variantId ?? ""}|${line.markedPriceCents}`;
-      amounts.set(key, (amounts.get(key) ?? 0) + line.soldQty);
-    }
-    return amounts;
-  }, [correctTarget]);
   // The correction re-captures over the RESTORED availability: what the
   // original corte consumed comes back for its replacement.
   const correctedEntries = useMemo(() => {
@@ -630,15 +621,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     }));
   }, [correctTarget, pointEntries]);
   const correctRows = useMemo(
-    () => correctTarget ? sellableRows(correctedEntries.filter((entry) =>
-      entry.entryDate <= (correctTarget.effectiveDate ?? "") ||
-      reductionOnly && [...(correctTarget.saleAllocations ?? []), ...(correctTarget.writeOffAllocations ?? [])]
-        .some((group) => group.allocations.some((allocation) => allocation.entryId === entry.id))
-    )).filter((row) => !reductionOnly ||
-      originalSaleQty.has(row.key) ||
-      correctTarget.writeOffs?.some((line) => row.key === `${line.productId}|${line.variantId ?? ""}|${line.markedPriceCents}`)
-    ) : [],
-    [correctTarget, correctedEntries, reductionOnly, originalSaleQty]
+    () => correctTarget
+      ? sellableRows(correctedEntries.filter((entry) => entry.entryDate <= (correctTarget.effectiveDate ?? "")))
+      : [],
+    [correctTarget, correctedEntries]
   );
   const correctCommission = correctTarget?.commissionRate ?? openPoint?.commissionRate ?? 0.2;
   const correctPlan = useMemo(() => {
@@ -666,26 +652,21 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         };
       })
       .filter((writeOff): writeOff is NonNullable<typeof writeOff> => writeOff !== null);
-    // #594: the server re-derives a recapture from the entries available on the
-    // cut's date; the preview counts that same shelf. A reduction keeps the
-    // recorded lots whatever their date.
-    return planCorte(correctedEntries, lines, writeOffs, correctCommission, reductionOnly ? undefined : correctTarget.effectiveDate);
-  }, [correctTarget, correctRows, correctQtyByRow, correctBajas, correctedEntries, correctCommission, reductionOnly]);
+    // Historical allocations stay attached to the replacement; added units
+    // may come from any stock currently available at the point.
+    return planCorte(correctedEntries, lines, writeOffs, correctCommission, correctTarget.effectiveDate);
+  }, [correctTarget, correctRows, correctQtyByRow, correctBajas, correctedEntries, correctCommission]);
   const correctHasInput = useMemo(
     () => Object.values(correctQtyByRow).some((value) => Number(value) > 0) || correctBajas.some((baja) => Number(baja.qty) > 0),
     [correctQtyByRow, correctBajas]
   );
   const invalidCorrection = correctRows.some((row) => {
     const amount = Number(correctQtyByRow[row.key] || 0);
-    return !Number.isSafeInteger(amount) || amount < 0 ||
-      reductionOnly && amount > (originalSaleQty.get(row.key) ?? 0);
-  }) || correctBajas.some((baja, index) => {
+    return !Number.isSafeInteger(amount) || amount < 0;
+  }) || correctBajas.some((baja) => {
     const amount = Number(baja.qty || 0);
-    return !Number.isSafeInteger(amount) || amount < 0 ||
-      reductionOnly && amount > (correctTarget?.writeOffs?.[index]?.qty ?? 0);
+    return !Number.isSafeInteger(amount) || amount < 0;
   });
-  // A reduction cannot add write-offs: the block leaves when the original had none.
-  const hidesCorrectBajas = reductionOnly && correctBajas.length === 0;
   const originalPieces = (correctTarget?.lines ?? []).reduce((sum, line) => sum + (line.soldQty ?? 0), 0);
   const originalBajas = (correctTarget?.writeOffs ?? []).reduce((sum, writeOff) => sum + (writeOff.qty ?? 0), 0);
   const correctedPieces = correctPlan
@@ -1849,7 +1830,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       {undo.canUndo ? (
                         <span className="col-span-2 grid grid-cols-2 gap-2">
                           <Button className="w-full" variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
-                            {undo.reductionOnly ? "Corregir corte (sólo reducir)" : "Corregir corte"}
+                            Corregir corte
                           </Button>
                           <Button className="w-full" variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}>
                             Anular corte
@@ -2276,7 +2257,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               <Money exact amount={pesos(correctTarget.totals?.netCents ?? 0)} />. La corrección reemplaza la captura
               en un solo paso: la fecha efectiva y la comisión se conservan, el original queda anulado y vinculado.
             </p>
-            {reductionOnly && <p className="text-sm">Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.</p>}
             {/* #620 M1: the corte changed while the operator reviews this
                 capture (a parallel cobro, an anulación) — the reason reads
                 HERE, not only in the row she can no longer see. */}
@@ -2287,7 +2267,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               </p>
             )}
             {correctError && <p role="alert" className="text-sm text-danger">{correctError}</p>}
-            {invalidCorrection && <p role="alert" className="text-sm text-danger">Revisa las cantidades. Usa piezas enteras y respeta las cantidades del corte original cuando haya movimientos posteriores.</p>}
+            {invalidCorrection && <p role="alert" className="text-sm text-danger">Revisa las cantidades. Usa piezas enteras y cantidades disponibles en el punto.</p>}
             <TextField
               label="Buscar"
               placeholder="Nombre o clave…"
@@ -2297,7 +2277,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <div className="max-h-60 space-y-1 overflow-y-auto sm:max-h-80">
               {correctRows
                 .filter((row) => {
-                  if (reductionOnly && !originalSaleQty.has(row.key)) return false;
                   const needle = correctQuery.trim().toLowerCase();
                   if (!needle) return true;
                   return row.label.toLowerCase().includes(needle) || row.entry.productName.toLowerCase().includes(needle);
@@ -2307,7 +2286,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     <PointRowIdentity
                       name={row.entry.productName}
                       variant={row.entry.variantColor ?? undefined}
-                      detail={<>{reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} /></>}
+                      detail={<>{row.left} disponibles · <Money exact amount={pesos(row.entry.markedPriceCents)} /></>}
                     />
                     <div className="w-28">
                       <TextField
@@ -2322,13 +2301,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     </div>
                   </div>
                 ))}
-              <div className={hidesCorrectBajas ? "" : "space-y-2 pt-2"}>
-                {!hidesCorrectBajas && <p className="text-sm font-semibold text-on-surface">Bajas (daño o pérdida)</p>}
+              <div className="space-y-2 pt-2">
+                {correctBajas.length > 0 && <p className="text-sm font-semibold text-on-surface">Bajas (daño o pérdida)</p>}
                 {correctBajas.map((baja, index) => (
                   <div key={index} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_5rem_1fr_auto] sm:items-end">
                     <SelectField
                       label="Pieza"
-                      disabled={reductionOnly}
                       value={baja.rowKey}
                       onChange={(value) =>
                         setCorrectBajas((prev) => prev.map((item, i) => (i === index ? { ...item, rowKey: value } : item)))
@@ -2344,19 +2322,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     />
                     <TextField
                       label="Motivo"
-                      disabled={reductionOnly}
                       placeholder="p. ej. dañada en mostrador"
                       value={baja.reason}
                       onChange={(e) => setCorrectBajas((prev) => prev.map((item, i) => (i === index ? { ...item, reason: e.target.value } : item)))}
                     />
-                    <Button variant="ghost" disabled={reductionOnly} onClick={() => setCorrectBajas((prev) => prev.filter((_, i) => i !== index))}>
+                    <Button variant="ghost" onClick={() => setCorrectBajas((prev) => prev.filter((_, i) => i !== index))}>
                       Quitar
                     </Button>
                   </div>
                 ))}
-                {!reductionOnly && <Button variant="ghost" size="sm" onClick={() => setCorrectBajas((prev) => [...prev, { rowKey: correctRows[0]?.key ?? "", qty: "", reason: "" }])}>
+                <Button variant="ghost" size="sm" onClick={() => setCorrectBajas((prev) => [...prev, { rowKey: correctRows[0]?.key ?? "", qty: "", reason: "" }])}>
                   + Agregar baja
-                </Button>}
+                </Button>
               </div>
             </div>
             {/* #620 M2: an INVALID capture paints no summary — "Corregido: 0

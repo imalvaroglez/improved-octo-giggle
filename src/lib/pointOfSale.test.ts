@@ -484,7 +484,7 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
     expect(check.reasons[0]).toMatch(/revisi[oó]n de ajustes/i);
   });
 
-  it("un movimiento posterior limita la edición a reducir piezas", () => {
+  it("un movimiento posterior no limita la corrección a reducir piezas", () => {
     const laterCorte = {
       id: "corte_2",
       kind: "corte" as const,
@@ -494,7 +494,6 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
     };
     const check = corteUndoImpediments(CORTE, [CORTE, laterCorte], new Set());
     expect(check.canUndo).toBe(true);
-    expect(check.reductionOnly).toBe(true);
   });
 
   it("un cobro posterior de un corte ANTERIOR no bloquea (paridad con annulPointCut)", () => {
@@ -533,16 +532,14 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
     confirmedAt: "2026-11-21T10:00:00.000Z", effectiveDate: "2026-11-21",
   };
 
-  it("un corte posterior al ORIGINAL también limita a reducir el reemplazo que salió de corregirlo", () => {
+  it("un corte posterior al ORIGINAL no decide si el reemplazo puede ampliarse", () => {
     const check = corteUndoImpediments(reemplazo, [original, cortePosterior, correccion, reemplazo], new Set());
     expect(check.canUndo).toBe(true);
-    expect(check.reductionOnly).toBe(true);
   });
 
   it("los pasos de la propia corrección no cuentan como movimientos posteriores", () => {
     const check = corteUndoImpediments(reemplazo, [original, correccion, reemplazo], new Set());
     expect(check.canUndo).toBe(true);
-    expect(check.reductionOnly).toBe(false);
   });
 
   it("una cadena de tres (A → R1 → R2) sigue en el lugar de A", () => {
@@ -554,8 +551,8 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
       ...correccion, id: "corr_2", corteId: "corte_corr_1", newCorteId: "corte_corr_2", confirmedAt: "2026-11-23T10:00:00.000Z",
     };
     const operaciones = [original, primera, segunda, correccion, segundaCorreccion];
-    expect(corteUndoImpediments(segunda, operaciones, new Set()).reductionOnly).toBe(false);
-    expect(corteUndoImpediments(segunda, [...operaciones, cortePosterior], new Set()).reductionOnly).toBe(true);
+    expect(corteUndoImpediments(segunda, operaciones, new Set()).canUndo).toBe(true);
+    expect(corteUndoImpediments(segunda, [...operaciones, cortePosterior], new Set()).canUndo).toBe(true);
   });
 });
 

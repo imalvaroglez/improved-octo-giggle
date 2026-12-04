@@ -456,7 +456,7 @@ function readCutAllocations(corte, entries, storeId, pointId, otherMovements) {
   return { restored, sale, losses };
 }
 
-/** Keep the first recorded allocations, releasing only the unneeded tail. */
+/** Keep recorded allocations first and report any additional quantity to plan. */
 function retainAllocations(originalLines, groups, replacementLines, keyFor, quantityFor) {
   const byKey = new Map();
   for (const group of groups) {
@@ -466,6 +466,7 @@ function retainAllocations(originalLines, groups, replacementLines, keyFor, quan
     byKey.set(key, allocations);
   }
   const retained = [];
+  const additional = [];
   for (const [lineIndex, line] of replacementLines.entries()) {
     let remaining = quantityFor(line);
     const allocations = [];
@@ -477,10 +478,21 @@ function retainAllocations(originalLines, groups, replacementLines, keyFor, quan
       original.quantity -= quantity;
       remaining -= quantity;
     }
-    if (remaining > 0) return null;
     if (allocations.length > 0) retained.push({ lineIndex, allocations });
+    if (remaining > 0) additional.push({ lineIndex, quantity: remaining });
   }
-  return retained;
+  return { retained, additional };
+}
+
+function combineAllocations(retained, planned, originalIndexes) {
+  const byLine = new Map();
+  for (const group of retained) byLine.set(group.lineIndex, [...group.allocations]);
+  for (const group of planned) {
+    const lineIndex = originalIndexes[group.lineIndex];
+    byLine.set(lineIndex, [...(byLine.get(lineIndex) ?? []), ...group.allocations]);
+  }
+  return [...byLine.entries()].sort(([left], [right]) => left - right)
+    .map(([lineIndex, allocations]) => ({ lineIndex, allocations }));
 }
 
 function cutSaleKey(line) {
@@ -734,33 +746,40 @@ export const correctPointCut = onCall(
         .map((doc) => ({ ...doc.data(), id: doc.id }));
       await validateCutProducts(tx, db, storeId, lines, writeOffs);
       const { restored, sale, losses } = readCutAllocations(cut, entries, storeId, pointId, otherMovements);
-      const saleAllocations = retainAllocations(cut.lines, sale, lines, cutSaleKey, (line) => line.soldQty);
-      const writeOffAllocations = retainAllocations(cut.writeOffs, losses, writeOffs, cutLossKey, (line) => line.qty);
+      const retainedSales = retainAllocations(cut.lines, sale, lines, cutSaleKey, (line) => line.soldQty);
+      const retainedWriteOffs = retainAllocations(cut.writeOffs, losses, writeOffs, cutLossKey, (line) => line.qty);
       const adjusted = entries.map((entry) => ({
         ...entry,
         consumedQty: entry.consumedQty - (restored.get(entry.id) ?? 0),
       }));
 
-      let plan;
-      if (saleAllocations && writeOffAllocations) {
-        const totalAvailable = adjusted.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
-        const consumed = lines.reduce((sum, line) => sum + line.soldQty, 0) + writeOffs.reduce((sum, line) => sum + line.qty, 0);
-        plan = summarizeCutAllocations(entries, lines, saleAllocations, writeOffAllocations, commissionRate, totalAvailable - consumed);
-      } else {
-        // The chain's own steps (annulled originals and their corrections)
-        // are not later movements of the cut being corrected.
-        const { positionAt, own } = cutChain(corteId, cut, new Map(otherMovements.map((op) => [op.id, op])));
-        const laterMovement = others.some((doc) =>
-          doc.get("kind") !== "cobro" &&
-          !own.has(doc.id) &&
-          !(doc.get("kind") === "correccion" && own.has(doc.get("corteId"))) &&
-          (doc.get("confirmedAt") ?? "") > positionAt
-        );
-        if (laterMovement) {
-          throw new HttpsError("failed-precondition", "Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte.");
+      const extraSaleIndexes = retainedSales.additional.map(({ lineIndex }) => lineIndex);
+      const extraWriteOffIndexes = retainedWriteOffs.additional.map(({ lineIndex }) => lineIndex);
+      const extraLines = retainedSales.additional.map(({ lineIndex, quantity }) => ({ ...lines[lineIndex], soldQty: quantity }));
+      const extraWriteOffs = retainedWriteOffs.additional.map(({ lineIndex, quantity }) => ({ ...writeOffs[lineIndex], qty: quantity }));
+      const retainedByEntry = new Map();
+      for (const group of [...retainedSales.retained, ...retainedWriteOffs.retained]) {
+        for (const allocation of group.allocations) {
+          retainedByEntry.set(allocation.entryId, (retainedByEntry.get(allocation.entryId) ?? 0) + allocation.quantity);
         }
-        plan = planCortePort(adjusted, lines, writeOffs, commissionRate, cut.effectiveDate);
       }
+      const availableForAdditional = adjusted.map((entry) => ({
+        ...entry,
+        consumedQty: entry.consumedQty + (retainedByEntry.get(entry.id) ?? 0),
+      }));
+      // The original quantities keep their exact recorded entry references.
+      // Only the increase is allocated from stock currently available after
+      // releasing this cut; subsequent operations remain consumed in `adjusted`.
+      const extraPlan = planCortePort(availableForAdditional, extraLines, extraWriteOffs, commissionRate, cut.effectiveDate);
+      const plan = summarizeCutAllocations(
+        entries,
+        lines,
+        combineAllocations(retainedSales.retained, extraPlan.saleAllocations, extraSaleIndexes),
+        combineAllocations(retainedWriteOffs.retained, extraPlan.writeOffAllocations, extraWriteOffIndexes),
+        commissionRate,
+        extraPlan.totals.remainingUnits,
+        extraPlan.errors,
+      );
       if (plan.errors.length > 0) {
         throw new HttpsError("failed-precondition", plan.errors.join(" "));
       }

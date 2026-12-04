@@ -283,7 +283,6 @@ export function pointSummaries(
 export type CorteUndoCheck = {
   canUndo: boolean;
   reasons: string[];
-  reductionOnly: boolean;
 };
 
 /** A point operation as the undo check reads it. */
@@ -334,17 +333,10 @@ export function corteUndoImpediments(
   if (period && sealedPeriods.has(period)) {
     reasons.push("El mes de este corte ya tiene un cierre autorizado; el ajuste se registra en la revisión de ajustes de ese cierre.");
   }
-  // A replacement stands where the ORIGINAL stood: what was confirmed after
-  // that place limits the edit to reducing pieces. The chain's own steps (the
-  // annulled originals and the corrections that replaced them) do not count.
-  const { positionAt, own } = cutChain(corte.id, corte, new Map(pointOperations.map((op) => [op.id, op] as const)));
-  const reductionOnly = pointOperations.some((op) =>
-    op.kind !== "cobro" &&
-    !own.has(op.id) &&
-    !(op.kind === "correccion" && op.corteId !== undefined && own.has(op.corteId)) &&
-    (op.confirmedAt ?? "") > positionAt
-  );
-  return { canUndo: reasons.length === 0, reasons, reductionOnly };
+  // Eligibility cannot infer available stock from operation order. The
+  // correction preview and trusted transaction decide whether an increase
+  // fits while retaining the allocations of this cut and later movements.
+  return { canUndo: reasons.length === 0, reasons };
 }
 
 export type CorteLineInput = {

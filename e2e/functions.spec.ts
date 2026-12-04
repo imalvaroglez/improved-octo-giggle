@@ -53,7 +53,7 @@ async function readDoc(path: string, token: string): Promise<Record<string, unkn
 // REST, the point through savePointIdentity (#581), then
 // stockPointFromWarehouse moves the warehouse pieces IN and creates the entry —
 // the same world the operator lives in.
-async function seed583Point(storeId: string, pointId: string, auth: { token: string; uid: string }, qty = 10) {
+async function seed583Point(storeId: string, pointId: string, auth: { token: string; uid: string }, qty = 10, pointQty = qty) {
   await writeEmulatorDoc("adminStores", storeId, { ownerUid: auth.uid, memberUids: [auth.uid] });
   const created = await callCut("savePointIdentity", { action: "create", storeId, pointId, name: "Mostrador centro" }, auth.token);
   if (!created.ok) throw new Error(`savePointIdentity failed: ${created.status} ${await created.text()}`);
@@ -73,7 +73,7 @@ async function seed583Point(storeId: string, pointId: string, auth: { token: str
     pointId,
     intentId: `stk_${storeId}`,
     physicalDate: "2026-11-20",
-    lines: [{ productId: `prod_${storeId}`, qty, markedPriceCents: 68000, unitCostCents: 30000 }],
+    lines: [{ productId: `prod_${storeId}`, qty: pointQty, markedPriceCents: 68000, unitCostCents: 30000 }],
   }, auth.token);
   if (!res.ok) throw new Error(`stockPointFromWarehouse failed: ${res.status} ${await res.text()}`);
 }
@@ -365,4 +365,65 @@ test("@functions #583 stock insuficiente en la corrección → failed-preconditi
   const body = await res.json();
   expect(body.error?.message).toMatch(/faltan 1/i);
   expect(await consumedQtyOf(cut.corteId, auth.token)).toBe(3);
+});
+
+test("@functions #600 amplia el primer corte con una entrada libre sin mover los posteriores", async () => {
+  const auth = admin!;
+  const storeId = "s600_expansion";
+  const pointId = `${storeId}__mostrador`;
+  const productId = `prod_${storeId}`;
+  await seed583Point(storeId, pointId, auth, 5, 4);
+  const original = await registerCut3(auth.token, storeId, pointId, "s600_original");
+  const next = await callCut("registerPointCut", {
+    storeId, pointId, intentId: "s600_later", effectiveDate: "2026-11-27", commissionRate: 0.2,
+    lines: [{ productId, markedPriceCents: 68000, soldQty: 1 }], writeOffs: [],
+    expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: `pe_stk_${storeId}_0`, quantity: 1 }] }],
+    expectedWriteOffAllocations: [],
+  }, auth.token);
+  expect(next.ok).toBe(true);
+  const laterId = (await next.json()).result.corteId;
+  const path = `pointOperations/${laterId}`;
+  const evidence = await readDoc(path, auth.token);
+  const addedStock = await callCut("stockPointFromWarehouse", {
+    storeId, pointId, intentId: "s600_extra_stock", physicalDate: "2026-11-26",
+    lines: [{ productId, qty: 1, markedPriceCents: 68000, unitCostCents: 30000 }],
+  }, auth.token);
+  expect(addedStock.ok, await addedStock.clone().text()).toBe(true);
+  const correction = {
+    storeId, pointId, corteId: original.corteId, intentId: "s600_increase", motive: "Faltó una venta",
+    lines: [{ productId, markedPriceCents: 68000, soldQty: 4 }], writeOffs: [],
+  };
+  for (const [intentId, soldQty] of [["s600_zero", 0], ["s600_negative", -1], ["s600_fraction", 3.5]] as const) {
+    const invalid = await callCut("correctPointCut", {
+      ...correction, intentId, lines: [{ productId, markedPriceCents: 68000, soldQty }],
+    }, auth.token);
+    expect(invalid.ok).toBe(false);
+    expect(await invalid.text()).toMatch(/cantidad vendida/i);
+    expect(await consumedQtyOf(original.corteId, auth.token)).toBe(4);
+    expect(await readDoc(path, auth.token)).toEqual(evidence);
+  }
+  const response = await callCut("correctPointCut", correction, auth.token);
+  expect(response.ok, await response.clone().text()).toBe(true);
+  expect(await consumedQtyOf(original.corteId, auth.token)).toBe(4);
+  expect(await readDoc(path, auth.token)).toEqual(evidence);
+  const result = (await response.json()).result;
+  expect(result.totals).toMatchObject({ grossSaleCents: 272000, commissionCents: 54400, netCents: 217600 });
+  const replacement = result.corteId;
+  const replacementDoc = await readDoc(`pointOperations/${replacement}`, auth.token);
+  expect(replacementDoc.saleAllocations).toEqual([{
+    lineIndex: 0,
+    allocations: [
+      { entryId: `pe_stk_${storeId}_0`, quantity: 3 },
+      { entryId: "pe_s600_extra_stock_0", quantity: 1 },
+    ],
+  }]);
+  const attempt = await callCut("correctPointCut", {
+    ...correction, corteId: replacement, intentId: "s600_conflict",
+    lines: [{ productId, markedPriceCents: 68000, soldQty: 5 }],
+  }, auth.token);
+  expect(attempt.ok).toBe(false);
+  expect(await attempt.text()).toMatch(/falta|disponible/i);
+  expect(await consumedQtyOf(original.corteId, auth.token)).toBe(4);
+  expect((await readDoc("pointEntries/pe_s600_extra_stock_0", auth.token)).consumedQty).toBe(1);
+  expect(await readDoc(path, auth.token)).toEqual(evidence);
 });
