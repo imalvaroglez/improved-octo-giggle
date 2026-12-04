@@ -219,6 +219,15 @@ describe("#632 r2 — liquidez y obligaciones visibles en el reparto", () => {
     expect(screen.getByText(/Para repartir se sugiere hasta/)).toBeTruthy();
   });
 
+  it("muestra en Reparto el ciclo estimado y la fecha límite confirmada", async () => {
+    mocks.loadCloseReconciliations.mockResolvedValueOnce([
+      { id: "s1__2026-11", storeId: "s1", period: "2026-11", revision: 1,
+        cardStatement: { businessCents: 80000, dueDate: "2026-12-15" }, updatedBy: "u_owner", updatedAt: "" },
+    ] as never);
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    expect(await screen.findByText(/Corte nominal 2026-11 \(estimada\) · Fecha límite 2026-12-15/)).toBeTruthy();
+  });
+
   it("reserva una confirmación agregada histórica sin tickets antes de mostrar el máximo de reparto", async () => {
     mocks.financial = { status: "ready", activatedAt: "2026-11-01T00:00:00.000Z", cardPayments: [] };
     mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }] as never;
