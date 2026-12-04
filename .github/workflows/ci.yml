@@ -397,6 +397,8 @@ jobs:
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production && 'Production' || 'Preview' }}
     permissions:
       contents: read
+    outputs:
+      functions-before: ${{ steps.before.outputs.snapshot }}
     steps:
       - uses: actions/checkout@v4
       - name: Release guard — versión incrementada y con notas (solo producción)
@@ -406,6 +408,27 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
       - name: Install Firebase CLI
         run: npm i -g firebase-tools@15.37.0
+      - name: Snapshot active function bundle hashes before changes
+        id: before
+        continue-on-error: true
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          P=store-os-dev
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.release_production }}" = "true" ]; then
+            P=store-os-f7cf8
+          fi
+          SNAPSHOT="$(firebase functions:list --project "$P" --json 2>/dev/null | node -e '
+            let raw="";
+            process.stdin.on("data", (chunk) => raw += chunk);
+            process.stdin.on("end", () => {
+              const data = JSON.parse(raw);
+              const functions = Array.isArray(data.result) ? data.result : [];
+              process.stdout.write(JSON.stringify(functions.filter((fn) => /^[A-Za-z0-9_-]{1,63}$/.test(fn.id || "") && /^[a-f0-9]{12,128}$/i.test(fn.hash || "")).map((fn) => ({ name: fn.id, region: /^[a-z0-9-]{1,80}$/.test(fn.region || "") ? fn.region : null, sourceVersion: fn.hash.toLowerCase(), updatedAt: /^\d{4}-\d{2}-\d{2}T/.test(fn.updateTime || "") ? fn.updateTime : null }))));
+            });
+          ')"
+          echo "snapshot=$SNAPSHOT" >> "$GITHUB_OUTPUT"
       - name: Install functions dependencies
         run: npm --prefix functions ci --silent
       - name: Publish callables to the selected Firebase project
@@ -489,8 +512,19 @@ jobs:
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production && 'Production' || 'Preview' }}
     permissions:
       contents: read
+    outputs:
+      rules-before: ${{ steps.before.outputs.snapshot }}
     steps:
       - uses: actions/checkout@v4
+      - name: Snapshot effective rules releases before changes
+        id: before
+        continue-on-error: true
+        env:
+          RELEASE_FIREBASE_PROJECT: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production == true && 'store-os-f7cf8' || 'store-os-dev' }}
+        run: |
+          set -euo pipefail
+          SNAPSHOT="$(node scripts/release-components-report.mjs --snapshot-rules)"
+          echo "snapshot=$SNAPSHOT" >> "$GITHUB_OUTPUT"
       - name: Install Firebase CLI
         run: npm i -g firebase-tools
       - name: Deploy rules to the selected Firebase project
@@ -531,3 +565,87 @@ jobs:
             echo "::error::$P: not in parity — the second pass still uploaded rules or indexes"
             exit 1
           fi
+
+  # #685 — always record effective, component-level evidence after the first
+  # deployment stage, including partial/failed releases. This job is read-only
+  # and does not participate in the publish gate.
+  release-components-report:
+    needs: [env-select, build-test, rules-and-e2e, deploy-functions, deploy-rules, deploy]
+    if: >-
+      always() &&
+      github.ref_name == 'main' &&
+      needs.env-select.outputs.deploy-changed == 'true' &&
+      (github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.release_production == true))
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install read-only report clients
+        continue-on-error: true
+        run: npm install --global firebase-tools@15.37.0
+      - name: Record candidate and collect effective metadata
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          RELEASE_CANDIDATE_SHA: ${{ github.sha }}
+          RELEASE_PREVIOUS_SHA_STATUS: ${{ env.RELEASE_PREVIOUS_SHA_STATUS }}
+          RELEASE_TAG_SHA_STATUS: ${{ env.RELEASE_TAG_SHA_STATUS }}
+          RELEASE_FIREBASE_PROJECT: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production == true && 'store-os-f7cf8' || 'store-os-dev' }}
+          RELEASE_FRONTEND_URL: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production == true && 'https://store-os-alpha.vercel.app' || needs.deploy.outputs.deployment-url }}
+          RELEASE_BUILD_TEST_RESULT: ${{ needs.build-test.result }}
+          RELEASE_RULES_E2E_RESULT: ${{ needs.rules-and-e2e.result }}
+          RELEASE_FUNCTIONS_RESULT: ${{ needs.deploy-functions.result }}
+          RELEASE_FUNCTIONS_BEFORE: ${{ needs.deploy-functions.outputs.functions-before }}
+          RELEASE_RULES_RESULT: ${{ needs.deploy-rules.result }}
+          RELEASE_RULES_BEFORE: ${{ needs.deploy-rules.outputs.rules-before }}
+          RELEASE_FRONTEND_RESULT: ${{ needs.deploy.result }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          PREVIOUS_SHA=""
+          PREVIOUS_SHA_STATUS="desconocido"
+          if LAST_TAG_RESULT="$(git ls-remote origin refs/tags/release/last 'refs/tags/release/last^{}' 2>/dev/null)"; then
+            if [ -n "$LAST_TAG_RESULT" ]; then
+              PREVIOUS_SHA="$(awk '$2 ~ /\^\{\}$/ { peeled = $1 } $2 == "refs/tags/release/last" { raw = $1 } END { print peeled ? peeled : raw }' <<<"$LAST_TAG_RESULT")"
+            fi
+            if [ -n "$PREVIOUS_SHA" ]; then
+              PREVIOUS_SHA_STATUS="observado"
+            else
+              PREVIOUS_SHA_STATUS="ausente"
+            fi
+          fi
+          echo "RELEASE_PREVIOUS_SHA=$PREVIOUS_SHA" >> "$GITHUB_ENV"
+          echo "RELEASE_PREVIOUS_SHA_STATUS=$PREVIOUS_SHA_STATUS" >> "$GITHUB_ENV"
+          export RELEASE_PREVIOUS_SHA="$PREVIOUS_SHA"
+          export RELEASE_PREVIOUS_SHA_STATUS="$PREVIOUS_SHA_STATUS"
+          RELEASE_VERSION="$(node -p "require('./package.json').version")"
+          TAG_SHA=""
+          TAG_SHA_STATUS="desconocido"
+          if VERSION_TAG_RESULT="$(git ls-remote origin "refs/tags/release/$RELEASE_VERSION" "refs/tags/release/$RELEASE_VERSION^{}" 2>/dev/null)"; then
+            if [ -n "$VERSION_TAG_RESULT" ]; then
+              TAG_SHA="$(awk -v ref="refs/tags/release/$RELEASE_VERSION" '$2 == ref "^{}" { peeled = $1 } $2 == ref { raw = $1 } END { print peeled ? peeled : raw }' <<<"$VERSION_TAG_RESULT")"
+            fi
+            if [ -n "$TAG_SHA" ]; then
+              TAG_SHA_STATUS="observado"
+            else
+              TAG_SHA_STATUS="ausente"
+            fi
+          fi
+          echo "RELEASE_TAG=release/$RELEASE_VERSION" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG_SHA=$TAG_SHA" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG_SHA_STATUS=$TAG_SHA_STATUS" >> "$GITHUB_ENV"
+          export RELEASE_TAG="release/$RELEASE_VERSION"
+          export RELEASE_TAG_SHA="$TAG_SHA"
+          export RELEASE_TAG_SHA_STATUS="$TAG_SHA_STATUS"
+          node scripts/release-components-report.mjs --collect
