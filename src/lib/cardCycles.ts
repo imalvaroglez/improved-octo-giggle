@@ -28,11 +28,25 @@ export type CardChargeInput = {
  * silently drop a mixed purchase (which inflated the reparto suggestion). */
 export function purchaseCardCharges(purchase: Purchase): CardChargeInput[] {
   if (purchase.tickets?.length) {
-    return purchase.tickets.map((ticket) => ({
+    const tickets = purchase.tickets.map((ticket) => ({
+      ...ticket,
+      paymentMethod: purchase.ticketPaymentMethods?.[ticket.id] ?? ticket.paymentMethod,
+    }));
+    // Match positionOfStore's historical fallback: purchase-level payment
+    // method is authoritative only when no ticket has method evidence.
+    if (!tickets.some((ticket) => ticket.paymentMethod !== undefined) && purchase.paymentMethod !== undefined) {
+      return [{
+        date: purchase.date,
+        cents: Math.round(purchase.totalConfirmed * 100),
+        kind: "purchase",
+        paymentMethod: purchase.paymentMethod,
+      }];
+    }
+    return tickets.map((ticket) => ({
       date: purchase.date,
       cents: Math.round(ticket.totalConfirmed * 100),
       kind: "purchase" as const,
-      paymentMethod: purchase.ticketPaymentMethods?.[ticket.id] ?? ticket.paymentMethod,
+      paymentMethod: ticket.paymentMethod,
     }));
   }
   return [{
@@ -80,11 +94,11 @@ export type CardCycle = {
   statementBusinessCents: number | null;
   /** Confirmed shared-card statement total, including unknown items. */
   sharedStatementCents: number | null;
-  /** statement − businessCharged − personal, SIGNED (#632 r2): the
+  /** statement − businessCharged, SIGNED (#632 r2): the
    * UNCLASSIFIED remainder — never a debt, never personal. Positive =
    * confirmed business still missing its tickets; negative = registered
-   * tickets EXCEED the confirmed statement (review). Null while
-   * unconfirmed. */
+   * tickets EXCEED the confirmed statement (review). Explicitly personal
+   * transactions are reconciled separately. Null while unconfirmed. */
   unclassifiedCents: number | null;
   /** Shared statement less identified business and explicitly personal items. */
   sharedUnclassifiedCents: number | null;
@@ -176,7 +190,7 @@ export function cardObligations(input: {
         pendingCents: Math.max(0, obligationBase - applied),
         statementBusinessCents: statement,
         sharedStatementCents: sharedStatement,
-        unclassifiedCents: statement === null ? null : statement - businessCharged - bucket.personal,
+        unclassifiedCents: statement === null ? null : statement - businessCharged,
         sharedUnclassifiedCents: sharedStatement === null ? null : sharedStatement - Math.max(businessCharged, statement ?? 0) - bucket.personal,
       };
     })

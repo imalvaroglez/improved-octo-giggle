@@ -256,4 +256,27 @@ describe("purchaseCardCharges — clasificación por ticket (#632 r3, dictamen M
       { date: "2026-12-03", cents: 30000, kind: "purchase", paymentMethod: "credit_card" },
     ]);
   });
+
+  it("usa el método histórico de compra cuando los tickets no guardan método", () => {
+    const legacy: Purchase = {
+      id: "p4", storeId: "s1", date: "2026-12-04", supplierId: "sup1",
+      totalConfirmed: 1000, paymentMethod: "credit_card",
+      tickets: [
+        { id: "t1", subtotal: 500, totalConfirmed: 500 },
+        { id: "t2", subtotal: 500, totalConfirmed: 500 },
+      ],
+    } as unknown as Purchase;
+    const result = cardObligations({ charges: purchaseCardCharges(legacy), cardPayments: [] });
+    expect(result.pendingObligationCents).toBe(100000);
+  });
+
+  it("calcula lo no clasificado del negocio sin restar cargos personales", () => {
+    const result = cardObligations({
+      charges: [{ date: "2026-12-04", cents: 80000, kind: "purchase", paymentMethod: "credit_card" }],
+      personalCharges: [{ date: "2026-12-04", cents: 50000 }],
+      cardPayments: [],
+      statementConfirmations: [{ period: "2026-12", businessCents: 80000 }],
+    });
+    expect(result.cycles[0].unclassifiedCents).toBe(0);
+  });
 });
