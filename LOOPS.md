@@ -36,9 +36,9 @@ Asignación vigente: **Codex en Development; ZCode en Testing independiente; ZCo
 
 ## Referencias y cierre de historias
 
-- Los PRs enlazan historias con `Refs #N`. El workflow «PR guards» bloquea referencias de autocierre (`Closes`/`Fixes`/`Resolves` y variantes) en título, cuerpo y mensajes de commit, indicando la corrección que conserva el vínculo. Un entregable operativo verificado puede llevar la etiqueta `cierre-directo` para no bloquear.
+- Los PRs enlazan historias con `Refs #N`. El workflow «PR guards» detecta referencias de autocierre (`Closes`/`Fixes`/`Resolves` y variantes) en título, cuerpo y mensajes de commit, y falla el check indicando la corrección que conserva el vínculo. Se evalúa con los scripts de la rama base para que el PR no neutralice su propia guardia. Un entregable operativo verificado puede llevar la etiqueta `cierre-directo` para no bloquear. Para que sea compuerta y no sólo señal, Release debe añadir «closing-refs» como check requerido del ruleset de `main` tras el primer verde.
 - Integrar un PR no publica ni cierra la historia. Preview puede registrar la verificación del SHA probado; sólo Release mueve a Done y cierra al acreditar alcance, criterios, versión y SHA servidos por producción. Una publicación parcial mantiene las historias abiertas.
-- Reconciliación: `node scripts/list-auto-closed.mjs --repo imalvaroglez/store-os --since AAAA-MM-DD` lista historias cerradas por referencia sin release que sirva su merge; se corrigen reabriendo, devolviendo la tarjeta a su columna y comentando la causa citando el PR, sin perder trazabilidad.
+- Reconciliación: `node scripts/list-auto-closed.mjs --repo imalvaroglez/store-os --since AAAA-MM-DD` lista historias cerradas por PR (fuente autoritativa de GitHub) sin release que sirva su merge; se corrigen reabriendo, devolviendo la tarjeta a su columna y comentando la causa citando el PR, sin perder trazabilidad.
 
 ## Límites permanentes
 

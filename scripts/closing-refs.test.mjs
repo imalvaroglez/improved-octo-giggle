@@ -4,7 +4,7 @@
 // "Refs #N" (conserva el vínculo, no cierra).
 import { describe, expect, it } from "vitest";
 import {
-  buildAutoCloseReport,
+  classifyClosures,
   closingRefsInText,
   findClosingRefs,
   fixSuggestion,
@@ -26,8 +26,18 @@ describe("closingRefsInText — palabras y variantes que GitHub admite", () => {
     ["RESOLVES #7", [7]],
     ["Closes GH-7", [7]],
     ["closes gh-#7", [7]],
+    // Forma documentada con dos puntos (fixture PR #720: SÍ enlaza a cierre).
+    ["Closes: #665", [665]],
+    ["CLOSES: #665", [665]],
+    ["closes:#665", [665]],
+    // NBSP como separador: fail-closed (comportamiento de GitHub no verificado).
+    ["closes\u00A0#9", [9]],
   ])("%s → [%s]", (text, expected) => {
     expect(closingRefsInText(text, REPO).numbers).toEqual(expected);
+  });
+
+  it("un salto de línea entre la palabra y la referencia NO cierra (verificado en fixture #720)", () => {
+    expect(closingRefsInText("Closes\n#668", REPO).numbers).toEqual([]);
   });
 
   it("lista de números tras la palabra: Closes #1, #2 and #3 cierra las tres", () => {
@@ -37,6 +47,10 @@ describe("closingRefsInText — palabras y variantes que GitHub admite", () => {
   it("la lista no crece más allá de lo contiguo: un Refs posterior queda fuera", () => {
     // Regresión del smoke: un exec global tragaba «Refs #700» tras párrafos.
     expect(closingRefsInText("Closes #665\n\nAvanza otra cosa.\n\nRefs #700", REPO).numbers).toEqual([665]);
+  });
+
+  it("lista mixta: tras una referencia calificada ajena, la cola simple del propio repo sí cierra", () => {
+    expect(closingRefsInText("Closes other/repo#5, #6", REPO).numbers).toEqual([6]);
   });
 
   it("referencia calificada del MISMO repositorio aplica", () => {
@@ -101,22 +115,18 @@ describe("fixSuggestion — cómo corregir preservando el vínculo", () => {
   });
 });
 
-describe("buildAutoCloseReport — reconciliación de cierres automáticos (#694)", () => {
-  const pr = (overrides) => ({
-    number: 676,
-    title: "feat: algo",
-    body: "Closes #665",
-    commits: [],
+describe("classifyClosures — reconciliación de cierres automáticos (#694)", () => {
+  const closure = (overrides) => ({
+    issue: 665,
+    pr: 676,
     mergedAt: "2026-11-27T10:00:00Z",
-    mergeCommitSha: "aa11",
+    mergeSha: "aa11",
     ...overrides,
   });
 
-  it("historia cerrada por referencia SIN release que sirva el merge → sospechosa", () => {
-    const report = buildAutoCloseReport({
-      repo: REPO,
-      mergedPrs: [pr()],
-      issueStates: { 665: "closed" },
+  it("historia cerrada por PR SIN release que sirva el merge → sospechosa", () => {
+    const report = classifyClosures({
+      closures: [closure()],
       releaseFor: { aa11: null },
     });
     expect(report.suspected).toEqual([
@@ -126,23 +136,20 @@ describe("buildAutoCloseReport — reconciliación de cierres automáticos (#694
   });
 
   it("historia cerrada por un merge ya servido por un release → respaldada", () => {
-    const report = buildAutoCloseReport({
-      repo: REPO,
-      mergedPrs: [pr()],
-      issueStates: { 665: "closed" },
+    const report = classifyClosures({
+      closures: [closure()],
       releaseFor: { aa11: "v1.27.0" },
     });
     expect(report.suspected).toEqual([]);
     expect(report.backed[0]).toMatchObject({ issue: 665, release: "v1.27.0" });
   });
 
-  it("historia aún abierta o PR sin referencias de cierre no aparece", () => {
-    const report = buildAutoCloseReport({
-      repo: REPO,
-      mergedPrs: [pr({ body: "Refs #665" }), pr({ number: 690, body: "Fixes #700" })],
-      issueStates: { 665: "open", 700: "closed" },
-      releaseFor: {},
+  it("cada cierre se clasifica por su propio merge SHA", () => {
+    const report = classifyClosures({
+      closures: [closure(), closure({ issue: 668, pr: 677, mergeSha: "bb22" })],
+      releaseFor: { aa11: "v1.27.0" },
     });
-    expect(report.suspected.map((s) => s.issue)).toEqual([700]);
+    expect(report.suspected.map((s) => s.issue)).toEqual([668]);
+    expect(report.backed.map((b) => b.issue)).toEqual([665]);
   });
 });

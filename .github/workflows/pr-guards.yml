@@ -20,7 +20,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      # La guardia se evalúa con la copia de scripts/ de la BASE (confiable):
+      # el PR no puede neutralizarse editando su propio guion. Si la base aún
+      # no conoce la guardia (PR que la introduce), se usa la copia del PR con
+      # un aviso — arranque explícito, no silencioso.
+      - name: Evaluar con los scripts de la base cuando existan ahí
+        run: |
+          if git cat-file -e ${{ github.event.pull_request.base.sha }}:scripts/check-closing-refs.mjs 2>/dev/null; then
+            git checkout ${{ github.event.pull_request.base.sha }} -- scripts/
+          else
+            echo "::notice::la base no incluye la guardia; se evalúa con la copia de este PR (arranque)"
+          fi
       - name: Reunir título, cuerpo y mensajes de commit del PR
         env:
           GH_TOKEN: ${{ github.token }}

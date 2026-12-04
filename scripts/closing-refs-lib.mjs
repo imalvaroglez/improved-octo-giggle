@@ -4,13 +4,19 @@
 // el cierre a la integración. La guardia detecta las variantes que GitHub
 // admite y la CLI enseña la corrección que preserva el vínculo ("Refs #N").
 //
-// Formas que GitHub cierra (docs "Linking a pull request to an issue"):
-//   close[sd]?/fix[es|ed]/resolve[sd]? seguido de:
+// Formas que GitHub cierra (docs "Linking a pull request to an issue" +
+// fixture verificado en este repo, PR efímero #720 con
+// closingIssuesReferences):
+//   close[sd]?/fix[es|ed]/resolve[sd]? con ":" opcional, seguido de:
 //   #N · GH-#?N · owner/repo#N (mismo repositorio) · URL …/issues/N
 //   y listas "Closes #1, #2 and #3" para la forma simple.
-// Los bloques de código del cuerpo son inertes para GitHub: se retiran antes.
+// Verificado en fixture: el bloque cercado y el código en línea NO cierran
+// (se retiran antes); un salto de línea entre palabra y referencia NO cierra.
+// NBSP se trata como separador válido por fail-closed (comportamiento no
+// verificado de GitHub; sobredetectar sólo cambia la sugerencia a "Refs").
 
 const KEYWORD = "(close[sd]?|fix(?:es|ed)?|resolve[sd]?)";
+const SEP = ":?[ \\t\\u00A0]*";
 const QUALIFIED = "(?<owner>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(?<qnum>\\d+)";
 const ISSUE_URL =
   "https://github\\.com/(?<uowner>[A-Za-z0-9_.-]+)/(?<urepo>[A-Za-z0-9_.-]+)/issues/(?<unum>\\d+)";
@@ -18,16 +24,17 @@ const GH_FORM = "gh-#?(?<ghnum>\\d+)";
 const BARE_FORM = "#(?<bnum>\\d+)";
 // Orden importa: calificada y URL antes que GH antes que #N simple.
 const REF = `(?:${QUALIFIED}|${ISSUE_URL}|${GH_FORM}|${BARE_FORM})`;
-const CLOSER = new RegExp(`\\b${KEYWORD}[ \\t]*(${REF})`, "gi");
+const CLOSER = new RegExp(`\\b${KEYWORD}${SEP}(${REF})`, "gi");
 // Sticky: la lista "Closes #1, #2 and #3" sólo crece de forma CONTIGUA desde
 // la primera referencia — un exec global tragaría cualquier "#N" posterior
-// (p. ej. un "Refs #700" más abajo en el cuerpo).
-const LIST_TAIL = /[ \t]*,?[ \t]*(?:and[ \t]+)?#(\d+)/y;
+// (p. ej. un "Refs #700" más abajo en el cuerpo). También corre tras una
+// primera referencia calificada ("Closes otra/cosa#5, #6" cierra #6).
+const LIST_TAIL = /[ \t\u00A0]*,?[ \t\u00A0]*(?:and[ \t\u00A0]+)?#(\d+)/y;
 
 function stripInertMarkdown(text) {
   return String(text ?? "")
-    .replace(/(```|~~~)[\s\S]*?\1/g, "") // bloques cercados: inertes para GitHub
-    .replace(/`[^`\n]*`/g, ""); // código en línea
+    .replace(/(```|~~~)[\s\S]*?\1/g, "") // bloques cercados: NO cierran (fixture #720)
+    .replace(/`[^`\n]*`/g, ""); // código en línea: NO cierra (fixture #720)
 }
 
 function sameRepo(owner, repo) {
@@ -52,15 +59,13 @@ export function allClosingRefsInText(rawText, repo) {
     const first = applicableNumber(match, repo);
     const numbers = [];
     if (first !== null) numbers.push(first);
-    // Lista "Closes #1, #2 and #3": sólo la forma simple #N continúa.
-    if (match.groups.bnum !== undefined) {
-      LIST_TAIL.lastIndex = match.index + match[0].length;
-      let tail = LIST_TAIL.exec(text);
-      while (tail !== null) {
-        numbers.push(Number(tail[1]));
-        LIST_TAIL.lastIndex = tail.index + tail[0].length;
-        tail = LIST_TAIL.exec(text);
-      }
+    // Lista contigua "Closes #1, #2 and #3" (también tras una calificada).
+    LIST_TAIL.lastIndex = match.index + match[0].length;
+    let tail = LIST_TAIL.exec(text);
+    while (tail !== null) {
+      numbers.push(Number(tail[1]));
+      LIST_TAIL.lastIndex = tail.index + tail[0].length;
+      tail = LIST_TAIL.exec(text);
     }
     if (numbers.length === 0) continue;
     hits.push({
@@ -106,33 +111,23 @@ export function fixSuggestion(finding) {
 }
 
 /**
- * Reconciliación (#694): dado un lote de PRs integrados, ¿qué historias
- * cerraron por referencia y les falta evidencia de publicación?
- * `releaseFor` asigna a cada merge SHA el tag que lo sirve (o null).
- * Una publicación parcial deja la historia sospechosa: el merge no prueba
- * que producción sirva el alcance.
+ * Reconciliación (#694): dadas historias cerradas por PR (fuente autoritativa
+ * `closedByPullRequestsReferences` de GitHub, no el cuerpo vigente), ¿cuáles
+ * no tienen un release que sirva su merge? Una publicación parcial deja la
+ * historia sospechosa: el merge no prueba que producción sirva el alcance.
  */
-export function buildAutoCloseReport({ repo, mergedPrs, issueStates, releaseFor }) {
+export function classifyClosures({ closures, releaseFor }) {
   const suspected = [];
   const backed = [];
-  for (const pr of mergedPrs) {
-    const findings = findClosingRefs({
-      repo,
-      title: pr.title ?? "",
-      body: pr.body ?? "",
-      commits: pr.commits ?? [],
-    });
-    for (const number of [...new Set(findings.flatMap((f) => f.numbers))]) {
-      if (issueStates[number] !== "closed") continue;
-      const entry = {
-        issue: number,
-        pr: pr.number,
-        mergedAt: pr.mergedAt,
-        mergeSha: pr.mergeCommitSha,
-        release: releaseFor[pr.mergeCommitSha] ?? null,
-      };
-      (entry.release === null ? suspected : backed).push(entry);
-    }
+  for (const closure of closures) {
+    const entry = {
+      issue: closure.issue,
+      pr: closure.pr,
+      mergedAt: closure.mergedAt,
+      mergeSha: closure.mergeSha,
+      release: releaseFor[closure.mergeSha] ?? null,
+    };
+    (entry.release === null ? suspected : backed).push(entry);
   }
   return { suspected, backed };
 }
