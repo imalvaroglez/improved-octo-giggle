@@ -240,6 +240,61 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("candados del pedido conve
       expect(after).toEqual(before);
     });
 
+    it("un cobro directo por SDK al pedido convertido se rechaza atómicamente aunque conserve el vínculo", async () => {
+      const fs2 = env.authenticatedContext("c563-user").firestore();
+      const before = await savedDoc();
+      const converted = doc(fs2, `orders/${ORDER}`);
+      const payment = doc(fs2, `orders/${ORDER}/payments/c563-sdk-payment`);
+      const draft = doc(fs2, "orders/c563-draft");
+      const batch = writeBatch(fs2);
+
+      // Una nota normal y el cobro tendrían éxito por separado. El lote
+      // reproduce una llamada cliente que conserva el vínculo de conversión.
+      batch.update(draft, { notes: "se revierte si el histórico falla" });
+      batch.set(payment, {
+        id: "c563-sdk-payment", orderId: ORDER, storeId: STORE,
+        date: "2026-11-22", method: "cash", kind: "payment", amount: 50,
+        amountCents: 5000, createdAt: NOW, createdBy: "c563-user",
+      });
+      batch.update(converted, {
+        paymentsReceivedCents: 5000, paymentsRevision: 1,
+        lastPaymentId: "c563-sdk-payment",
+      });
+
+      await expect(batch.commit()).rejects.toThrow(/permission/i);
+      expect((await getDoc(payment)).exists()).toBe(false);
+      expect((await getDoc(draft)).data()?.notes).toBeUndefined();
+      expect(await savedDoc()).toEqual(before);
+    });
+
+    it("el mismo cobro directo por SDK sigue permitido para un pedido normal", async () => {
+      const fs2 = env.authenticatedContext("c563-user").firestore();
+      const orderId = "c563-sdk-normal-order";
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), `orders/${orderId}`), {
+          id: orderId, storeId: STORE, customerId: "c563-clienta",
+          items: [], deposit: 0, orderStatus: "asked", paymentStatus: "unpaid",
+          revision: 1, createdAt: NOW, updatedAt: NOW,
+        });
+      });
+      const order = doc(fs2, `orders/${orderId}`);
+      const payment = doc(fs2, `orders/${orderId}/payments/c563-normal-payment`);
+      const batch = writeBatch(fs2);
+      batch.set(payment, {
+        id: "c563-normal-payment", orderId, storeId: STORE,
+        date: "2026-11-22", method: "cash", kind: "payment", amount: 50,
+        amountCents: 5000, createdAt: NOW, createdBy: "c563-user",
+      });
+      batch.update(order, {
+        paymentsReceivedCents: 5000, paymentsRevision: 1,
+        lastPaymentId: "c563-normal-payment",
+      });
+
+      await expect(batch.commit()).resolves.toBeUndefined();
+      expect((await getDoc(payment)).data()?.amountCents).toBe(5000);
+      expect((await getDoc(order)).data()?.paymentsReceivedCents).toBe(5000);
+    });
+
     it("un lote de borrado (convertido + borrador ajeno) se rechaza completo", async () => {
       const fs2 = env.authenticatedContext("c563-user").firestore();
       const batch = writeBatch(fs2);
