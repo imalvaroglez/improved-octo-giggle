@@ -471,6 +471,10 @@ export function planCorte(
   const saleAllocations: CorteLineAllocation[] = [];
   lines.forEach((line, index) => {
     if (line.soldQty <= 0) return;
+    if (!Number.isSafeInteger(line.soldQty)) {
+      errors.push("La cantidad vendida debe ser entera y segura.");
+      return;
+    }
     const { allocations, short } = consume(line.productId, line.variantId, line.markedPriceCents, line.soldQty);
     if (short > 0) {
       errors.push(`No hay suficientes piezas a ese precio para vender ${line.soldQty}: faltan ${short}.`);
@@ -482,6 +486,10 @@ export function planCorte(
   const writeOffAllocations: CorteLineAllocation[] = [];
   writeOffs.forEach((writeOff, index) => {
     if (writeOff.qty <= 0) return;
+    if (!Number.isSafeInteger(writeOff.qty)) {
+      errors.push("La cantidad de baja debe ser entera y segura.");
+      return;
+    }
     // A write-off consumes the OLDEST remaining pieces of the dimension at
     // ANY price (loss = cost), after sales already took theirs.
     const { allocations, short } = consume(writeOff.productId, writeOff.variantId, undefined, writeOff.qty);
