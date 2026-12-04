@@ -1,6 +1,6 @@
 # Runbook: vía urgente Sev-1 (contención, hotfix y verificación)
 
-La vía directa existe para restablecer una operación crítica durante un Sev-1. El PO declara el incidente y autoriza explícitamente la publicación directa. La vía ordinaria y el reuso de CI de #227 siguen disponibles.
+La vía urgente restablece una operación crítica durante un Sev-1, manteniendo el mismo gate productivo de GitHub Actions que usa la ventana ordinaria. El PO declara el incidente y autoriza explícitamente la publicación; no existe bypass directo desde una estación local. La vía ordinaria y el reuso de CI de #227 siguen disponibles.
 
 ## 1. Declarar el incidente
 
@@ -24,11 +24,11 @@ contención, y pausa de features nuevas mientras exista daño activo.
 
 ## 3. El hotfix y su release
 
-### Vía directa autorizada (parche de aplicación)
+### Vía Sev-1 por GitHub Actions (parche de aplicación)
 
 **Alcance exclusivo: parches de aplicación.** La excepción no incluye desplegar reglas de Firestore ni índices (requieren su ruta separada con CI completo y paridad verificada del desplegado) ni reparar datos (requieren alcance exacto, respaldo verificado y una autorización expresa separada del PO).
 
-1. Identifica el despliegue activo y su commit. Crea un worktree sobre ese commit y registra en la issue **quién autorizó cada una de las dos condiciones y cuándo** (la declaración del Sev-1 y la publicación directa — una autorización no implica la otra), la operación bloqueada y el resultado esperado. Conserva el ID del despliegue previo para volver a él.
+1. Identifica el despliegue activo y su commit. Crea un worktree sobre ese commit y registra en la issue quién declaró el Sev-1 y quién autorizó la publicación productiva, con fecha/hora de cada decisión, operación bloqueada y resultado esperado. Conserva el ID del despliegue previo para volver a él.
 2. Reproduce el fallo con datos sintéticos en local. Aplica el cambio mínimo y comprueba que la regresión falla antes y pasa después. Usa emulador si el flujo toca Auth, Firestore, cobros o existencias. Si el fallo no se reproduce, registra qué evidencia falta y elige una contención que puedas verificar.
 3. Comprueba que el parche es compatible con las reglas, índices y esquema que ya están en producción. Si necesita cambiar alguno, usa el flujo de CI correspondiente. No leas ni escribas datos de producción desde desarrollo.
 4. **No existe publicación productiva directa fuera de GitHub Actions.** Despacha `ci.yml` desde `main` con `release_production=true` y, para la vía Sev-1, `sev1_reuse_ci=true`. Cron de ventana, despacho manual y Sev-1 convergen en `deploy-functions`; su verificador #693 debe aprobar antes de la primera mutación Firebase. Reglas y web dependen de ese gate. Ausencia, expiración o firma inválida detiene toda la cadena. No ejecutes `firebase deploy`, `vercel deploy --prod` ni `vercel promote` desde una estación local. La excepción debe incluir SHA, ventana, motivo, vencimiento y `GITHUB_RUN_ID`/`GITHUB_RUN_ATTEMPT` del único intento autorizado; un nuevo intento requiere autorización firmada nueva.
