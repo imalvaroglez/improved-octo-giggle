@@ -139,3 +139,34 @@ test("la fila frecuente ofrece 40 px para toque y conserva la selección por tec
     await desktopContext.close();
   }
 });
+
+test("el control Piezas sigue accesible cuando la barra de selección aparece en móvil", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await openInventory(page);
+    const checkbox = page.getByRole("checkbox", { name: PRODUCT_NAME });
+    await checkbox.check();
+    const pieces = page.locator(`input[aria-label="Piezas de ${PRODUCT_NAME}"]:visible`).first();
+    await expect(pieces).toBeVisible();
+    await pieces.evaluate((element) => {
+      const targetTop = 611;
+      const currentTop = element.getBoundingClientRect().top;
+      window.scrollBy(0, currentTop - targetTop);
+    });
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const box = await pieces.boundingBox();
+    expect(box, "control Piezas con barra activa").not.toBeNull();
+    const hit = await page.evaluate(({ x, y, selector }) => {
+      const target = document.elementFromPoint(x, y);
+      const control = [...document.querySelectorAll<HTMLInputElement>(selector)].find((element) => element.getClientRects().length > 0);
+      return {
+        reachesControl: !!target && !!control && (target === control || control.contains(target)),
+        target: target?.outerHTML.slice(0, 180) ?? "none",
+      };
+    }, { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2, selector: `input[aria-label="Piezas de ${PRODUCT_NAME}"]` });
+    expect(hit.reachesControl, `la barra no debe interceptar Piezas; recibió ${hit.target}`).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
