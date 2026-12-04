@@ -31,7 +31,7 @@ export function PointCutHistory({
   cortes, periods, period, onPeriodChange, pendingOnly, onPendingOnlyChange, pendingCount,
   includeArchived, onIncludeArchivedChange, statusLabel, undoOf, motiveOf, onDetail, onPay, onCorrect, onAnnul,
   markLabel, soldHereOf, onActed, query, onQueryChange, status, onStatusChange, referenceOf,
-  totalCount, visibleCount, onLoadMore, piecesOf,
+  totalCount, filteredCount, visibleCount, onLoadMore, piecesOf,
 }: {
   /** The cortes the current filters leave, newest first. */
   cortes: PointOperation[];
@@ -66,6 +66,7 @@ export function PointCutHistory({
   status: "todos" | "pendiente_de_cobro" | "cobrado" | "anulado";
   onStatusChange: (status: "todos" | "pendiente_de_cobro" | "cobrado" | "anulado") => void;
   totalCount: number;
+  filteredCount: number;
   visibleCount: number;
   onLoadMore: (increment: number) => void;
   referenceOf: (corte: PointOperation) => string;
@@ -73,7 +74,14 @@ export function PointCutHistory({
 }) {
   return (
     <div className="space-y-2">
-      <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
+      <div>
+        <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
+        <p className="text-xs text-on-surface-soft" aria-live="polite">
+          {filteredCount === totalCount
+            ? `${totalCount} ${totalCount === 1 ? "corte" : "cortes"}`
+            : `${filteredCount} de ${totalCount} cortes`}
+        </p>
+      </div>
       <div className="flex flex-wrap items-end gap-3">
         <div className="min-w-0 flex-1 basis-44 sm:w-52 sm:flex-none">
           <SelectField
@@ -226,7 +234,7 @@ export function PointCutHistory({
           </tbody>
         </table>
       )}
-      {totalCount > visibleCount && <Button size="sm" variant="ghost" className="w-full" onClick={() => onLoadMore(40)}>Cargar más ({totalCount - visibleCount} restantes)</Button>}
+      {filteredCount > visibleCount && <Button size="sm" variant="ghost" className="w-full" onClick={() => onLoadMore(40)}>Cargar más ({filteredCount - visibleCount} restantes)</Button>}
     </div>
   );
 }

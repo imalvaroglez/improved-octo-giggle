@@ -1732,7 +1732,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   onQueryChange={(value) => { setCorteQuery(value); setCorteVisible(20); }}
                   status={corteStatus}
                   onStatusChange={(value) => { setCorteStatus(value); setCorteVisible(20); }}
-                  totalCount={cortesNavegables.length}
+                  totalCount={pointCortes.length}
+                  filteredCount={cortesNavegables.length}
                   visibleCount={Math.min(corteVisible, cortesNavegables.length)}
                   onLoadMore={(increment) => setCorteVisible((value) => increment === 0 ? 20 : value + increment)}
                   referenceOf={(corte) => corteReferenceById.get(corte.id) ?? "Corte"}

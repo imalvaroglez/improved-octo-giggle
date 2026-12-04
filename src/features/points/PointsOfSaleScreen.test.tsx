@@ -5162,6 +5162,20 @@ describe("#620 r2 — cortes navegables: orden por fecha efectiva, búsqueda y c
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
   }
 
+  it("conserva el total de la colección al mostrar y buscar cortes", () => {
+    withCortes(Array.from({ length: 60 }, (_, index) => corte(
+      `c_count_${index}`,
+      index < 4 ? "2026-11-29" : "2026-11-28",
+      `2026-11-${index < 4 ? "30" : "29"}T${String(index % 24).padStart(2, "0")}:00:00.000Z`,
+    )));
+    mount();
+    openCortes();
+
+    expect(screen.getByText("60 cortes")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Buscar por fecha, pieza o estado"), { target: { value: "29 nov 2026" } });
+    expect(screen.getByText("4 de 60 cortes")).toBeInTheDocument();
+  });
+
   it("la lista ordena por la fecha EFECTIVA que lee la operadora (la más reciente primero), no por la de confirmación", () => {
     // Confirmó PRIMERO el corte efectivo 20-sep y DESPUÉS el del 26-sep: la
     // operadora lee las fechas efectivas y lo reciente va arriba (repro de la
