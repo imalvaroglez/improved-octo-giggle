@@ -492,7 +492,8 @@ test("review order lines by category and edit a selected line", async ({ sharedP
   await expect(page.getByLabel("Producto").first()).toBeFocused();
   await page.getByRole("button", { name: "Guardar pedido" }).click();
   await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
-  await page.getByText(/Encargo especial/).first().click();
+  const savedOrder = page.getByText(/Encargo especial/).first().locator("../../..");
+  await savedOrder.getByRole("button", { name: "Editar pedido", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Revisar por categoría" }).click();
   await expect(page.getByRole("heading", { name: "Perfumes" })).toBeVisible();
@@ -575,7 +576,7 @@ test("canonical money in the order editor survives a notes save and reload (#225
   await sheet.getByRole("button", { name: "Cerrar", exact: true }).click();
   await expect(card.getByText("$130.00", { exact: true })).toBeVisible();
 
-  await card.getByRole("heading").click();
+  await card.getByRole("button", { name: "Editar pedido", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
   const detailedSummary = page.getByRole("group", { name: "Resumen detallado del pedido" });
   const received = detailedSummary.getByText("Recibido", { exact: true }).locator("..");
@@ -602,7 +603,7 @@ test("canonical money in the order editor survives a notes save and reload (#225
   await expect(sheet.getByText("$590.00", { exact: true }).first()).toBeVisible();
   await expect(sheet.getByText("$130.00", { exact: true })).toBeVisible();
   await sheet.getByRole("button", { name: "Cerrar", exact: true }).click();
-  await card.getByRole("heading").click();
+  await card.getByRole("button", { name: "Editar pedido", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Notas", exact: true })).toHaveValue("Nota conservada sin cambiar cobros");
   await expect(received).toContainText("$590.00");
