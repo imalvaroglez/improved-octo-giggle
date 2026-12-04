@@ -19,6 +19,7 @@
     "test:rules": "bash scripts/test-rules.sh",
     "e2e": "playwright test",
     "e2e:receipt": "playwright test --config=playwright.receipt.config.ts",
+    "e2e:inicio-scale": "firebase emulators:exec --project store-os-dev --config firebase.inicio-scale.emulator.json --only auth,firestore \"playwright test --config=playwright.inicio-scale.config.ts\"",
     "emulators": "firebase emulators:start --project store-os-dev --only auth,firestore,storage,functions",
     "usage-report": "node scripts/usage-report.mjs",
     "e2e:firebase": "bash scripts/e2e-firebase.sh",

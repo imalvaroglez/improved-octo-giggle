@@ -17,7 +17,7 @@ export default defineConfig({
   testDir: "./e2e",
   // Anchored names so build-smoke.spec.ts (default-config-only) is NOT matched
   // by the "smoke" alternative — it must not run under the emulator config.
-  testMatch: /(^|\/)(firebase|public-catalog|member-invite|purchase-ux2|purchase-ticket-flow|functions|smoke|responsive|theme|pricing-strategy|admin-areas|stock-point-dialog|mobile-nav|inicio-scale)\.spec\.ts$/,
+  testMatch: /(^|\/)(firebase|public-catalog|member-invite|purchase-ux2|purchase-ticket-flow|functions|smoke|responsive|theme|pricing-strategy|admin-areas|stock-point-dialog|mobile-nav)\.spec\.ts$/,
   globalSetup: "./e2e/firebase-global-setup.ts",
   timeout: 40_000,
   // Emulator failures must surface; deterministic fixture setup avoids retries.
@@ -59,7 +59,7 @@ export default defineConfig({
     // (alphabetical order within this project guarantees it).
     {
       name: "foundation",
-      testMatch: /(^|\/)(firebase|public-catalog|member-invite|purchase-ux2|functions|stock-point-dialog|inicio-scale)\.spec\.ts$/,
+      testMatch: /(^|\/)(firebase|public-catalog|member-invite|purchase-ux2|functions|stock-point-dialog)\.spec\.ts$/,
     },
   ],
 });
