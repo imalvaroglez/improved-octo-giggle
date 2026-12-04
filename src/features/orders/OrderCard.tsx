@@ -47,7 +47,7 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
   // #524: resolved point name for the converted-order badge.
   const pointName = (pointId: string) => state.points?.find((p) => p.id === pointId)?.name;
   const [ticketOpen, setTicketOpen] = useState(false);
-  const [conversionConfirmedByConflict, setConversionConfirmedByConflict] = useState(false);
+  const [confirmedConvertedPointId, setConfirmedConvertedPointId] = useState<string | null>(null);
   const [paymentsOpen, setPaymentsOpen] = useState(false);
   const [incidentOpen, setIncidentOpen] = useState(false);
   const [deliveryOpen, setDeliveryOpen] = useState(false);
@@ -57,7 +57,10 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
   const [packagingOpen, setPackagingOpen] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const toast = useToast();
-  const isConverted = Boolean(order.convertedToPointId || conversionConfirmedByConflict);
+  const displayOrder = confirmedConvertedPointId
+    ? { ...order, convertedToPointId: order.convertedToPointId ?? confirmedConvertedPointId }
+    : order;
+  const isConverted = Boolean(displayOrder.convertedToPointId);
   const customer = state.customers.find((c) => c.id === order.customerId && c.storeId === order.storeId);
   // #563: does this order already have packaging records to consult? (A
   // converted order keeps the button ONLY in that case.)
@@ -126,7 +129,9 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       await upsertOrder(advanced);
       toast.success(advancedMessage(advanced));
     } catch (error) {
-      if (isConfirmedConversionError(error)) setConversionConfirmedByConflict(true);
+      if (isConfirmedConversionError(error)) {
+        setConfirmedConvertedPointId(error instanceof StaleOrderError ? error.current?.convertedToPointId ?? "converted" : "converted");
+      }
       toast.error(orderMutationErrorMessage(error));
     }
   }
@@ -163,7 +168,9 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
           return;
         }
         const convertedConflict = isConfirmedConversionError(error);
-        if (convertedConflict) setConversionConfirmedByConflict(true);
+        if (convertedConflict) {
+          setConfirmedConvertedPointId(error instanceof StaleOrderError ? error.current?.convertedToPointId ?? "converted" : "converted");
+        }
         toast.error(convertedConflict ? CONVERTED_ORDER_MESSAGE : "No se pudo registrar el cobro.");
       }
       return;
@@ -304,7 +311,7 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       {/* #524: converted order — the merchandise (and its money) lives at a
           point of sale now; history stays readable, commercial actions close. */}
       {isConverted && (
-        <Badge tone="info">Mercancía en {pointName(order.convertedToPointId ?? "") ?? "punto de venta"}</Badge>
+        <Badge tone="info">Mercancía en {pointName(displayOrder.convertedToPointId ?? "") ?? "punto de venta"}</Badge>
       )}
 
       <div className="mt-3 flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
@@ -321,11 +328,8 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
         {(order.deliveries ?? []).length > 0 && status !== "cancelled" && (
           <Button variant="ghost" onClick={() => setDeliveryOpen(true)}>Entregas</Button>
         )}
-        {/* #563 r3 (misión de operadora): on a converted order «Incidencia»
-            stays reachable EVEN with nothing registered — when a clienta
-            reports a problem, that sheet is where Fer learns the order is
-            history and where the management continues (Puntos de venta /
-            corte). Hiding it left the orientation unreachable. */}
+        {/* #563: on a converted order, Incidencia is available only to consult
+            existing records. New incident handling belongs to Puntos de venta. */}
         {((isConverted && (order.incidents?.length ?? 0) > 0)
           || (!isConverted && (status !== "cancelled" || (order.incidents?.length ?? 0) > 0))) && (
           <Button variant="ghost" onClick={() => setIncidentOpen(true)}>Incidencia{(order.incidents?.length ?? 0) > 0 ? ` (${order.incidents!.length})` : ""}</Button>
@@ -414,14 +418,14 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       </div>
     </Sheet>
     <OrderPaymentsSheet
-      order={order}
+      order={displayOrder}
       open={paymentsOpen}
       onClose={() => setPaymentsOpen(false)}
     />
-    <IncidentSheet order={order} open={incidentOpen} onClose={() => setIncidentOpen(false)} />
-    <DeliverySheet order={order} open={deliveryOpen} onClose={() => setDeliveryOpen(false)} />
+    <IncidentSheet order={displayOrder} open={incidentOpen} onClose={() => setIncidentOpen(false)} />
+    <DeliverySheet order={displayOrder} open={deliveryOpen} onClose={() => setDeliveryOpen(false)} />
     <PrepareOrderDialog order={prepareOpen ? order : null} onClose={() => setPrepareOpen(false)} />
-    {packagingOpen && <PackagingSheet order={order} onClose={() => setPackagingOpen(false)} />}
+    {packagingOpen && <PackagingSheet order={displayOrder} onClose={() => setPackagingOpen(false)} />}
     </>
   );
 }

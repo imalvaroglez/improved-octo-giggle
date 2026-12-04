@@ -23,6 +23,11 @@ vi.mock("../../design-system", async (importOriginal) => ({
 vi.mock("../../app/StoreProvider", () => ({
   useStore: () => ({ upsertOrder: holder.upsertOrder, registerOrderPayment: holder.registerOrderPayment, activeStore: { name: "Joyería" }, state, payments: holder.payments, loadOrderPayments: async () => ({ payments: [], order: null }) }),
 }));
+vi.mock("./OrderPaymentsSheet", () => ({
+  OrderPaymentsSheet: ({ order, open }: { order: Order; open: boolean }) => open
+    ? <div data-testid="payments-sheet" data-converted={String(Boolean(order.convertedToPointId))} />
+    : null,
+}));
 
 const confirmed = (id = "ord-539-list"): Order => ({
   id, storeId: "s1", customerId: "c1", deposit: 0, orderStatus: "confirmed", paymentStatus: "unpaid",
@@ -134,6 +139,15 @@ describe("#539 «Preparar» en la lista de Pedidos confirma antes de avanzar", (
     fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(CONVERTED_ORDER_MESSAGE));
     expect(holder.registerOrderPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it("tras confirmar la conversión entre sesiones, Cobros también abre solo evidencia", async () => {
+    holder.registerOrderPayment.mockRejectedValueOnce(new ConvertedOrderError(CONVERTED_ORDER_MESSAGE));
+    renderCard(confirmed());
+    fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(CONVERTED_ORDER_MESSAGE));
+    fireEvent.click(screen.getByRole("button", { name: /^Cobros$/ }));
+    expect(screen.getByTestId("payments-sheet")).toHaveAttribute("data-converted", "true");
   });
 
   it("las demás acciones conservan su toque directo: «Marcar listo» no pide confirmación", () => {

@@ -92,12 +92,15 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
   }
 
   return (
-    <Sheet open={open} onClose={onClose} title="Entrega del pedido">
+    <Sheet open={open} onClose={onClose} title={order.convertedToPointId ? "Historial de entregas" : "Entrega del pedido"}>
       <div className="space-y-4">
         <div className="grid grid-cols-3 gap-3">
           <StatRow label="Piezas del pedido">{orderedPieces}</StatRow>
           <StatRow label="Entregadas">{orderedPieces - pendingPieces}</StatRow>
-          <StatRow label="Pendientes" tone={pendingPieces > 0 ? "danger" : "success"}>{pendingPieces}</StatRow>
+          <StatRow
+            label={order.convertedToPointId ? "Pendientes al convertir" : "Pendientes"}
+            tone={order.convertedToPointId ? "default" : pendingPieces > 0 ? "danger" : "success"}
+          >{pendingPieces}</StatRow>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <StatRow label="Total">{<Money exact amount={totals.estimatedTotal} />}</StatRow>
@@ -161,7 +164,7 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
         {order.convertedToPointId && (
           <div className="space-y-2">
             <p className="text-sm text-on-surface-soft">
-              El saldo mostrado es histórico y no indica un cobro pendiente en este pedido; su cobro se registra en el corte del punto.
+              Este conteo y el saldo son históricos del pedido al convertirse; las ventas y entregas posteriores de la mercancía se administran en Puntos de venta.
             </p>
             <Button full variant="ghost" onClick={() => { onClose(); navigate("/ventas/puntos"); }}>Ir a Puntos de venta</Button>
           </div>
@@ -196,6 +199,7 @@ export function deliveryProgressLabel(order: Order): string | null {
     .reduce((sum, item) => sum + item.quantity, 0);
   const pending = pendingDeliveryPieces(order);
   if (ordered === 0 || (order.deliveries ?? []).length === 0) return null;
+  if (order.convertedToPointId) return `Historial al convertir: ${ordered - pending} de ${ordered} piezas entregadas`;
   if (pending === 0) return "Entregado por completo";
   return `Entregadas ${ordered - pending} de ${ordered} piezas`;
 }
