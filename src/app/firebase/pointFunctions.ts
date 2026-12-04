@@ -153,6 +153,7 @@ export interface CorrectPointCutParams {
   corteId: string;
   intentId: string;
   motive: string;
+  observations?: string;
   commissionRate?: number;
   commissionRateDecimal?: string;
   lines: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>;

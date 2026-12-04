@@ -30,8 +30,8 @@ const NO_AMOUNT = "—";
 export function PointCutHistory({
   cortes, periods, period, onPeriodChange, pendingOnly, onPendingOnlyChange, pendingCount,
   includeArchived, onIncludeArchivedChange, statusLabel, undoOf, motiveOf, onDetail, onPay, onCorrect, onAnnul,
-  markLabel, soldHereOf, onActed, query, onQueryChange, status, onStatusChange,
-  totalCount, visibleCount, onLoadMore,
+  markLabel, soldHereOf, onActed, query, onQueryChange, status, onStatusChange, referenceOf,
+  totalCount, visibleCount, onLoadMore, piecesOf,
 }: {
   /** The cortes the current filters leave, newest first. */
   cortes: PointOperation[];
@@ -67,7 +67,9 @@ export function PointCutHistory({
   onStatusChange: (status: "todos" | "pendiente_de_cobro" | "cobrado" | "anulado") => void;
   totalCount: number;
   visibleCount: number;
-  onLoadMore: () => void;
+  onLoadMore: (increment: number) => void;
+  referenceOf: (corte: PointOperation) => string;
+  piecesOf: (corte: PointOperation) => string;
 }) {
   return (
     <div className="space-y-2">
@@ -82,13 +84,15 @@ export function PointCutHistory({
           />
         </div>
         {/* UX-01: the frequent task is one tap away and says how much is pending before opening it. */}
-        <Button variant={pendingOnly ? "primary" : "secondary"} aria-pressed={pendingOnly} onClick={() => onPendingOnlyChange(!pendingOnly)}>
-          Por cobrar ({pendingCount})
-        </Button>
+        {status === "todos" && (
+          <Button variant={pendingOnly ? "primary" : "secondary"} aria-pressed={pendingOnly} onClick={() => onPendingOnlyChange(!pendingOnly)}>
+            Por cobrar ({pendingCount})
+          </Button>
+        )}
         <CheckboxField label="Mostrar anulados y reemplazados" checked={includeArchived} onChange={onIncludeArchivedChange} />
       </div>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
-        <TextField label="Buscar por fecha o pieza" value={query} onChange={(event) => onQueryChange(event.target.value)} />
+        <TextField label="Buscar por fecha, pieza o estado" value={query} onChange={(event) => onQueryChange(event.target.value)} />
         <div className="sm:w-56">
           <SelectField
             label="Estado del corte"
@@ -129,9 +133,12 @@ export function PointCutHistory({
               const soldHere = markLabel ? soldHereOf?.(corte) ?? 0 : 0;
               const marked = soldHere > 0;
               // UX-01: «cobrado» already says it in the chip — never repeated under the row.
-              const reason = undo.canUndo
-                ? null
-                : `${undo.reasons[0] ?? ""}${corte.status === "cobrado" ? " Para corregirlo, pide el ajuste desde el cierre de su mes." : ""}${corte.status === "anulado" && motiveOf(corte) ? ` Motivo: ${motiveOf(corte)}` : ""}`;
+              const closeReason = undo.reasons.find((item) => item.includes("cierre autorizado"));
+              const reason = closeReason && corte.status !== "cobrado"
+                ? closeReason
+                : corte.status === "cobrado" || undo.canUndo
+                  ? null
+                  : `${undo.reasons[0] ?? ""}${corte.status === "anulado" && motiveOf(corte) ? ` Motivo: ${motiveOf(corte)}` : ""}`;
               // A corte with an explanation takes two rows that read as one: its
               // cells, then the reason across the full width. (A spanning cell
               // inside the same row widens the table instead of wrapping under it.)
@@ -165,13 +172,14 @@ export function PointCutHistory({
                   >
                     {/* Reading order = column order. On a phone the net joins the date on the first line. */}
                     <td role="cell" className="order-1 whitespace-nowrap text-on-surface xl:order-none xl:py-2 xl:pr-3 xl:align-middle">
-                      {formatDate(corte.effectiveDate ?? "")}
+                      <span className="font-medium">{referenceOf(corte)}</span> · {formatDate(corte.effectiveDate ?? "")}
                     </td>
                     <td role="cell" className="order-2 xl:order-none xl:px-3 xl:py-2 xl:align-middle">
                       <Badge tone={CORTE_STATUS_TONE[corte.status ?? ""] ?? "neutral"}>{statusLabel(corte)}</Badge>
                     </td>
                     <td role="cell" className="order-5 text-on-surface-soft xl:order-none xl:px-3 xl:py-2 xl:align-middle">
-                      {cortePieceSummary(corte)}
+                      <span>{cortePieceSummary(corte)}</span>
+                      {piecesOf(corte) ? <span> · {piecesOf(corte)}</span> : null}
                     </td>
                     <td role="cell" className="order-6 whitespace-nowrap text-on-surface-soft xl:order-none xl:px-3 xl:py-2 xl:text-right xl:align-middle">
                       {totals ? <><span className="xl:sr-only">Venta </span><Money exact amount={pesos(totals.grossSaleCents)} /></> : NO_AMOUNT}
@@ -218,7 +226,7 @@ export function PointCutHistory({
           </tbody>
         </table>
       )}
-      {totalCount > visibleCount && <Button size="sm" variant="ghost" className="w-full" onClick={onLoadMore}>Cargar más ({totalCount - visibleCount} restantes)</Button>}
+      {totalCount > visibleCount && <Button size="sm" variant="ghost" className="w-full" onClick={() => onLoadMore(40)}>Cargar más ({totalCount - visibleCount} restantes)</Button>}
     </div>
   );
 }

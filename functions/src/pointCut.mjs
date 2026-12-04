@@ -89,7 +89,7 @@ function cutIntentPayload({ effectiveDate, commissionRate, commissionRateDecimal
 }
 
 function savedCutIntentPayload(saved) {
-  return saved.get("intentPayload") ?? cutIntentPayload({
+  const payload = saved.get("intentPayload") ?? cutIntentPayload({
     effectiveDate: saved.get("effectiveDate"),
     commissionRate: saved.get("commissionRate"),
     commissionRateDecimal: saved.get("commissionRateDecimal"),
@@ -99,6 +99,16 @@ function savedCutIntentPayload(saved) {
     expectedSaleAllocations: saved.get("saleAllocations") ?? [],
     expectedWriteOffAllocations: saved.get("writeOffAllocations") ?? [],
   });
+  return normalizeCutIntentPayload(payload);
+}
+
+// Old cuts persisted the same intent before commissionRateDecimal existed.
+// Normalize that one absent field so an identical retry stays idempotent.
+function normalizeCutIntentPayload(payload) {
+  const value = JSON.parse(payload);
+  if (Object.hasOwn(value, "commissionRateDecimal")) return payload;
+  const { effectiveDate, commissionRate, ...rest } = value;
+  return JSON.stringify({ effectiveDate, commissionRate, commissionRateDecimal: "", ...rest });
 }
 
 function validateLines(lines, writeOffs) {
@@ -509,13 +519,20 @@ function annulIntentPayload(corteId, motive) {
   return JSON.stringify({ corteId, motive: motive.trim() });
 }
 
-function correctionIntentPayload(corteId, lines, writeOffs, motive) {
-  return JSON.stringify({
+function correctionIntentPayload(corteId, lines, writeOffs, motive, observations, commissionRate, commissionRateDecimal) {
+  const payload = {
     corteId,
     lines: lines.map((line) => [line.productId, line.variantId ?? "", line.markedPriceCents, line.soldQty]),
     writeOffs: writeOffs.map((line) => [line.productId, line.variantId ?? "", line.qty, line.reason]),
     motive: motive.trim(),
-  });
+  };
+  const note = typeof observations === "string" ? observations.trim() : "";
+  if (note) payload.observations = note;
+  if (commissionRate !== undefined) {
+    payload.commissionRate = commissionRate;
+    payload.commissionRateDecimal = commissionRateDecimal ?? "";
+  }
+  return JSON.stringify(payload);
 }
 
 function assertSamePayload(saved, intentPayload) {
@@ -672,7 +689,7 @@ function cutChain(corteId, cut, operationsById) {
  * of a corte is editable — never the point's current suggestion); no other
  * monetary rule changes. Supports reducing an earlier cut while retaining its
  * lots. The cut must be unpaid and its month open. Idempotent per intentId.
- * data: { storeId, pointId, corteId, intentId, motive,
+ * data: { storeId, pointId, corteId, intentId, motive, observations?,
  *         commissionRate?, commissionRateDecimal?,
  *         lines: [{productId, variantId?, markedPriceCents, soldQty}],
  *         writeOffs: [{productId, variantId?, qty, reason}] }
@@ -680,7 +697,7 @@ function cutChain(corteId, cut, operationsById) {
 export const correctPointCut = onCall(
   { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
   async (req) => {
-    const { storeId, pointId, corteId, intentId, motive } = req.data ?? {};
+    const { storeId, pointId, corteId, intentId, motive, observations } = req.data ?? {};
     const lines = Array.isArray(req.data?.lines) ? req.data.lines : [];
     const writeOffs = Array.isArray(req.data?.writeOffs) ? req.data.writeOffs : [];
     if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
@@ -688,6 +705,9 @@ export const correctPointCut = onCall(
     if (typeof corteId !== "string" || !corteId) throw new HttpsError("invalid-argument", "Falta el corte.");
     if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
     if (typeof motive !== "string" || !motive.trim()) throw new HttpsError("invalid-argument", "La corrección necesita su motivo.");
+    if (observations !== undefined && (typeof observations !== "string" || observations.length > 500)) {
+      throw new HttpsError("invalid-argument", "Las observaciones admiten hasta 500 caracteres.");
+    }
     if (lines.length === 0 && writeOffs.length === 0) {
       throw new HttpsError("invalid-argument", "El corte no tiene ventas ni bajas.");
     }
@@ -696,7 +716,7 @@ export const correctPointCut = onCall(
     const db = getFirestore();
     const corrOpId = `corr_${intentId}`;
     const newCorteId = `corte_corr_${intentId}`;
-    const corrPayload = correctionIntentPayload(corteId, lines, writeOffs, motive);
+    const corrPayload = correctionIntentPayload(corteId, lines, writeOffs, motive, observations, req.data.commissionRate, req.data.commissionRateDecimal);
     return db.runTransaction(async (tx) => {
       await requireOperator(tx, db, storeId, req.auth);
       // Idempotency first: this exact intent already landed → nothing to do.
@@ -812,6 +832,7 @@ export const correctPointCut = onCall(
         effectiveDate: corteSnap.get("effectiveDate"),
         commissionRate,
         ...(commissionRateDecimal === undefined ? {} : { commissionRateDecimal }),
+        ...(typeof observations === "string" && observations.trim() ? { observations: observations.trim() } : {}),
         lines,
         writeOffs,
         saleAllocations: plan.saleAllocations,

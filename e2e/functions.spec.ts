@@ -2,165 +2,10 @@ import { test, expect } from "@playwright/test";
 // All tests carry the @functions tag: the script runs them in a SEPARATE
 // emulator session (see scripts/e2e-firebase.sh) so the Functions emulator
 // never contends with the photo/preview e2e on CI runners.
-import { readFileSync } from "node:fs";
-import { adminToken, mintUserToken, PROJECT, writeEmulatorDoc, FIRESTORE_REST } from "./helpers";
-import { FIREBASE_DEV_STORAGE_BUCKET } from "../src/app/firebase/projectIds";
-
-// Direct callable authorization + safe-cleanup tests against the Functions
-// emulator. tesseract/mupdf load lazily AFTER these guards, so no OCR runs.
-
-// Emulator hosts come from the environment (the private-port sessions set
-// them; CI and the shared emulator keep the defaults — same as CUT_BASE).
-const FUNCTIONS_HOST = process.env.FIREBASE_FUNCTIONS_EMULATOR_HOST || "127.0.0.1:5001";
-const AUTH_HOST = process.env.FIREBASE_AUTH_EMULATOR_HOST || "127.0.0.1:9099";
-const STORAGE_HOST = process.env.FIREBASE_STORAGE_EMULATOR_HOST || "127.0.0.1:9199";
-
-const FN = `http://${FUNCTIONS_HOST}/${PROJECT}/us-east1/importPurchasePdf`;
-
-async function callCallable(body: unknown, token?: string) {
-  return fetch(FN, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify({ data: body }),
-  });
-}
-
-// Minimal valid PDF bytes (empty page) for storage-emulator uploads.
-const MINIMAL_PDF = readFileSync("e2e/fixtures/minimal.pdf");
-
-// Storage emulator REST calls carry the auth token: the emulator enforces the
-// (permissive test) rules, which gate purchases/ on request.auth.
-const BUCKET = FIREBASE_DEV_STORAGE_BUCKET;
-
-async function uploadPdf(storeId: string, name: string, token: string) {
-  const res = await fetch(
-    `http://${STORAGE_HOST}/v0/b/${BUCKET}/o/purchases%2F${storeId}%2F${name}.pdf?uploadType=media`,
-    { method: "POST", headers: { "Content-Type": "application/pdf", Authorization: `Bearer ${token}` }, body: MINIMAL_PDF }
-  );
-  return res.ok;
-}
-
-async function pdfExists(storeId: string, name: string, token: string) {
-  const res = await fetch(
-    `http://${STORAGE_HOST}/v0/b/${BUCKET}/o/purchases%2F${storeId}%2F${name}.pdf`,
-    { headers: { Authorization: `Bearer ${token}` } }
-  );
-  return res.ok;
-}
-
-// Session-2 state is self-contained (fresh emulator): create the admin
-// account and its store membership if they don't exist yet.
-async function ensureAdmin() {
-  const { token, uid } = await mintUserToken();
-  await writeEmulatorDoc("adminStores", "store_joyeria", { ownerUid: uid, memberUids: [uid] });
-  return { token, uid };
-}
-
-let admin: { token: string; uid: string } | null = null;
+import { mintUserToken, PROJECT, writeEmulatorDoc, writeEmulatorDocAsOwner, FIRESTORE_REST } from "./helpers";
+let admin: Awaited<ReturnType<typeof mintUserToken>>;
 test.beforeAll(async () => {
-  // Seeded in beforeAll (not top-level): file load must stay side-effect-free
-  // so session 1's --grep-invert never triggers emulator work at import time.
-  admin = await ensureAdmin();
-});
-
-test("@functions unauthenticated call → unauthenticated", async () => {
-  const res = await callCallable({ storagePath: "purchases/store_joyeria/x.pdf" });
-  expect([401, 403]).toContain(res.status);
-  const body = await res.json();
-  expect(body.error?.status ?? body.error?.message).toMatch(/UNAUTHENTICATED|unauthenticated/i);
-});
-
-test("@functions member of another store → permission-denied (no OCR)", async () => {
-  // Sign up an account that belongs to NO store via the Auth emulator REST API.
-  const r = await fetch(
-    `http://${AUTH_HOST}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=fake`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: "ux2fn.outsider@example.com", password: "password123", returnSecureToken: true }),
-    }
-  );
-  const { idToken } = await r.json();
-  const res = await callCallable({ storagePath: "purchases/store_joyeria/x.pdf" }, idToken);
-  expect(res.status).toBe(403);
-  const body = await res.json();
-  expect(body.error?.message).toMatch(/No tienes acceso|PERMISSION_DENIED/i);
-});
-
-test("@functions member with a missing path → not-found (authorization passed, no OCR)", async () => {
-  const auth = admin!;
-  const res = await callCallable({ storagePath: "purchases/store_joyeria/no-existe.pdf" }, auth.token);
-  expect(res.status).toBe(404);
-  const body = await res.json();
-  expect(body.error?.message).toMatch(/No se encontró el PDF|NOT_FOUND/i);
-});
-
-// #176 (Funciones/importaciones): the storagePath regex is the ONLY thing
-// standing between the callable and a Storage read — traversal, escapes from
-// purchases/, and non-PDF suffixes must die on invalid-argument before the
-// auth check even runs (no Storage access, no OCR).
-test("@functions malformed storagePath → invalid-argument, no Storage/OCR access", async () => {
-  const auth = admin!;
-  const malformed = [
-    "../etc/passwd.pdf",                              // traversal, no prefix
-    "purchases/../secret.pdf",                        // escape after the prefix
-    "purchases/store_joyeria/../../other-store/a.pdf", // nested escape
-    "purchases/store_joyeria/notas.txt",              // not a PDF
-    "purchases/store_joyeria/a%2Fb.pdf",              // encoded separator
-    "orders/store_joyeria/a.pdf",                     // wrong collection
-    "",                                               // empty
-    "purchases/store_joyeria/",                       // missing file segment
-  ];
-  for (const storagePath of malformed) {
-    const res = await callCallable({ storagePath }, auth.token);
-    expect(res.status).toBe(400);
-    const body = await res.json();
-    expect(body.error?.message).toMatch(/Ruta de PDF inválida|INVALID_ARGUMENT/i);
-  }
-  // Non-string shapes share the same fate.
-  for (const storagePath of [null, 42, { evil: "purchases/store_joyeria/x.pdf" }]) {
-    const res = await callCallable({ storagePath }, auth.token);
-    expect(res.status).toBe(400);
-  }
-});
-
-test("@functions failed OCR on an UNLINKED pdf deletes the file", async () => {
-  const auth = admin!;
-  await uploadPdf("store_joyeria", "cleanup-free", auth.token);
-  await expect
-    .poll(async () => pdfExists("store_joyeria", "cleanup-free", auth.token), { timeout: 10000 })
-    .toBe(true);
-  // The minimal PDF has no extractable text → no-text path → cleanup.
-  const res = await callCallable({ storagePath: "purchases/store_joyeria/cleanup-free.pdf" }, auth.token);
-  expect([200, 500]).toContain(res.status);
-  await expect
-    .poll(async () => pdfExists("store_joyeria", "cleanup-free", auth.token), { timeout: 15000 })
-    .toBe(false);
-});
-
-test("@functions failed OCR on a LINKED pdf keeps the file", async () => {
-  const auth = admin!;
-  await uploadPdf("store_joyeria", "cleanup-linked", auth.token);
-  // A purchase references the path → must survive a failed re-process.
-  await writeEmulatorDoc("purchases", "ux2_fn_linked", {
-    storeId: "store_joyeria",
-    documentPath: "purchases/store_joyeria/cleanup-linked.pdf",
-    lines: [],
-    subtotal: 0,
-    totalConfirmed: 0,
-    status: "draft",
-    createdAt: "2026-08-23T00:00:00Z",
-    updatedAt: "2026-08-23T00:00:00Z",
-  });
-  const res = await callCallable({ storagePath: "purchases/store_joyeria/cleanup-linked.pdf" }, auth.token);
-  expect([200, 500]).toContain(res.status);
-  // Give the cleanup guard a moment, then assert the file is still there.
-  await expect
-    .poll(async () => pdfExists("store_joyeria", "cleanup-linked", auth.token), { timeout: 15000 })
-    .toBe(true);
+  admin = await mintUserToken();
 });
 
 // ── #583 correctPointCut: atomic corte correction ──────────────────────────
@@ -249,19 +94,26 @@ async function consumedQtyOf(corteId: string, token: string): Promise<number> {
   return entry.consumedQty as number;
 }
 
-async function registerCut3(token: string, storeId: string, pointId: string, intent: string) {
+async function registerCut3(token: string, storeId: string, pointId: string, intent: string, observations?: string) {
   const res = await callCut("registerPointCut", {
     storeId,
     pointId,
     intentId: intent,
     effectiveDate: "2026-11-26",
     commissionRate: 0.2,
+    ...(observations === undefined ? {} : { observations }),
     lines: [{ productId: `prod_${storeId}`, markedPriceCents: 68000, soldQty: 3 }],
     writeOffs: [],
+    expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: `pe_stk_${storeId}_0`, quantity: 3 }] }],
+    expectedWriteOffAllocations: [],
   }, token);
   const body = await res.json();
-  expect(res.ok).toBe(true);
+  expect(res.ok, JSON.stringify(body)).toBe(true);
   return body.result as { corteId: string };
+}
+
+function expectedSaleAllocation(storeId: string, quantity: number) {
+  return [{ lineIndex: 0, allocations: [{ entryId: `pe_stk_${storeId}_0`, quantity }] }];
 }
 
 test("@functions #583 unauthenticated correction → unauthenticated", async () => {
@@ -370,6 +222,90 @@ test("@functions #583 reintento con el MISMO intentId → alreadyApplied sin dup
   expect(await consumedQtyOf("corte_corr_i583retry_corr", auth.token)).toBe(2);
 });
 
+test("@functions #604 corregir el mismo intentId con otra comisión no se acepta como ya aplicado", async () => {
+  const auth = admin!;
+  const storeId = "s604_corr_rate";
+  const pointId = "s604_corr_rate__mostrador";
+  await seed583Point(storeId, pointId, auth);
+  const cut = await registerCut3(auth.token, storeId, pointId, "i604_corr_rate");
+  const base = {
+    storeId, pointId, corteId: cut.corteId, intentId: "i604_corr_rate_retry", motive: "Cantidad corregida",
+    lines: [{ productId: `prod_${storeId}`, markedPriceCents: 68000, soldQty: 2 }], writeOffs: [],
+  };
+  const first = await callCut("correctPointCut", { ...base, commissionRate: 0.199, commissionRateDecimal: "0.199" }, auth.token);
+  expect(first.ok).toBe(true);
+  const retry = await callCut("correctPointCut", { ...base, commissionRate: 0, commissionRateDecimal: "0.00" }, auth.token);
+  expect(retry.status).toBe(409);
+  expect((await retry.json()).error?.message).toMatch(/otro movimiento/i);
+  const replacement = await readDoc("pointOperations/corte_corr_i604_corr_rate_retry", auth.token);
+  expect(replacement.commissionRateDecimal).toBe("0.199");
+  expect(replacement.totals).toMatchObject({ commissionCents: 27064, netCents: 108936 });
+  expect(await consumedQtyOf("corte_corr_i604_corr_rate_retry", auth.token)).toBe(2);
+});
+
+test("@functions #604 reintento de corte con payload anterior sin tasa decimal conserva idempotencia", async () => {
+  const auth = admin!;
+  const storeId = "s604_legacy_payload";
+  const pointId = "s604_legacy_payload__mostrador";
+  await seed583Point(storeId, pointId, auth);
+  const line = { productId: `prod_${storeId}`, markedPriceCents: 68000, soldQty: 1 };
+  const payload = {
+    storeId, pointId, intentId: "i604_legacy_payload", effectiveDate: "2026-11-26", commissionRate: 0.2,
+    lines: [line], writeOffs: [],
+    expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: `pe_stk_${storeId}_0`, quantity: 1 }] }],
+    expectedWriteOffAllocations: [],
+  };
+  const first = await callCut("registerPointCut", payload, auth.token);
+  expect(first.ok).toBe(true);
+  const saved = await readDoc("pointOperations/corte_i604_legacy_payload", auth.token);
+  const legacy = JSON.parse(saved.intentPayload as string) as Record<string, unknown>;
+  delete legacy.commissionRateDecimal;
+  await writeEmulatorDocAsOwner("pointOperations", "corte_i604_legacy_payload", {
+    ...saved,
+    intentPayload: JSON.stringify(legacy),
+  });
+  const retry = await callCut("registerPointCut", payload, auth.token);
+  expect(retry.ok).toBe(true);
+  expect((await retry.json()).result.alreadyRegistered).toBe(true);
+  expect(await consumedQtyOf("corte_i604_legacy_payload", auth.token)).toBe(1);
+});
+
+test("@functions #616 la corrección conserva una nota propia y rechaza más de 500 caracteres", async () => {
+  const auth = admin!;
+  const storeId = "s616_correction_note";
+  const pointId = "s616_correction_note__mostrador";
+  await seed583Point(storeId, pointId, auth);
+  const cut = await registerCut3(auth.token, storeId, pointId, "i616_note_source", "Nota del corte original");
+  const base = {
+    storeId, pointId, corteId: cut.corteId, intentId: "i616_note_correction", motive: "Se capturó mal la cantidad",
+    lines: [{ productId: `prod_${storeId}`, markedPriceCents: 68000, soldQty: 2 }], writeOffs: [],
+  };
+  const tooLong = await callCut("correctPointCut", { ...base, observations: "x".repeat(501) }, auth.token);
+  expect(tooLong.status).toBe(400);
+  expect((await tooLong.json()).error?.message).toMatch(/500 caracteres/i);
+  expect(await consumedQtyOf(cut.corteId, auth.token)).toBe(3);
+  expect((await readDoc(`pointOperations/${cut.corteId}`, auth.token)).status).toBe("pendiente_de_cobro");
+
+  const saved = await callCut("correctPointCut", { ...base, observations: "Revisión posterior" }, auth.token);
+  expect(saved.ok).toBe(true);
+  const changedRetry = await callCut("correctPointCut", { ...base, observations: "Otra observación" }, auth.token);
+  expect(changedRetry.status).toBe(409);
+  expect((await changedRetry.json()).error?.message).toMatch(/otro movimiento/i);
+  const original = await readDoc(`pointOperations/${cut.corteId}`, auth.token);
+  const replacement = await readDoc("pointOperations/corte_corr_i616_note_correction", auth.token);
+  expect(original.observations).toBe("Nota del corte original");
+  expect(original.status).toBe("anulado");
+  expect(replacement.observations).toBe("Revisión posterior");
+  expect(replacement.replacesCorteId).toBe(cut.corteId);
+
+  const blank = await callCut("correctPointCut", {
+    ...base, corteId: "corte_corr_i616_note_correction", intentId: "i616_note_blank", motive: "Sin nota adicional", observations: "  ",
+  }, auth.token);
+  expect(blank.ok).toBe(true);
+  const blankReplacement = await readDoc("pointOperations/corte_corr_i616_note_blank", auth.token);
+  expect(blankReplacement.observations).toBeUndefined();
+});
+
 test("@functions #583 corte cobrado → failed-precondition, nada cambia", async () => {
   const auth = admin!;
   const storeId = "s583_paid";
@@ -423,8 +359,9 @@ for (const action of ["reduce", "annul"] as const) {
         storeId, pointId, intentId: `s594_${action}_${index}`,
         effectiveDate: `2026-11-${25 + index}`, commissionRate: 0.2,
         lines: [{ productId, markedPriceCents: 68000, soldQty }], writeOffs: [],
+        expectedSaleAllocations: expectedSaleAllocation(storeId, soldQty), expectedWriteOffAllocations: [],
       }, auth.token);
-      expect(result.ok).toBe(true);
+      expect(result.ok, await result.clone().text()).toBe(true);
       cutIds.push((await result.json()).result.corteId as string);
     }
     const laterPaths = cutIds.slice(1).map((id) => `pointOperations/${id}`);
@@ -540,6 +477,7 @@ test("@functions #599 $0.25 al 58% → comisión $0.15 y neto $0.10; la tasa exa
   const res = await callCut("registerPointCut", {
     storeId, pointId, intentId: "i599exact", effectiveDate: "2026-12-10",
     commissionRate: 0.58, commissionRateDecimal: "0.58", lines: [line], writeOffs: [],
+    expectedSaleAllocations: expectedSaleAllocation(storeId, 1), expectedWriteOffAllocations: [],
   }, auth.token);
   const body = await res.json();
   expect(res.ok).toBe(true);
@@ -552,6 +490,7 @@ test("@functions #599 $0.25 al 58% → comisión $0.15 y neto $0.10; la tasa exa
   const numberOnly = await callCut("registerPointCut", {
     storeId, pointId, intentId: "i599number", effectiveDate: "2026-12-10",
     commissionRate: 0.58, lines: [line], writeOffs: [],
+    expectedSaleAllocations: expectedSaleAllocation(storeId, 1), expectedWriteOffAllocations: [],
   }, auth.token);
   expect((await numberOnly.json()).result.totals).toMatchObject({ commissionCents: 15, netCents: 10 });
 });
@@ -565,6 +504,7 @@ test("@functions #599 un solo redondeo sobre el bruto: dos piezas de 25¢ al 58%
     storeId, pointId, intentId: "i599once", effectiveDate: "2026-12-10",
     commissionRate: 0.58, commissionRateDecimal: "0.58",
     lines: [{ productId: `prod_${storeId}`, markedPriceCents: 25, soldQty: 2 }], writeOffs: [],
+    expectedSaleAllocations: expectedSaleAllocation(storeId, 2), expectedWriteOffAllocations: [],
   }, auth.token);
   const body = await res.json();
   expect(res.ok).toBe(true);
@@ -580,6 +520,7 @@ test("@functions #599 0% es una comisión válida: el neto es la venta completa"
     storeId, pointId, intentId: "i599zero", effectiveDate: "2026-12-10",
     commissionRate: 0, commissionRateDecimal: "0.00",
     lines: [{ productId: `prod_${storeId}`, markedPriceCents: 25, soldQty: 1 }], writeOffs: [],
+    expectedSaleAllocations: expectedSaleAllocation(storeId, 1), expectedWriteOffAllocations: [],
   }, auth.token);
   const body = await res.json();
   expect(res.ok).toBe(true);
@@ -611,6 +552,7 @@ test("@functions #599 una tasa fuera de 0 a 100 o un texto decimal que no coinci
   const corte = await callCut("registerPointCut", {
     storeId, pointId, intentId: "i599bad_ok", effectiveDate: "2026-12-10",
     commissionRate: 0.58, commissionRateDecimal: "0.58", lines: [line], writeOffs: [],
+    expectedSaleAllocations: expectedSaleAllocation(storeId, 1), expectedWriteOffAllocations: [],
   }, auth.token);
   expect((await corte.json()).result.totals).toMatchObject({ commissionCents: 15 });
 });

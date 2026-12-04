@@ -54,6 +54,7 @@ export function PointCutDetailDialog({ corte, statusLabel, entryById, payments, 
       {corte && detail && (
         <div className="space-y-3">
           <p>{formatDate(corte.effectiveDate ?? "")} · {statusLabel}</p>
+          <p><span className="font-semibold">Observaciones:</span> {corte.observations?.trim() || "Sin observaciones."}</p>
           <ul className="space-y-2">
             {detail.sold.map((piece) => (
               <li key={piece.key} className="border-b border-rule pb-2">
@@ -107,7 +108,7 @@ export function PointCutDetailDialog({ corte, statusLabel, entryById, payments, 
               {payment.amountCents === undefined ? "Importe no guardado" : formatMoneyExact(pesos(payment.amountCents))}
             </p>
           ))}
-          {undoMotive && <p>{undoMotive}</p>}
+          {undoMotive && <p><span className="font-semibold">Motivo del cambio:</span> {undoMotive}</p>}
         </div>
       )}
     </Dialog>

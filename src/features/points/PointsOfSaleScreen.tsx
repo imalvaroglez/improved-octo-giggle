@@ -139,6 +139,7 @@ type OperationAttempt = {
   selection?: PointSelection;
   cutDate?: string;
   commissionPct?: string;
+  commissionTouched?: boolean;
   observations?: string;
   previousOperation?: { id: string; units: number };
   reconciliationRequired?: true;
@@ -327,6 +328,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [cutObservations, setCutObservations] = useState("");
   const [cutDate, setCutDate] = useState(todayIso());
   const [commissionPct, setCommissionPct] = useState<string>("");
+  const [commissionTouched, setCommissionTouched] = useState(false);
   const [payingCorte, setPayingCorte] = useState<string | null>(null);
   // #524/#569 manual movements: warehouse → point (stocking) lives in
   // StockPointDialog; point → warehouse (retreat) stays here.
@@ -361,6 +363,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // field (a stored 19.899999…% shows as 19.9%, which is another exact value).
   const [correctRateTouched, setCorrectRateTouched] = useState(false);
   const [correctMotive, setCorrectMotive] = useState("");
+  const [correctObservations, setCorrectObservations] = useState("");
   const [correctError, setCorrectError] = useState<string | null>(null);
   const [correctIntentId, setCorrectIntentId] = useState("");
   const [payDate, setPayDate] = useState(todayIso());
@@ -438,9 +441,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const commission = readCommission(commissionPct);
   const commissionInvalid = commission.kind === "invalid";
   // A typed text that is not a rate leaves NO rate: the cut cannot fall back to the suggestion.
+  const savedSuggestedRate = openPoint?.commissionRate === undefined
+    ? commissionFromPercent(suggestedCommission)
+    : (() => {
+        const stored = storedCommissionRate(openPoint);
+        return stored === null ? null : { rate: Number(stored), decimal: String(stored) };
+      })();
   const cutRate = commission.kind === "invalid"
     ? null
-    : commissionFromPercent(commission.kind === "rate" ? commissionPct : suggestedCommission);
+    : commission.kind === "rate" && commissionTouched ? commissionFromPercent(commissionPct) : savedSuggestedRate;
 
   const cutLines = useMemo(() => (selection?.lines ?? []).map(({ quantity, ...line }) => ({
     ...line, soldQty: quantity,
@@ -449,10 +458,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // is not a rate leaves NO rate for the cut, so nothing can be confirmed with
   // it (#598); the summary keeps the figures that do not depend on the rate and
   // dashes the rest, computed on the suggestion only to hold the layout.
-  const summaryRate = cutRate ?? commissionFromPercent(suggestedCommission);
-  const cutPlan = useMemo(() => cutOpen && summaryRate
-    ? planCorte(confirmEntries, cutLines, selection?.writeOffs ?? [], summaryRate.decimal, cutDate)
-    : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, confirmEntries, summaryRate?.decimal]);
+  const summaryRate = cutRate ?? savedSuggestedRate;
 
   // The point's price level drives every suggested label price (#569: the
   // stocking dialog resolves each variant's own/shared price with it).
@@ -714,7 +720,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     return () => {
       alive = false;
     };
-  }, [openPoint, storeId]);
+  }, [openPoint?.id, storeId]);
   // The same shell stays mounted when the browser changes the point route.
   useEffect(() => {
     setEditingPoint(null);
@@ -736,6 +742,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setPointTab("mercancia");
     setCutOpen(false);
     setCommissionPct("");
+    setCommissionTouched(false);
     setStocking(false);
     setWithdrawing(false);
     setPickingOrder(false);
@@ -769,7 +776,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }, [openPointId]);
   // #594: a refusal stays until the operator edits the capture again.
   useEffect(() => { setAnnulError(null); }, [annulMotive]);
-  useEffect(() => { setCorrectError(null); }, [correctQtyByRow, correctBajas, correctMotive]);
+  useEffect(() => { setCorrectError(null); }, [correctQtyByRow, correctBajas, correctMotive, correctObservations]);
 
   const annulTarget = pointOperations.find((op) => op.id === annulling) ?? null;
   const annulEligibility = annulTarget ? corteUndoImpediments(annulTarget, pointOperations, sealedPeriods) : null;
@@ -923,9 +930,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // open. Only an attempt with an unknown outcome keeps its original snapshot
   // so retrying the same intent remains idempotent.
   const cutValidationEntries = cutAttempt?.snapshot ? confirmEntries : pointEntries;
-  const cutPlan = useMemo(() => cutOpen
-    ? planCorte(cutValidationEntries, cutLines, selection?.writeOffs ?? [], effectiveCommission, cutDate)
-    : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, cutValidationEntries, effectiveCommission]);
+  const cutPlan = useMemo(() => cutOpen && summaryRate
+    ? planCorte(cutValidationEntries, cutLines, selection?.writeOffs ?? [], summaryRate.decimal, cutDate)
+    : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, cutValidationEntries, summaryRate?.decimal]);
   const withdrawal = useMemo(() => (withdrawing ? selection?.dimensions ?? [] : []).map((dimension) => {
     const withdrawalEntries = withdrawAttempt?.snapshot ? confirmEntries : pointEntries;
     const entries = withdrawalEntries.filter((entry) =>
@@ -1051,7 +1058,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setSelection(cutAttempt.selection ?? null);
     setConfirmEntries(cutAttempt.snapshot ?? pointEntries);
     if (cutAttempt.cutDate !== undefined) setCutDate(cutAttempt.cutDate);
-    if (cutAttempt.commissionPct !== undefined) setCommissionPct(cutAttempt.commissionPct);
+    if (cutAttempt.commissionPct !== undefined) {
+      setCommissionPct(cutAttempt.commissionPct);
+      setCommissionTouched(cutAttempt.commissionTouched === true);
+    }
     if (cutAttempt.observations !== undefined) setCutObservations(cutAttempt.observations);
     setCutError(null);
     setCutOpen(true);
@@ -1160,6 +1170,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCutOpen(false);
       setSelectionClearSignal((counter) => counter + 1);
       setCommissionPct("");
+      setCommissionTouched(false);
       setCutDate(todayIso());
       setCutObservations("");
       clearParkedAttempt(openPoint.id, "cut");
@@ -1302,6 +1313,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setCorrectRateTouched(false);
     setCorrectQuery("");
     setCorrectMotive("");
+    setCorrectObservations("");
     setCorrectIntentId(uid());
     setCorrectError(null);
     setCorrecting(corte.id);
@@ -1340,6 +1352,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         corteId: correctTarget.id,
         intentId: correctIntentId,
         motive: correctMotive.trim(),
+        ...(correctObservations.trim() ? { observations: correctObservations.trim() } : {}),
         // #599 (PO, 30 Nov): untouched → no rate travels, the callable keeps the
         // stored one the preview just read. Typed → the typed exact decimal.
         ...(correctRateChoice.applies === "edited"
@@ -1360,6 +1373,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCorrectQtyByRow({});
       setCorrectBajas([]);
       setCorrectMotive("");
+      setCorrectObservations("");
       setCorrectQuery("");
       setCorrectIntentId("");
     } catch (error) {
@@ -1634,6 +1648,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                           const nextCommission = suggestedCommission;
                           setCutDate(nextDate);
                           setCommissionPct(nextCommission);
+                          setCommissionTouched(false);
                           setCutObservations("");
                           // #605 (H1): a DISCARDED capture whose outcome is
                           // unknown does not mint a fresh intent — whatever
@@ -1643,8 +1658,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                           // second write. Its snapshot stays reviewable while
                           // the dialog previews the new capture.
                           setCutAttempt((attempt) => (attempt?.discarded
-                            ? { ...attempt, selection: selected, cutDate: nextDate, commissionPct: nextCommission, observations: "", detached: true, discarded: true }
-                            : { intentId: uid(), snapshot: null, selection: selected, cutDate: nextDate, commissionPct: nextCommission, observations: "" }));
+                            ? { ...attempt, selection: selected, cutDate: nextDate, commissionPct: nextCommission, commissionTouched: false, observations: "", detached: true, discarded: true }
+                            : { intentId: uid(), snapshot: null, selection: selected, cutDate: nextDate, commissionPct: nextCommission, commissionTouched: false, observations: "" }));
                         } else {
                           setCutAttempt((attempt) => attempt ? { ...attempt, selection: selected } : { intentId: uid(), snapshot: null, selection: selected });
                         }
@@ -1719,7 +1734,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   onStatusChange={(value) => { setCorteStatus(value); setCorteVisible(20); }}
                   totalCount={cortesNavegables.length}
                   visibleCount={Math.min(corteVisible, cortesNavegables.length)}
-                  onLoadMore={() => setCorteVisible((value) => value + 40)}
+                  onLoadMore={(increment) => setCorteVisible((value) => increment === 0 ? 20 : value + increment)}
+                  referenceOf={(corte) => corteReferenceById.get(corte.id) ?? "Corte"}
+                  piecesOf={(corte) => (corte.lines ?? []).filter((line) => line.soldQty > 0).map((line) => {
+                    const variant = line.variantId ? variantLabelOf(line.productId, line.variantId) : "";
+                    return `${line.soldQty} ${variant ? `${variant} · ` : ""}${productNameOf(line.productId)}`;
+                  }).join(", ")}
                 />
               ) : <EmptyState title="Todavía no hay cortes" subtitle="Los cortes registrados aparecerán aquí." />
 
@@ -2190,13 +2210,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   return row.label.toLowerCase().includes(needle) || row.entry.productName.toLowerCase().includes(needle);
                 })
                 .map((row, index) => (
-                  <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-on-surface">{row.label}</p>
-                      <p className="text-xs text-on-surface-soft">
-                        {reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} />
-                      </p>
-                    </div>
+                  <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-2 border-b border-rule pb-1 last:border-0 sm:grid-cols-[minmax(0,1fr)_7rem]">
+                    <PointRowIdentity
+                      name={row.entry.productName}
+                      variant={row.entry.variantColor ?? undefined}
+                      detail={<>{reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} /></>}
+                    />
 
                     <div className="w-28">
                       <TextField
@@ -2279,6 +2298,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               <p className="text-xs text-on-surface-soft">Para quitar todas las piezas de este corte usa «Anular corte».</p>
             )}
             <TextField
+              label="Observaciones de la corrección"
+              placeholder="Opcional · hasta 500 caracteres"
+              maxLength={500}
+              value={correctObservations}
+              onChange={(e) => setCorrectObservations(e.target.value)}
+            />
+            <TextField
               label="Motivo de la corrección"
               placeholder="p. ej. eran 2 piezas, no 3"
               value={correctMotive}
@@ -2348,6 +2374,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <Button
               disabled={
                 busy ||
+                cutAttempt?.reconciliationRequired === true ||
+                commissionInvalid ||
                 !cutRate ||
 
                 (!cutLines.length && !selection?.writeOffs?.length) ||
@@ -2419,7 +2447,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               onChange={(event) => {
                 const value = event.target.value;
                 setCommissionPct(value);
-                setCutAttempt((attempt) => attempt ? { ...attempt, commissionPct: value } : attempt);
+                setCommissionTouched(true);
+                setCutAttempt((attempt) => attempt ? { ...attempt, commissionPct: value, commissionTouched: true } : attempt);
+              }}
+              onInput={() => {
+                setCommissionTouched(true);
+                setCutAttempt((attempt) => attempt ? { ...attempt, commissionTouched: true } : attempt);
               }}
             />
           </div>
