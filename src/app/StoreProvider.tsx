@@ -52,6 +52,7 @@ import {
   savePointIdentityTrusted,
   type PointRename,
   registerPointCutTrusted,
+  managePointOperationIntentTrusted,
   registerPointCutPaymentTrusted,
   annulPointCutTrusted,
   correctPointCutTrusted,
@@ -62,7 +63,6 @@ import {
   withdrawExhibitorsTrusted,
   type StockPointLine,
   type StockPointResult,
-  type WithdrawLine,
   type WithdrawResult,
   type DeliverExhibitorLine,
   type DeliverExhibitorsResult,
@@ -484,6 +484,7 @@ type StoreContextValue = {
   /** #524: register a point's corte (sales + write-offs + confirmed
    * commission, effective date) through the trusted callable. */
   registerPointCut: (params: RegisterPointCutParams) => Promise<RegisterPointCutResult>;
+  managePointOperationIntent: (input: Parameters<typeof managePointOperationIntentTrusted>[0]) => ReturnType<typeof managePointOperationIntentTrusted>;
   /** #524: register a corte's full payment on its real date + method. */
   registerPointCutPayment: (params: RegisterPointCutPaymentParams) => Promise<RegisterPointCutPaymentResult>;
   /** #524: annul the latest unpaid corte (motive required). */
@@ -495,7 +496,7 @@ type StoreContextValue = {
    * confirmed by the operator); republishes public availability after. */
   stockPoint: (params: { storeId: string; pointId: string; physicalDate: string; intentId: string; lines: StockPointLine[] }) => Promise<StockPointResult>;
   /** #524: return sellable pieces from the point to their exact variant. */
-  withdrawFromPoint: (params: { storeId: string; pointId: string; intentId: string; lines: WithdrawLine[] }) => Promise<WithdrawResult>;
+  withdrawFromPoint: (params: Parameters<typeof withdrawFromPointTrusted>[0]) => Promise<WithdrawResult>;
   /** #524 Exhibidores: register one fixture delivery (rows of name + pieces
    * + optional unit cost; apertura flag) through the trusted callable. */
   deliverPointExhibitors: (params: {
@@ -1797,6 +1798,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     registerPointCut: async (params) => {
       requireAuthenticatedUser();
       return registerPointCutTrusted(params);
+    },
+    managePointOperationIntent: async (input) => {
+      requireAuthenticatedUser();
+      return managePointOperationIntentTrusted(input);
     },
     registerPointCutPayment: async (params) => {
       requireAuthenticatedUser();

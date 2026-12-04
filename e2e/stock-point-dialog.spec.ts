@@ -143,7 +143,7 @@ test.afterAll(async () => {
   sharedPage = null;
 });
 
-test("escritorio 1280: con la captura vacía los resultados usan todo el ancho y cada fila mantiene Cantidad|Precio|Agregar en una sola línea", async ({ sharedPage: page }) => {
+test("@functions escritorio 1280: con la captura vacía los resultados usan todo el ancho y cada fila mantiene Cantidad|Precio|Agregar en una sola línea", async ({ sharedPage: page }) => {
   await openDialogOnDesktop(page);
   // Fixture guard: the measurement is only meaningful with real rows on screen.
   expect((await resultRows(page)).length, "renglones visibles").toBeGreaterThanOrEqual(5);
@@ -162,7 +162,7 @@ test("escritorio 1280: con la captura vacía los resultados usan todo el ancho y
   expect(overflow, "sin scroll horizontal").toBeLessThanOrEqual(1);
 });
 
-test("escritorio 1280: al agregar, el resumen queda DEBAJO de los resultados sin partir la fila", async ({ sharedPage: page }) => {
+test("@functions escritorio 1280: al agregar, el resumen queda DEBAJO de los resultados sin partir la fila", async ({ sharedPage: page }) => {
   await openDialogOnDesktop(page);
   await page.getByLabel("Cantidad de Anillo de cobre martillado").fill("2");
   await page.getByRole("button", { name: "Agregar Anillo de cobre martillado" }).click();
@@ -186,7 +186,7 @@ test("escritorio 1280: al agregar, el resumen queda DEBAJO de los resultados sin
   expect(overflow, "sin scroll horizontal").toBeLessThanOrEqual(1);
 });
 
-test("móvil 390: variantes completas legibles y lote de dos variantes armado para una confirmación", async ({ browser }) => {
+test("@functions móvil 390: variantes completas legibles y lote de dos variantes armado para una confirmación", async ({ browser }) => {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await ctx.newPage();
   try {

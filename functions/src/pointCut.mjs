@@ -10,6 +10,8 @@
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { planCortePort, summarizeCutAllocations } from "./pointCutMath.mjs";
+import { ANNUL_FIXED_WRITES, CORRECTION_FIXED_WRITES, MAX_TRANSACTION_WRITES } from "./firestoreBudget.mjs";
+import { markPointOperationIntentRefused } from "./pointOperationIntents.mjs";
 
 // Mirrors firestore.rules isAllowlistedSuperAdmin (see applyCredit.mjs).
 const PLATFORM_ADMIN_EMAILS = new Set([
@@ -18,8 +20,9 @@ const PLATFORM_ADMIN_EMAILS = new Set([
 ]);
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const NO_WRITE_CODES = new Set(["failed-precondition", "invalid-argument", "permission-denied", "not-found", "unauthenticated", "aborted"]);
 
-async function requireOperator(db, storeId, auth) {
+async function requireOperator(tx, db, storeId, auth) {
   const uid = auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
   const email = String(auth?.token?.email ?? "").toLowerCase();
@@ -27,7 +30,9 @@ async function requireOperator(db, storeId, auth) {
   // the same condition firestore.rules demands from super_admin. An
   // unverified account claiming the address falls through to membership.
   if (PLATFORM_ADMIN_EMAILS.has(email) && auth?.token?.email_verified === true) return;
-  const snap = await db.collection("adminStores").doc(storeId).get();
+  // Keep authorization in the same transaction as the movement. A concurrent
+  // membership revocation then conflicts and retries against the new record.
+  const snap = await tx.get(db.collection("adminStores").doc(storeId));
   const members = snap.get("memberUids") ?? [];
   const owner = snap.get("ownerUid");
   if (!members.includes(uid) && owner !== uid) {
@@ -57,6 +62,45 @@ async function readPoint(tx, db, storeId, pointId) {
   return snap;
 }
 
+/** #598: the selection travels as the allocations the operator reviewed. A
+ * malformed expectation is refused as an argument, never compared as if it
+ * were one. */
+function validExpectedGroups(groups) {
+  return Array.isArray(groups) && groups.every((group) =>
+    Number.isSafeInteger(group?.lineIndex) && Array.isArray(group?.allocations) &&
+    group.allocations.every((allocation) =>
+      typeof allocation?.entryId === "string" && Number.isSafeInteger(allocation.quantity) && allocation.quantity > 0));
+}
+
+function cutIntentPayload({ effectiveDate, commissionRate, observations, lines, writeOffs, expectedSaleAllocations, expectedWriteOffAllocations }) {
+  const lineKey = (line) => [line.productId, line.variantId ?? "", line.markedPriceCents, line.soldQty];
+  const writeOffKey = (line) => [line.productId, line.variantId ?? "", line.qty, line.reason];
+  const allocationGroupsKey = (groups) => groups.map((group) => [
+    group.lineIndex, group.allocations.map(({ entryId, quantity }) => [entryId, quantity]),
+  ]);
+  return JSON.stringify({
+    effectiveDate,
+    commissionRate,
+    observations: observations?.trim() ?? "",
+    lines: lines.map(lineKey),
+    writeOffs: writeOffs.map(writeOffKey),
+    expectedSaleAllocations: allocationGroupsKey(expectedSaleAllocations),
+    expectedWriteOffAllocations: allocationGroupsKey(expectedWriteOffAllocations),
+  });
+}
+
+function savedCutIntentPayload(saved) {
+  return saved.get("intentPayload") ?? cutIntentPayload({
+    effectiveDate: saved.get("effectiveDate"),
+    commissionRate: saved.get("commissionRate"),
+    observations: saved.get("observations") ?? "",
+    lines: saved.get("lines") ?? [],
+    writeOffs: saved.get("writeOffs") ?? [],
+    expectedSaleAllocations: saved.get("saleAllocations") ?? [],
+    expectedWriteOffAllocations: saved.get("writeOffAllocations") ?? [],
+  });
+}
+
 function validateLines(lines, writeOffs) {
   for (const line of lines ?? []) {
     if (typeof line?.productId !== "string" || !line.productId) {
@@ -65,8 +109,8 @@ function validateLines(lines, writeOffs) {
     if (!Number.isSafeInteger(line.markedPriceCents) || line.markedPriceCents <= 0) {
       throw new HttpsError("invalid-argument", "Cada línea de venta necesita el precio marcado de las piezas vendidas.");
     }
-    if (!Number.isSafeInteger(line.soldQty) || line.soldQty < 0) {
-      throw new HttpsError("invalid-argument", "Las cantidades vendidas deben ser enteras no negativas.");
+    if (!Number.isSafeInteger(line.soldQty) || line.soldQty <= 0) {
+      throw new HttpsError("invalid-argument", "La cantidad vendida debe ser entera y mayor a cero.");
     }
   }
   for (const writeOff of writeOffs ?? []) {
@@ -78,6 +122,29 @@ function validateLines(lines, writeOffs) {
     }
     if (typeof writeOff.reason !== "string" || !writeOff.reason.trim()) {
       throw new HttpsError("invalid-argument", "Cada baja necesita su motivo.");
+    }
+  }
+}
+
+async function validateCutProducts(tx, db, storeId, lines, writeOffs) {
+  const requested = [...lines, ...writeOffs];
+  const ids = [...new Set(requested.map((line) => line.productId))];
+  const snaps = await Promise.all(ids.map((id) => tx.get(db.collection("products").doc(id))));
+  const products = new Map(ids.map((id, index) => [id, snaps[index]]));
+  for (const line of requested) {
+    const product = products.get(line.productId);
+    if (!product?.exists || product.get("storeId") !== storeId) {
+      throw new HttpsError("failed-precondition", "El producto del corte ya no pertenece a esta tienda.");
+    }
+    if (product.get("status") === "archived") {
+      throw new HttpsError("failed-precondition", "El producto está archivado y ya no se puede usar en este corte.");
+    }
+    const variants = Array.isArray(product.get("variants")) ? product.get("variants") : [];
+    if (variants.length > 0 && !line.variantId) {
+      throw new HttpsError("failed-precondition", "La línea necesita el color elegido del diseño.");
+    }
+    if (line.variantId && !variants.some((variant) => variant?.id === line.variantId)) {
+      throw new HttpsError("failed-precondition", "La variante elegida ya no existe en el diseño del producto.");
     }
   }
 }
@@ -114,7 +181,7 @@ function bumpPointCloseRevision(tx, db, storeId, date) {
 export const registerPointCut = onCall(
   { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
   async (req) => {
-    const { storeId, pointId, intentId, effectiveDate, commissionRate } = req.data ?? {};
+    const { storeId, pointId, intentId, effectiveDate, commissionRate, observations, expectedSaleAllocations, expectedWriteOffAllocations } = req.data ?? {};
     const lines = Array.isArray(req.data?.lines) ? req.data.lines : [];
     const writeOffs = Array.isArray(req.data?.writeOffs) ? req.data.writeOffs : [];
     if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
@@ -127,18 +194,37 @@ export const registerPointCut = onCall(
     if (lines.length === 0 && writeOffs.length === 0) {
       throw new HttpsError("invalid-argument", "El corte no tiene ventas ni bajas.");
     }
+    if (observations !== undefined && (typeof observations !== "string" || observations.length > 500)) {
+      throw new HttpsError("invalid-argument", "Las observaciones admiten hasta 500 caracteres.");
+    }
     validateLines(lines, writeOffs);
+    if (!validExpectedGroups(expectedSaleAllocations) || !validExpectedGroups(expectedWriteOffAllocations)) {
+      throw new HttpsError("invalid-argument", "Revisa las entradas seleccionadas.");
+    }
+    const intentPayload = cutIntentPayload({
+      effectiveDate, commissionRate, observations, lines, writeOffs, expectedSaleAllocations, expectedWriteOffAllocations,
+    });
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const opId = `corte_${intentId}`;
-    return db.runTransaction(async (tx) => {
+    try {
+      return await db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       // Idempotency first: this exact intent already landed → nothing to do.
       const opRef = db.collection("pointOperations").doc(opId);
       const saved = await tx.get(opRef);
       if (saved.exists) {
         checkIntent(saved, storeId, pointId);
+        if (savedCutIntentPayload(saved) !== intentPayload) {
+          const units = (saved.get("lines") ?? []).reduce((sum, line) => sum + line.soldQty, 0) +
+            (saved.get("writeOffs") ?? []).reduce((sum, writeOff) => sum + writeOff.qty, 0);
+          return {
+            registered: false,
+            alreadyRegistered: false,
+            intentMismatch: true,
+            existingOperation: { id: opId, units },
+          };
+        }
         return { registered: false, alreadyRegistered: true, corteId: opId, totals: saved.get("totals") };
       }
       // #524 QA r2/M1: idempotency runs BEFORE the sealed-month guard — a
@@ -150,10 +236,25 @@ export const registerPointCut = onCall(
 
       // Fresh evidence — the plan is re-derived server-side, never trusted.
       const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
-      const entries = entriesSnap.docs.map((docSnap) => docSnap.data());
+      const entries = entriesSnap.docs
+        .filter((docSnap) => docSnap.get("storeId") === storeId)
+        .map((docSnap) => ({ ...docSnap.data(), id: docSnap.id }));
+      const requestedLines = [...lines, ...writeOffs];
+      await validateCutProducts(tx, db, storeId, lines, writeOffs);
       const plan = planCortePort(entries, lines, writeOffs, commissionRate, effectiveDate);
       if (plan.errors.length > 0) {
         throw new HttpsError("failed-precondition", plan.errors.join(" "));
+      }
+
+      for (const [expectedGroups, groups] of [
+        [expectedSaleAllocations, plan.saleAllocations], [expectedWriteOffAllocations, plan.writeOffAllocations],
+      ]) {
+        const allocationKeys = (groups) => groups.map((group) => [
+          group.lineIndex, group.allocations.map(({ entryId, quantity }) => [entryId, quantity]),
+        ]);
+        if (JSON.stringify(allocationKeys(expectedGroups)) !== JSON.stringify(allocationKeys(groups))) {
+          throw new HttpsError("failed-precondition", "Cambió el inventario del corte. Vuelve a la selección y revisa las piezas antes de confirmar.");
+        }
       }
 
       const at = isoNow();
@@ -181,9 +282,11 @@ export const registerPointCut = onCall(
         kind: "corte",
         intentionId: intentId,
         effectiveDate,
+        ...(observations?.trim() ? { observations: observations.trim() } : {}),
         commissionRate,
         lines,
         writeOffs,
+        intentPayload,
         saleAllocations: plan.saleAllocations,
         writeOffAllocations: plan.writeOffAllocations,
         totals,
@@ -194,8 +297,14 @@ export const registerPointCut = onCall(
         confirmedAt: at,
       });
       bumpPointCloseRevision(tx, db, storeId, effectiveDate);
-      return { registered: true, corteId: opId, totals };
-    });
+        return { registered: true, corteId: opId, totals };
+      });
+    } catch (error) {
+      if (NO_WRITE_CODES.has(error?.code)) {
+        await markPointOperationIntentRefused({ uid: req.auth?.uid, storeId, pointId, kind: "cut", intentId });
+      }
+      throw error;
+    }
   }
 );
 
@@ -216,11 +325,10 @@ export const registerPointCutPayment = onCall(
     if (!isRealDate(date)) throw new HttpsError("invalid-argument", "La fecha real del cobro no es una fecha real.");
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const paymentOpId = `cobro_${intentId}`;
     const paymentPayload = paymentIntentPayload(corteId, method, date);
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       const paymentRef = db.collection("pointOperations").doc(paymentOpId);
       const savedPayment = await tx.get(paymentRef);
       if (savedPayment.exists) {
@@ -445,11 +553,10 @@ export const annulPointCut = onCall(
     if (typeof motive !== "string" || !motive.trim()) throw new HttpsError("invalid-argument", "La anulación necesita su motivo.");
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const annulmentOpId = `anul_${intentId}`;
     const annulPayload = annulIntentPayload(corteId, motive);
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       // #524 QA (mayor): an authorized close fixed this month's money — its
       // cuts cannot be annulled; the recomposition would stop reconciling
       // with the close and its profit distribution.
@@ -494,6 +601,13 @@ export const annulPointCut = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      // #605 (H2): the restore is ONE transaction — per-entry updates plus
+      // three fixed docs. Refuse in Spanish before staging any write
+      // (creation caps keep this unreachable for new cortes; pre-cap data
+      // still deserves a readable answer, never a mid-flight abort).
+      if (consumption.size + ANNUL_FIXED_WRITES > MAX_TRANSACTION_WRITES) {
+        throw new HttpsError("failed-precondition", "Este corte toca demasiadas entregas para anularlo en un solo paso; repórtalo para conciliarlo.");
+      }
       for (const [entryId, quantity] of consumption) {
         tx.update(db.collection("pointEntries").doc(entryId), {
           consumedQty: FieldValue.increment(-quantity),
@@ -571,12 +685,11 @@ export const correctPointCut = onCall(
     validateLines(lines, writeOffs);
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const corrOpId = `corr_${intentId}`;
     const newCorteId = `corte_corr_${intentId}`;
     const corrPayload = correctionIntentPayload(corteId, lines, writeOffs, motive);
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       // Idempotency first: this exact intent already landed → nothing to do.
       const corrRef = db.collection("pointOperations").doc(corrOpId);
       const savedCorr = await tx.get(corrRef);
@@ -619,6 +732,7 @@ export const correctPointCut = onCall(
       const entries = entriesSnap.docs
         .filter((doc) => doc.get("storeId") === storeId)
         .map((doc) => ({ ...doc.data(), id: doc.id }));
+      await validateCutProducts(tx, db, storeId, lines, writeOffs);
       const { restored, sale, losses } = readCutAllocations(cut, entries, storeId, pointId, otherMovements);
       const saleAllocations = retainAllocations(cut.lines, sale, lines, cutSaleKey, (line) => line.soldQty);
       const writeOffAllocations = retainAllocations(cut.writeOffs, losses, writeOffs, cutLossKey, (line) => line.qty);
@@ -660,6 +774,12 @@ export const correctPointCut = onCall(
         for (const allocation of group.allocations) {
           delta.set(allocation.entryId, (delta.get(allocation.entryId) ?? 0) + allocation.quantity);
         }
+      }
+      // #605 (H2): the whole correction is ONE transaction — per-entry net
+      // delta plus four fixed docs. Refuse in Spanish before staging any
+      // write; the engine's own abort would leave the operator blind.
+      if (delta.size + CORRECTION_FIXED_WRITES > MAX_TRANSACTION_WRITES) {
+        throw new HttpsError("failed-precondition", "Esta corrección toca demasiadas entregas distintas para un solo paso; reduce las piezas de esta corrección.");
       }
       for (const [entryId, quantity] of delta) {
         if (quantity === 0) continue;

@@ -71,8 +71,11 @@ export function BottomNav({
   useLayoutEffect(() => {
     const nav = navRef.current;
     if (!nav) return;
-    const measure = () =>
-      document.documentElement.style.setProperty("--bottom-nav-height", `${nav.getBoundingClientRect().height}px`);
+    const measure = () => {
+      const height = `${nav.getBoundingClientRect().height}px`;
+      nav.parentElement?.style.setProperty("--bottom-nav-height", height);
+      document.documentElement.style.setProperty("--bottom-nav-height", height);
+    };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
