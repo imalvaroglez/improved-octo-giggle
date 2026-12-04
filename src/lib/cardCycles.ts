@@ -60,6 +60,8 @@ export function purchaseCardCharges(purchase: Purchase): CardChargeInput[] {
 export type CardPaymentInput = {
   date: string;
   cents: number;
+  cyclePeriod?: string;
+  cycleEvidence?: string;
 };
 
 export type PersonalChargeInput = {
@@ -159,7 +161,13 @@ export function cardObligations(input: {
 
   // FIFO payments: the oldest cycle's debt is paid first (a December payment
   // covers October's charge before November's).
-  const sortedPayments = [...input.cardPayments].sort((a, b) => (a.date < b.date ? -1 : 1));
+  const sortedPayments = input.cardPayments.filter((payment) => !payment.cyclePeriod).sort((a, b) => (a.date < b.date ? -1 : 1));
+  const explicitPayments = new Map<string, typeof input.cardPayments>();
+  for (const payment of input.cardPayments.filter((item) => item.cyclePeriod)) {
+    const current = explicitPayments.get(payment.cyclePeriod!) ?? [];
+    current.push(payment);
+    explicitPayments.set(payment.cyclePeriod!, current);
+  }
   let paymentIndex = 0;
   let paymentRemaining = sortedPayments[0]?.cents ?? 0;
   const cycles: CardCycle[] = [...byPeriod.entries()]
@@ -176,6 +184,13 @@ export function cardObligations(input: {
       let applied = 0;
       let need = obligationBase;
       const paymentDates: string[] = [];
+      for (const payment of explicitPayments.get(bucket.period) ?? []) {
+        if (need <= 0) break;
+        const take = Math.min(need, payment.cents);
+        applied += take;
+        need -= take;
+        if (take > 0 && !paymentDates.includes(payment.date)) paymentDates.push(payment.date);
+      }
       while (need > 0 && paymentIndex < sortedPayments.length) {
         const take = Math.min(need, paymentRemaining);
         applied += take;

@@ -4,6 +4,7 @@ import { describe, expect, it, beforeEach, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { FinancialPositionCard } from "./FinancialPositionCard";
 import type { LooseExpense, Purchase } from "../../types";
+import { loadCloseReconciliations } from "../../app/firebase/firestoreData";
 
 const mocks = vi.hoisted(() => ({
   load: vi.fn(async () => {}),
@@ -47,6 +48,7 @@ beforeEach(() => {
   mocks.expenses = [];
   mocks.reconciliations = [];
   mocks.loadStoreDistributions.mockReset().mockResolvedValue([]);
+  vi.mocked(loadCloseReconciliations).mockReset().mockImplementation(async () => mocks.reconciliations as never[]);
   mocks.register.mockClear();
 });
 
@@ -81,6 +83,24 @@ describe("FinancialPositionCard (#632 — ciclos de tarjeta y disponibilidad)", 
     fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "700" } });
     expect(await screen.findByRole("button", { name: "Registrar pago" })).toBeEnabled();
     expect(screen.queryByText(/excede el adeudo/i)).toBeNull();
+  });
+
+  it("permite dirigir un pago a un ciclo confirmado y envía su referencia de evidencia", async () => {
+    mocks.purchases = [
+      purchase({ id: "oct", date: "2026-10-10", totalConfirmed: 500, paymentMethod: "credit_card" }),
+      purchase({ id: "nov", date: "2026-11-10", totalConfirmed: 500, paymentMethod: "credit_card" }),
+    ];
+    mocks.reconciliations = [{ id: "s1__2026-11", storeId: "s1", period: "2026-11", cardStatement: { businessCents: 50000 } }] as never[];
+    render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
+    expect(await screen.findByText(/negocio confirmado \$500\.00/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Pago de tarjeta" }));
+    fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "500" } });
+    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "2026-11" } });
+    fireEvent.change(screen.getByLabelText("Referencia del estado o comprobante"), { target: { value: "Estado de cuenta noviembre" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar pago" }));
+    await waitFor(() => expect(mocks.register).toHaveBeenCalledWith({
+      amountCents: 50000, date: expect.any(String), cyclePeriod: "2026-11", cycleEvidence: "Estado de cuenta noviembre",
+    }));
   });
 
   it("muestra por separado el saldo compartido y la parte desconocida, sin cargarla al negocio", async () => {

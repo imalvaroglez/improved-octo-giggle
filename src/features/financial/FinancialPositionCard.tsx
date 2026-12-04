@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button, Card, Dialog, Money, StatRow, TextField, useToast } from "../../design-system";
+import { Button, Card, Dialog, Money, SelectField, StatRow, TextField, useToast } from "../../design-system";
 import { useStore } from "../../app/StoreProvider";
 import { positionOfStore, PURCHASE_PAYMENT_METHOD_LABEL } from "./position";
 import { cardObligations, distributionAvailability, purchaseCardCharges } from "../../lib/cardCycles";
@@ -36,6 +36,8 @@ export function FinancialPositionCard() {
   const [amountText, setAmountText] = useState("");
   const [date, setDate] = useState(todayIso());
   const [note, setNote] = useState("");
+  const [cyclePeriod, setCyclePeriod] = useState("");
+  const [cycleEvidence, setCycleEvidence] = useState("");
   const [saving, setSaving] = useState(false);
   // #279 r3 B2: an overpayment is accepted only EXPLICITLY — the first tap
   // arms the confirmation (with the excess named), the second registers.
@@ -99,7 +101,7 @@ export function FinancialPositionCard() {
       ...storePurchases.filter((purchase) => onOrAfterActivation(purchase.date)).flatMap(purchaseCardCharges),
       ...storeExpenses.filter((expense) => onOrAfterActivation(expense.date)).map((expense) => ({ date: expense.date, cents: Math.round(expense.amount * 100), kind: "expense" as const, paymentMethod: expense.paymentMethod })),
     ],
-    cardPayments: financial.cardPayments.filter((payment) => onOrAfterActivation(payment.date)).map((payment) => ({ date: payment.date, cents: payment.amountCents })),
+    cardPayments: financial.cardPayments.filter((payment) => onOrAfterActivation(payment.date)).map((payment) => ({ date: payment.date, cents: payment.amountCents, cyclePeriod: payment.cyclePeriod, cycleEvidence: payment.cycleEvidence })),
     personalCharges: reconciliations.flatMap((doc_) => (doc_.personalCardCharges ?? []).filter((charge) => onOrAfterActivation(charge.date)).map((charge) => ({ date: charge.date, cents: charge.amountCents }))),
     statementConfirmations: reconciliations
     .filter((doc_) => typeof doc_.cardStatement?.businessCents === "number" || typeof doc_.cardStatement?.sharedCents === "number" || !!doc_.cardStatement?.dueDate)
@@ -139,6 +141,10 @@ export function FinancialPositionCard() {
   })();
   const overpayCents = canAssessOverpay && draftAmountCents > 0 ? draftAmountCents - cardDebtCents : 0;
   const isOverpay = overpayCents > 0;
+  const confirmedCycleOptions = liquidityReady
+    ? cycles.cycles.filter((cycle) => cycle.statementBusinessCents !== null)
+      .map((cycle) => ({ value: cycle.period, label: `${cycle.period} · saldo de negocio confirmado` }))
+    : [];
 
   async function savePayment() {
     const amountCents = draftAmountCents;
@@ -150,13 +156,19 @@ export function FinancialPositionCard() {
       toast.error("La fecha del pago no es válida.");
       return;
     }
+    if (cyclePeriod && !cycleEvidence.trim()) {
+      toast.error("Agrega una referencia del estado de cuenta o comprobante para asignar el ciclo.");
+      return;
+    }
     setSaving(true);
     try {
-      await registerCardPayment({ amountCents, date, ...(note.trim() ? { note: note.trim() } : {}) });
+      await registerCardPayment({ amountCents, date, ...(note.trim() ? { note: note.trim() } : {}), ...(cyclePeriod ? { cyclePeriod, cycleEvidence: cycleEvidence.trim() } : {}) });
       toast.success("Pago de tarjeta registrado.");
       setPayOpen(false);
       setAmountText("");
       setNote("");
+      setCyclePeriod("");
+      setCycleEvidence("");
       setDate(todayIso());
     } catch (error) {
       console.error("[Financial] Error al registrar el pago de tarjeta:", error);
@@ -176,7 +188,7 @@ export function FinancialPositionCard() {
               desde {formatDay(financial.activatedAt)}
             </span>
           )}
-          <Button variant="ghost" size="sm" onClick={() => setPayOpen(true)}>Pago de tarjeta</Button>
+          <Button variant="ghost" size="sm" onClick={() => { setCyclePeriod(""); setCycleEvidence(""); setPayOpen(true); }}>Pago de tarjeta</Button>
         </div>
       </div>
       {financial.status === "loading" && <p className="mt-2 text-xs text-on-surface-soft">Cargando la posición…</p>}
@@ -269,21 +281,34 @@ export function FinancialPositionCard() {
         </p>
       )}
       {payOpen && (
-        <Dialog open onClose={() => setPayOpen(false)} title="Pago de tarjeta">
+        <Dialog open onClose={() => { setPayOpen(false); setCyclePeriod(""); setCycleEvidence(""); }} title="Pago de tarjeta">
           <div className="space-y-3">
             <p className="text-sm text-on-surface-soft">
               Reduce el adeudo de tarjeta y la caja registrada. No es un gasto: la compra ya está registrada.
             </p>
             <TextField label="Importe" inputMode="decimal" placeholder="0.00" value={amountText} onChange={(e) => setAmountText(e.target.value)} />
             <TextField label="Fecha" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-            <TextField label="Nota (opcional)" placeholder="p. ej. pago parcial noviembre" value={note} onChange={(e) => setNote(e.target.value)} />
+            {confirmedCycleOptions.length > 0 ? (
+            <>
+              <SelectField
+                label="Ciclo comprobado (opcional)"
+                value={cyclePeriod}
+                onChange={setCyclePeriod}
+                options={confirmedCycleOptions}
+                placeholder="Aplicar al ciclo más antiguo (FIFO)"
+                hint="Elige un ciclo solo si el estado o comprobante identifica a cuál corresponde."
+              />
+              {cyclePeriod && <TextField label="Referencia del estado o comprobante" value={cycleEvidence} onChange={(event) => setCycleEvidence(event.target.value)} />}
+            </>
+          ) : <p className="text-xs text-on-surface-soft">El pago se aplicará al ciclo más antiguo pendiente.</p>}
+          <TextField label="Nota (opcional)" placeholder="p. ej. pago parcial noviembre" value={note} onChange={(e) => setNote(e.target.value)} />
             {isOverpay && (
               <p className="text-sm text-danger">
                 El importe excede el adeudo de tarjeta por {formatMoneyExact(overpayCents / 100)} (adeudo actual: {formatMoneyExact(cardDebtCents / 100)}). Confirma que realmente pagaste de más.
               </p>
             )}
             <div className="flex justify-end gap-2">
-              <Button variant="ghost" onClick={() => { setPayOpen(false); setArmedOverpay(false); }}>Cancelar</Button>
+              <Button variant="ghost" onClick={() => { setPayOpen(false); setArmedOverpay(false); setCyclePeriod(""); setCycleEvidence(""); }}>Cancelar</Button>
               {isOverpay && !armedOverpay ? (
                 <Button disabled={saving} onClick={() => setArmedOverpay(true)}>Registrar pago</Button>
               ) : (

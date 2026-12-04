@@ -145,6 +145,18 @@ describe("cardObligations r2 — obligación confirmada, discrepancias y orden (
     }));
   });
 
+  it("respeta un ciclo explícito sustentado por evidencia y reserva FIFO solo sin asignación", () => {
+    const result = cardObligations({
+      charges: [
+        { date: "2026-10-10", cents: 50000, kind: "purchase", paymentMethod: "credit_card" },
+        { date: "2026-11-10", cents: 50000, kind: "purchase", paymentMethod: "credit_card" },
+      ],
+      cardPayments: [{ date: "2026-12-01", cents: 50000, cyclePeriod: "2026-11", cycleEvidence: "Estado de noviembre" }],
+    });
+    expect(result.cycles.find((cycle) => cycle.period === "2026-10")?.pendingCents).toBe(50000);
+    expect(result.cycles.find((cycle) => cycle.period === "2026-11")?.pendingCents).toBe(0);
+  });
+
   it("cargos $500 con estado de negocio confirmado $800: la reserva refleja $800 y pagar $500 deja $300 pendientes", () => {
     const antes = cardObligations({
       charges: [{ date: "2026-11-05", cents: 50000, kind: "purchase", paymentMethod: "credit_card" }],

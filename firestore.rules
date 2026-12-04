@@ -830,6 +830,11 @@ service cloud.firestore {
         && request.resource.data.amountCents > 0
         && request.resource.data.amountCents < 9007199254740991
         && request.resource.data.date is string
+        && (!request.resource.data.keys().hasAny(['cyclePeriod'])
+          || (request.resource.data.cyclePeriod is string
+            && request.resource.data.cyclePeriod.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+            && request.resource.data.cycleEvidence is string
+            && request.resource.data.cycleEvidence.matches('.*\\S.*')))
         && request.resource.data.createdAt is string
         && request.resource.data.createdBy == request.auth.uid;
       allow update, delete: if false;

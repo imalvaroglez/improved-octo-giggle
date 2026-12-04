@@ -376,7 +376,7 @@ type StoreContextValue = {
   /** #279: from-activation position state + its on-demand actions. */
   financial: { status: "idle" | "loading" | "ready" | "error"; activatedAt?: string; cardPayments: CardPayment[] };
   loadFinancialPosition: () => Promise<void>;
-  registerCardPayment: (input: { amountCents: number; date: string; note?: string }) => Promise<void>;
+  registerCardPayment: (input: { amountCents: number; date: string; note?: string; cyclePeriod?: string; cycleEvidence?: string }) => Promise<void>;
   /**
    * A background WRITE that Firestore rejected (the initial LOAD failure is
    * `stateError` instead). `retry` replays the failed operation — never a page
@@ -887,7 +887,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setFinancial((prev) => ({ ...prev, status: "error" }));
       }
     },
-    registerCardPayment: async (input: { amountCents: number; date: string; note?: string }) => {
+    registerCardPayment: async (input: { amountCents: number; date: string; note?: string; cyclePeriod?: string; cycleEvidence?: string }) => {
       const currentUser = requireAuthenticatedUser();
       const storeId = state.activeStoreId;
       if (!storeId) throw new Error("No hay una tienda activa.");
@@ -895,6 +895,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         id: uid("cardpay"),
         storeId,
         date: input.date,
+        ...(input.cyclePeriod ? { cyclePeriod: input.cyclePeriod, cycleEvidence: input.cycleEvidence?.trim() } : {}),
         amountCents: input.amountCents,
         ...(input.note ? { note: input.note } : {}),
         createdAt: nowIso(),
