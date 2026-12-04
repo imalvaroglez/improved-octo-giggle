@@ -346,16 +346,27 @@ export function OrderForm({
     try {
       return orderTotals({
         ...order,
-        items: lines.map((line) => ({
-          productId: line.productId,
-          ...(line.variantId ? { variantId: line.variantId, variantColor: line.variantColor, variantSku: line.variantSku } : {}),
-          productName: line.productName,
-          quantity: Math.max(0, Math.round(numberFromText(line.quantityText))),
-          priceTier: line.priceTier,
-          unitPrice: numberFromText(line.unitPriceText),
-          subtotal: orderAmountCents(numberFromText(line.unitPriceText), Math.max(0, Math.round(numberFromText(line.quantityText)))) / 100,
-          cost: line.cost,
-        })),
+        // #714: a line with quantity 0 or empty contributes NOTHING to the
+        // estimated total. orderItems floors every line's quantity at 1 — a
+        // read-model protection for SAVED orders (a stored line always means
+        // at least one piece) — so pushing a draft's invalid lines through
+        // it charged their full unit price while the visible line subtotal
+        // showed $0. The editor derives from the SAME source as the visible
+        // subtotals: invalid lines stay out of the totals until corrected.
+        items: lines.flatMap((line) => {
+          const quantity = Math.max(0, Math.round(numberFromText(line.quantityText)));
+          if (quantity === 0) return [];
+          return [{
+            productId: line.productId,
+            ...(line.variantId ? { variantId: line.variantId, variantColor: line.variantColor, variantSku: line.variantSku } : {}),
+            productName: line.productName,
+            quantity,
+            priceTier: line.priceTier,
+            unitPrice: numberFromText(line.unitPriceText),
+            subtotal: orderAmountCents(numberFromText(line.unitPriceText), quantity) / 100,
+            cost: line.cost,
+          }];
+        }),
         deposit: numberFromText(deposit),
       });
     } catch (error) {

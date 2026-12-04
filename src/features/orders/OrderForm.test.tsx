@@ -1325,3 +1325,69 @@ describe("densidad en Revisar por categoría (#345)", () => {
   });
 });
 
+
+describe("#714 — el total estimado nunca cobra líneas inválidas como 1 pieza", () => {
+  let n714 = 0;
+  const order714 = (items: Order["items"]): Order => ({
+    id: `invalid-line-${++n714}`,
+    storeId: "store_olivia",
+    customerId: "customer_1",
+    items,
+    deposit: 0,
+    orderStatus: "asked",
+    paymentStatus: "unpaid",
+    schemaVersion: 2,
+    createdAt: "", updatedAt: "",
+  });
+
+  function franja714(): string {
+    const save = screen.getByRole("button", { name: "Guardar pedido" });
+    const region = save.closest('[aria-label="Acciones del pedido"]');
+    return (region?.textContent ?? "").replace(/\s+/g, " ").trim();
+  }
+
+  it("línea con cantidad 0: subtotal $0 y el total/saldo de la franja cuentan SOLO las líneas válidas", () => {
+    localStorage.clear();
+    render(<ToastProvider><OrderForm order={order714([
+      { productName: "Arete dorado", quantity: 1, unitPrice: 100, subtotal: 100 },
+    ])} onDone={() => {}} /></ToastProvider>);
+    // El repricio por niveles vacía el precio de una línea sin productId:
+    // fijarlo explícitamente (la repro real tenía precios capturados).
+    // Añadir una segunda línea con producto y cantidad 0 (la repro del dictamen).
+    fireEvent.click(screen.getByRole("button", { name: /Agregar línea/i }));
+    const lineas = screen.getAllByLabelText("Producto");
+    fireEvent.change(lineas[lineas.length - 1], { target: { value: "Esclava Perla rosa" } });
+    const precios = screen.getAllByLabelText(/Precio unitario/);
+    fireEvent.change(precios[precios.length - 1], { target: { value: "300" } });
+    const cantidades = screen.getAllByLabelText("Cantidad");
+    fireEvent.change(cantidades[cantidades.length - 1], { target: { value: "0" } });
+    // El repricio por niveles vació el precio de la línea sin productId: fijar
+    // los precios capturados AL FINAL (la repro real los tenía estables).
+    fireEvent.change(screen.getAllByLabelText(/Precio unitario/)[0], { target: { value: "100" } });
+    // Contrato: 1×$100 = $100 — la línea qty-0 aporta $0, jamás su precio completo ($400).
+    const franja = franja714();
+    expect(franja).toContain("Total $100.00");
+    expect(franja).toContain("Saldo $100.00");
+    expect(franja).not.toContain("$400");
+  });
+
+  it("línea con cantidad vacía: mismo contrato (contribuye $0, no unitPrice)", () => {
+    localStorage.clear();
+    render(<ToastProvider><OrderForm order={order714([
+      { productName: "Arete dorado", quantity: 2, unitPrice: 50, subtotal: 100 },
+    ])} onDone={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: /Agregar línea/i }));
+    const lineas = screen.getAllByLabelText("Producto");
+    fireEvent.change(lineas[lineas.length - 1], { target: { value: "Arracadas Rayo rosa" } });
+    const precios = screen.getAllByLabelText(/Precio unitario/);
+    fireEvent.change(precios[precios.length - 1], { target: { value: "120" } });
+    const cantidades = screen.getAllByLabelText("Cantidad");
+    fireEvent.change(cantidades[cantidades.length - 1], { target: { value: "" } });
+    fireEvent.change(screen.getAllByLabelText(/Precio unitario/)[0], { target: { value: "50" } });
+    fireEvent.change(screen.getAllByLabelText("Cantidad")[0], { target: { value: "2" } });
+    const franja = franja714();
+    expect(franja).toContain("Total $100.00");
+    expect(franja).toContain("Saldo $100.00");
+    expect(franja).not.toContain("$220");
+  });
+});
