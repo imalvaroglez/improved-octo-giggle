@@ -1,4 +1,7 @@
 import { defineConfig } from "@playwright/test";
+import { getFirebaseTestMatch, getFoundationTestMatch } from "./scripts/e2e-functions-routing.mjs";
+
+const functionsOnly = process.env.STORE_OS_FUNCTIONS_E2E_ALL_SPECS === "true";
 
 // E2E against the Firebase Emulator — the FULL suite: smoke + responsive +
 // theme + firebase + public-catalog. The app is served by `vite dev` with
@@ -17,7 +20,7 @@ export default defineConfig({
   testDir: "./e2e",
   // Anchored names so build-smoke.spec.ts (default-config-only) is NOT matched
   // by the "smoke" alternative — it must not run under the emulator config.
-  testMatch: /(^|\/)(firebase|public-catalog|member-invite|purchase-ux2|purchase-ticket-flow|functions|smoke|responsive|theme|pricing-strategy|admin-areas|stock-point-dialog|mobile-nav|point-cuts-ux)\.spec\.ts$/,
+  testMatch: getFirebaseTestMatch({ includeAllSpecs: functionsOnly }),
   globalSetup: "./e2e/firebase-global-setup.ts",
   timeout: 40_000,
   // Emulator failures must surface; deterministic fixture setup avoids retries.
@@ -59,7 +62,7 @@ export default defineConfig({
     // (alphabetical order within this project guarantees it).
     {
       name: "foundation",
-      testMatch: /(^|\/)(firebase|public-catalog|member-invite|purchase-ux2|functions|smoke|stock-point-dialog)\.spec\.ts$/,
+      testMatch: getFoundationTestMatch({ includeAllSpecs: functionsOnly }),
     },
   ],
 });
