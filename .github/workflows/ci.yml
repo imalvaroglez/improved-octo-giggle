@@ -399,6 +399,19 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - name: Identificar ventana de publicación
+        id: release-window
+        if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
+        run: echo "id=$(date -u +%F):$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Fail closed — evidencia vigente de recuperación (solo producción)
+        if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
+        env:
+          STOREOS_BACKUP_EVIDENCE_JSON: ${{ secrets.STOREOS_BACKUP_EVIDENCE_JSON }}
+          STOREOS_BACKUP_EVIDENCE_PUBLIC_KEY: ${{ vars.STOREOS_BACKUP_EVIDENCE_PUBLIC_KEY }}
+          STOREOS_PO_EXCEPTION_PUBLIC_KEY: ${{ vars.STOREOS_PO_EXCEPTION_PUBLIC_KEY }}
+          STOREOS_RELEASE_WINDOW: ${{ steps.release-window.outputs.id }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: node scripts/check-production-backup-evidence.mjs
       - name: Release guard — versión incrementada y con notas (solo producción)
         run: node scripts/check-release.cjs --probe-url https://store-os-alpha.vercel.app
         # (guard moved from deploy-rules: functions are now the FIRST
