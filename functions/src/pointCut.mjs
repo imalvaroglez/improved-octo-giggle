@@ -11,6 +11,7 @@ import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { planCortePort, summarizeCutAllocations } from "./pointCutMath.mjs";
 import { ANNUL_FIXED_WRITES, CORRECTION_FIXED_WRITES, MAX_TRANSACTION_WRITES } from "./firestoreBudget.mjs";
+import { markPointOperationIntentRefused } from "./pointOperationIntents.mjs";
 
 // Mirrors firestore.rules isAllowlistedSuperAdmin (see applyCredit.mjs).
 const PLATFORM_ADMIN_EMAILS = new Set([
@@ -19,6 +20,7 @@ const PLATFORM_ADMIN_EMAILS = new Set([
 ]);
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const NO_WRITE_CODES = new Set(["failed-precondition", "invalid-argument", "permission-denied", "not-found", "unauthenticated", "aborted"]);
 
 async function requireOperator(tx, db, storeId, auth) {
   const uid = auth?.uid;
@@ -119,8 +121,8 @@ function validateLines(lines, writeOffs) {
     if (!Number.isSafeInteger(line.markedPriceCents) || line.markedPriceCents <= 0) {
       throw new HttpsError("invalid-argument", "Cada línea de venta necesita el precio marcado de las piezas vendidas.");
     }
-    if (!Number.isSafeInteger(line.soldQty) || line.soldQty < 0) {
-      throw new HttpsError("invalid-argument", "Las cantidades vendidas deben ser enteras no negativas.");
+    if (!Number.isSafeInteger(line.soldQty) || line.soldQty <= 0) {
+      throw new HttpsError("invalid-argument", "La cantidad vendida debe ser entera y mayor a cero.");
     }
   }
   for (const writeOff of writeOffs ?? []) {
@@ -230,7 +232,8 @@ export const registerPointCut = onCall(
 
     const db = getFirestore();
     const opId = `corte_${intentId}`;
-    return db.runTransaction(async (tx) => {
+    try {
+      return await db.runTransaction(async (tx) => {
       await requireOperator(tx, db, storeId, req.auth);
       // Idempotency first: this exact intent already landed → nothing to do.
       const opRef = db.collection("pointOperations").doc(opId);
@@ -319,8 +322,14 @@ export const registerPointCut = onCall(
         confirmedAt: at,
       });
       bumpPointCloseRevision(tx, db, storeId, effectiveDate);
-      return { registered: true, corteId: opId, totals };
-    });
+        return { registered: true, corteId: opId, totals };
+      });
+    } catch (error) {
+      if (NO_WRITE_CODES.has(error?.code)) {
+        await markPointOperationIntentRefused({ uid: req.auth?.uid, storeId, pointId, kind: "cut", intentId });
+      }
+      throw error;
+    }
   }
 );
 

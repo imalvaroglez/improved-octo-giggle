@@ -59,7 +59,9 @@ function count(n: number, singular: string, plural: string): string {
 /** The context bar and the spacer that keeps its passage over the mobile nav
  * clear: ONE definition for the selection bar and for the bar that carries a
  * pending attempt when nothing is selected (#598). */
-const STICKY_BAR = "sticky z-20 bottom-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+0.5rem)] md:bottom-2 rounded-xl bg-surface p-3 ring-1 ring-edge shadow-lift";
+const BAR_SURFACE = "rounded-xl bg-surface p-3 ring-1 ring-edge shadow-lift";
+const STICKY_BAR = `sticky z-20 bottom-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+0.5rem)] md:bottom-2 ${BAR_SURFACE}`;
+const FLOW_BAR = `relative z-0 ${BAR_SURFACE}`;
 const BAR_SPACER = "h-[calc(var(--bottom-nav-height,calc(3.5rem+env(safe-area-inset-bottom)))+1.5rem)] md:hidden";
 
 /** Precio de la fila: uno, o rango cuando coexisten (#597). */
@@ -537,8 +539,30 @@ export function PointInventory({
   const canWithdraw = canAct && !activeLosses.length;
   const selectedWithoutPrice = Object.keys(qty).flatMap((key) => {
     const row = rowsByKey.get(key);
-    return row && Number(qty[key]) > 0 && !row.distinctPrices.some((price) => price > 0) ? [row.label] : [];
+    const pieces = Number(qty[key]);
+    return row && Number.isSafeInteger(pieces) && pieces > 0 && !row.distinctPrices.some((price) => price > 0)
+      ? [{ label: row.label, units: pieces }]
+      : [];
   });
+  const splitPriceGaps = splitNeededRows.flatMap((key) => {
+    const row = rowsByKey.get(key);
+    if (!row) return [];
+    const pieces = Number(qty[key]);
+    const assigned = Object.entries(byPrice[key] ?? {}).reduce((sum, [price, text]) =>
+      (row.distinctPrices.includes(Number(price)) ? sum + (Number(text) || 0) : sum), 0);
+    const unassigned = Math.max(0, pieces - assigned);
+    const remainingPriced = Math.max(0, row.lots
+      .filter((lot) => lot.markedPriceCents > 0)
+      .reduce((sum, lot) => sum + lot.left, 0) - assigned);
+    const withoutPrice = Math.max(0, unassigned - remainingPriced);
+    return unassigned > 0 ? [{ label: row.label, unassigned, withoutPrice, assigned }] : [];
+  });
+  const unpricedMessages = [
+    ...selectedWithoutPrice.map(({ label, units }) => `${label}: ${count(units, "pieza", "piezas")} sin precio de venta. Cambia Piezas a 0 para excluirla del corte.`),
+    ...splitPriceGaps.map(({ label, unassigned, withoutPrice, assigned }) => withoutPrice > 0
+      ? `${label}: ${count(withoutPrice, "pieza", "piezas")} sin precio de venta. Reduce Piezas a ${assigned} para incluir solo piezas con precio válido.`
+      : `${label}: ${count(unassigned, "pieza", "piezas")} por asignar entre precios válidos para registrar el corte.`),
+  ];
 
   function clearSelection() {
     onSelectionCleared?.();
@@ -872,7 +896,7 @@ export function PointInventory({
         <>
           {/* Barra de Pedidos: sigue el nav móvil medido y nunca tapa la
               última fila (el espaciador reserva su paso). */}
-          <div className={STICKY_BAR}>
+          <div className={unpricedMessages.length > 0 || selection.problems.length > 0 ? FLOW_BAR : STICKY_BAR}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-on-surface">
@@ -915,19 +939,13 @@ export function PointInventory({
             {pendingAttempt && <div className="mt-2">{pendingAttempt}</div>}
             {selection.problems.length > 0 ? (
               <p role="alert" className="mt-1 text-xs text-danger">{selection.problems.join(" ")}</p>
-            ) : selection.unpricedUnits > 0 && selectedWithoutPrice.length > 0 ? (
-              <p role="status" className="mt-1 text-xs text-on-surface-soft">
-                {selectedWithoutPrice.join(", ")}: no tiene precio de venta. Desmarca la fila o cambia su cantidad a 0 para excluirla del corte.
-              </p>
             ) : selection.unpricedUnits > 0 ? (
-              <p className="mt-1 text-xs text-on-surface-soft">
-                {splitNeededRows.length === 1
-                  ? `${rowsByKey.get(splitNeededRows[0]!)!.label}: reparte la cantidad entre los precios para registrar el corte.`
-                  : `Reparte la cantidad entre los precios${splitNeededRows.length > 1 ? ` de ${splitNeededRows.length} variedades` : ""} para registrar el corte.`}
+              <p aria-live="polite" className="mt-1 text-xs text-on-surface-soft">
+                {unpricedMessages.join(" ")}
               </p>
             ) : null}
           </div>
-          <div aria-hidden="true" className={BAR_SPACER} />
+          {unpricedMessages.length === 0 && selection.problems.length === 0 ? <div aria-hidden="true" className={BAR_SPACER} /> : null}
         </>
       ) : pendingAttempt ? (
         <>

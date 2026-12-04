@@ -52,6 +52,7 @@ import {
   savePointIdentityTrusted,
   type PointRename,
   registerPointCutTrusted,
+  managePointOperationIntentTrusted,
   registerPointCutPaymentTrusted,
   annulPointCutTrusted,
   correctPointCutTrusted,
@@ -488,6 +489,7 @@ type StoreContextValue = {
   /** #524: register a point's corte (sales + write-offs + confirmed
    * commission, effective date) through the trusted callable. */
   registerPointCut: (params: RegisterPointCutParams) => Promise<RegisterPointCutResult>;
+  managePointOperationIntent: (input: Parameters<typeof managePointOperationIntentTrusted>[0]) => ReturnType<typeof managePointOperationIntentTrusted>;
   /** #524: register a corte's full payment on its real date + method. */
   registerPointCutPayment: (params: RegisterPointCutPaymentParams) => Promise<RegisterPointCutPaymentResult>;
   /** #524: annul the latest unpaid corte (motive required). */
@@ -1806,6 +1808,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     registerPointCut: async (params) => {
       requireAuthenticatedUser();
       return registerPointCutTrusted(params);
+    },
+    managePointOperationIntent: async (input) => {
+      requireAuthenticatedUser();
+      return managePointOperationIntentTrusted(input);
     },
     registerPointCutPayment: async (params) => {
       requireAuthenticatedUser();

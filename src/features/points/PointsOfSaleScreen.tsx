@@ -7,6 +7,7 @@
 // Surtir/Retirar arrive in later cuts.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
+import type { RegisterPointCutParams, WithdrawFromPointParams } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { PendingAttemptNotice, PointInventory } from "./PointInventory";
 import type { PointSelection } from "./pointInventoryModel";
@@ -136,6 +137,8 @@ const LIST_SEARCH_ID = "points-list-search";
 type OperationAttempt = {
   intentId: string;
   snapshot: PointEntry[] | null;
+  /** Inventory evidence whose FIFO allocation is currently shown for review. */
+  reviewedEntries?: PointEntry[];
   selection?: PointSelection;
   cutDate?: string;
   commissionPct?: string;
@@ -154,6 +157,8 @@ type OperationAttempt = {
    * already-registered or intentMismatch — never a second write. */
   discarded?: true;
 };
+
+type RecoveredPointAttempts = { cut?: RegisterPointCutParams; withdraw?: WithdrawFromPointParams };
 
 /** Refusals the server states BEFORE writing anything: the outcome is known
  * (nothing landed). Anything else — a lost response, a timeout, an internal
@@ -281,6 +286,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     updatePointCommission,
     convertOrderToFirstSurtido,
     registerPointCut,
+    managePointOperationIntent,
     registerPointCutPayment,
     withdrawFromPoint,
     annulPointCut,
@@ -289,6 +295,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     confirmExhibitorCost: confirmExhibitorCostCall,
     withdrawPointExhibitors,
   } = useStore();
+  const intentManagerRef = useRef(managePointOperationIntent);
+  intentManagerRef.current = managePointOperationIntent;
   const toast = useToast();
   const [creating, setCreating] = useState(false);
   const creationAttempt = useRef<PointOfSale | null>(null);
@@ -329,6 +337,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [cutDate, setCutDate] = useState(todayIso());
   const [commissionPct, setCommissionPct] = useState<string>("");
   const [commissionTouched, setCommissionTouched] = useState(false);
+  const [recoveredAttempts, setRecoveredAttempts] = useState<RecoveredPointAttempts>({});
+  const [recoveryLoading, setRecoveryLoading] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [payingCorte, setPayingCorte] = useState<string | null>(null);
   // #524/#569 manual movements: warehouse → point (stocking) lives in
   // StockPointDialog; point → warehouse (retreat) stays here.
@@ -411,6 +422,34 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   );
 
   const openPoint = points.find((p) => p.id === openPointId) ?? null;
+  useEffect(() => {
+    if (!openPoint || !authUser?.uid) {
+      setRecoveredAttempts({});
+      setRecoveryError(null);
+      setRecoveryLoading(false);
+      return;
+    }
+    let active = true;
+    setRecoveryLoading(true);
+    setRecoveryError(null);
+    Promise.all([
+      intentManagerRef.current({ action: "load", storeId, pointId: openPoint.id, kind: "cut" }),
+      intentManagerRef.current({ action: "load", storeId, pointId: openPoint.id, kind: "withdraw" }),
+    ]).then(([cut, withdraw]) => {
+      if (!active) return;
+      const cutPayload = cut.intent?.payload as RegisterPointCutParams | undefined;
+      const withdrawPayload = withdraw.intent?.payload as WithdrawFromPointParams | undefined;
+      setRecoveredAttempts({
+        ...(cutPayload?.intentId ? { cut: cutPayload } : {}),
+        ...(withdrawPayload?.intentId ? { withdraw: withdrawPayload } : {}),
+      });
+    }).catch(() => {
+      if (active) setRecoveryError("No se pudo comprobar si quedó pendiente una operación anterior. Reintenta antes de iniciar otra.");
+    }).finally(() => {
+      if (active) setRecoveryLoading(false);
+    });
+    return () => { active = false; };
+  }, [authUser?.uid, openPoint?.id, storeId]);
   const detailPointId = openPoint?.id;
   // #574: the ficha opens from its start, with the focus on its heading,
   // whatever position the list was in (the list itself lands back via PointsList).
@@ -926,13 +965,25 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // dialog's date, rate and observations belong to the attempt too.
   const [cutAttempt, setCutAttempt] = useState<OperationAttempt | null>(null);
   const [withdrawAttempt, setWithdrawAttempt] = useState<OperationAttempt | null>(null);
-  // New confirmations follow live Firestore projections while the dialog is
-  // open. Only an attempt with an unknown outcome keeps its original snapshot
-  // so retrying the same intent remains idempotent.
-  const cutValidationEntries = cutAttempt?.snapshot ? confirmEntries : pointEntries;
-  const cutPlan = useMemo(() => cutOpen && summaryRate
-    ? planCorte(cutValidationEntries, cutLines, selection?.writeOffs ?? [], summaryRate.decimal, cutDate)
+  const recoveryBlocksOperations = recoveryLoading || recoveryError !== null || Boolean(recoveredAttempts.cut || recoveredAttempts.withdraw);
+  // A confirmation is bound to the inventory assignment the operator reviewed.
+  // The live projection is checked separately and must be explicitly reviewed
+  // before a changed FIFO assignment can be confirmed.
+  const cutValidationEntries = cutAttempt?.reviewedEntries || cutAttempt?.snapshot ? confirmEntries : pointEntries;
+  const cutPlan = useMemo(() => cutOpen
+    ? planCorte(cutValidationEntries, cutLines, selection?.writeOffs ?? [], summaryRate?.decimal ?? "", cutDate)
     : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, cutValidationEntries, summaryRate?.decimal]);
+  const cutAllocationChanged = useMemo(() => {
+    // A retry of an unknown outcome must ask the server about the exact same
+    // intent first; the callable checks an already-written cut before stock.
+    if (!cutOpen || !cutPlan || cutAttempt?.snapshot) return false;
+    const livePlan = planCorte(pointEntries, cutLines, selection?.writeOffs ?? [], summaryRate?.decimal ?? "", cutDate);
+    const key = (groups: typeof cutPlan.saleAllocations) => JSON.stringify(groups.map((group) => [
+      group.lineIndex, group.allocations.map(({ entryId, quantity }) => [entryId, quantity]),
+    ]));
+    return JSON.stringify(livePlan.errors) !== JSON.stringify(cutPlan.errors) || key(livePlan.saleAllocations) !== key(cutPlan.saleAllocations) ||
+      key(livePlan.writeOffAllocations) !== key(cutPlan.writeOffAllocations);
+  }, [cutOpen, cutPlan, cutAttempt?.snapshot, pointEntries, cutLines, selection?.writeOffs, summaryRate?.decimal, cutDate]);
   const withdrawal = useMemo(() => (withdrawing ? selection?.dimensions ?? [] : []).map((dimension) => {
     const withdrawalEntries = withdrawAttempt?.snapshot ? confirmEntries : pointEntries;
     const entries = withdrawalEntries.filter((entry) =>
@@ -993,6 +1044,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // A refusal is the only explanation of these dialogs, so it is read inside
   // them: the floating notice stays under the dialog's veil.
   const [cutError, setCutError] = useState<string | null>(null);
+  const [cutReviewNote, setCutReviewNote] = useState<string | null>(null);
   const [withdrawError, setWithdrawError] = useState<string | null>(null);
   const cutErrorRef = useRef<HTMLParagraphElement>(null);
   const withdrawErrorRef = useRef<HTMLParagraphElement>(null);
@@ -1092,6 +1144,30 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   function pendingAttemptNotices() {
     return (
       <>
+        {recoveryError && (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-on-surface">
+            <p role="alert" className="min-w-0 flex-1">{recoveryError}</p>
+            <Button size="sm" variant="secondary" disabled={recoveryLoading} onClick={() => void reloadRecoveredAttempts()}>
+              Reintentar comprobación
+            </Button>
+          </div>
+        )}
+        {recoveredAttempts.cut && (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-on-surface">
+            <p role="status" className="min-w-0 flex-1">Hay un corte anterior cuya respuesta no llegó. Se comprobará la misma captura antes de permitir otra.</p>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void retryRecoveredCut()}>
+              Comprobar corte anterior
+            </Button>
+          </div>
+        )}
+        {recoveredAttempts.withdraw && (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-on-surface">
+            <p role="status" className="min-w-0 flex-1">Hay un retiro anterior cuya respuesta no llegó. Se comprobará la misma captura antes de permitir otro.</p>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void retryRecoveredWithdraw()}>
+              Comprobar retiro anterior
+            </Button>
+          </div>
+        )}
         {cutAttempt?.snapshot && !cutOpen && <PendingAttemptNotice what="corte" onReview={reviewCutAttempt} />}
         {withdrawAttempt?.snapshot && !withdrawing && <PendingAttemptNotice what="retiro" onReview={reviewWithdrawAttempt} />}
         {cutAttempt?.reconciliationRequired && !cutOpen && (
@@ -1129,11 +1205,99 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     }
   }
 
+  async function reloadRecoveredAttempts() {
+    if (!openPoint) return;
+    setRecoveryLoading(true);
+    setRecoveryError(null);
+    try {
+      const [cut, withdraw] = await Promise.all([
+        managePointOperationIntent({ action: "load", storeId, pointId: openPoint.id, kind: "cut" }),
+        managePointOperationIntent({ action: "load", storeId, pointId: openPoint.id, kind: "withdraw" }),
+      ]);
+      const cutPayload = cut.intent?.payload as RegisterPointCutParams | undefined;
+      const withdrawPayload = withdraw.intent?.payload as WithdrawFromPointParams | undefined;
+      setRecoveredAttempts({
+        ...(cutPayload?.intentId ? { cut: cutPayload } : {}),
+        ...(withdrawPayload?.intentId ? { withdraw: withdrawPayload } : {}),
+      });
+    } catch {
+      setRecoveryError("No se pudo comprobar si quedó pendiente una operación anterior. Reintenta antes de iniciar otra.");
+    } finally {
+      setRecoveryLoading(false);
+    }
+  }
+
+  async function clearStoredIntent(kind: "cut" | "withdraw", intentId: string) {
+    if (!openPoint) return;
+    try {
+      await managePointOperationIntent({ action: "clear", storeId, pointId: openPoint.id, kind, intentId });
+    } catch {
+      // A leftover record only causes a safe idempotent retry after reload.
+    }
+  }
+
+  async function retryRecoveredCut() {
+    const payload = recoveredAttempts.cut;
+    if (!payload) return;
+    setBusy(true);
+    setRecoveryError(null);
+    try {
+      const result = await registerPointCut(payload);
+      if (result.intentMismatch) {
+        toast.error("El servidor encontró otra captura con esta intención. Revisa Cortes antes de iniciar una operación nueva.");
+      } else {
+        toast.success(result.registered ? "Corte anterior registrado." : "El corte anterior ya estaba registrado.");
+      }
+      await clearStoredIntent("cut", payload.intentId);
+      setRecoveredAttempts((current) => ({ ...current, cut: undefined }));
+      if (!result.intentMismatch) setSelectionClearSignal((counter) => counter + 1);
+    } catch (error) {
+      if (outcomeIsUnknown(error)) {
+        setRecoveryError("La respuesta sigue sin confirmarse. Conservamos la misma captura para volver a comprobarla.");
+      } else {
+        await clearStoredIntent("cut", payload.intentId);
+        setRecoveredAttempts((current) => ({ ...current, cut: undefined }));
+        toast.error(refusalText(error, "No se pudo comprobar el corte anterior."));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryRecoveredWithdraw() {
+    const payload = recoveredAttempts.withdraw;
+    if (!payload) return;
+    setBusy(true);
+    setRecoveryError(null);
+    try {
+      const result = await withdrawFromPoint(payload);
+      if (result.intentMismatch) {
+        toast.error("El servidor encontró otra captura con esta intención. Revisa los retiros antes de iniciar otro.");
+      } else {
+        toast.success(result.withdrawn ? `Retiro anterior confirmado: ${result.units ?? 0} piezas.` : "El retiro anterior ya estaba aplicado.");
+      }
+      await clearStoredIntent("withdraw", payload.intentId);
+      setRecoveredAttempts((current) => ({ ...current, withdraw: undefined }));
+      if (!result.intentMismatch) setSelectionClearSignal((counter) => counter + 1);
+    } catch (error) {
+      if (outcomeIsUnknown(error)) {
+        setRecoveryError("La respuesta sigue sin confirmarse. Conservamos la misma captura para volver a comprobarla.");
+      } else {
+        await clearStoredIntent("withdraw", payload.intentId);
+        setRecoveredAttempts((current) => ({ ...current, withdraw: undefined }));
+        toast.error(refusalText(error, "No se pudo comprobar el retiro anterior."));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function confirmCut() {
     if (!openPoint || commissionInvalid || !cutRate || !cutPlan || cutPlan.errors.length > 0) return;
+    setCutReviewNote(null);
     setBusy(true);
     try {
-      const result = await registerPointCut({
+      const payload: RegisterPointCutParams = {
         storeId,
         pointId: openPoint.id,
         intentId: cutAttempt?.intentId ?? "",
@@ -1145,8 +1309,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         expectedWriteOffAllocations: cutPlan.writeOffAllocations,
         ...(cutObservations.trim() ? { observations: cutObservations.trim() } : {}),
         expectedSaleAllocations: cutPlan.saleAllocations,
-      });
+      };
+      await managePointOperationIntent({ action: "save", storeId, pointId: openPoint.id, kind: "cut", payload });
+      const result = await registerPointCut(payload);
       if (result.intentMismatch && result.existingOperation) {
+        await clearStoredIntent("cut", payload.intentId);
         const existingOperation = result.existingOperation;
         setCutAttempt((attempt) => attempt ? {
           ...attempt,
@@ -1159,6 +1326,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         );
         return;
       }
+      await clearStoredIntent("cut", payload.intentId);
       const net = result.totals?.netCents;
       toast.success(
         result.registered
@@ -1180,7 +1348,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       // Unknown outcome: the retry keeps what was reviewed. A refusal stated
       // before anything was written lets the next reopening re-read the stock.
       const snapshot = outcomeIsUnknown(error) ? confirmEntries : null;
-      setCutAttempt((attempt) => (attempt ? { ...attempt, snapshot } : attempt));
+      setCutAttempt((attempt) => (attempt ? { ...attempt, snapshot, reviewedEntries: confirmEntries } : attempt));
+      if (!outcomeIsUnknown(error) && cutAttempt?.intentId) await clearStoredIntent("cut", cutAttempt.intentId);
       setCutError(refusalText(error, "No se pudo registrar el corte. Intenta de nuevo."));
     } finally {
       setBusy(false);
@@ -1224,11 +1393,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     const lines = withdrawal.map(({ dimension: { quantity, ...dimension } }) => ({ ...dimension, qty: quantity }));
     setBusy(true);
     try {
-      const result = await withdrawFromPoint({
+      const payload: WithdrawFromPointParams = {
         storeId, pointId: openPoint.id, intentId: withdrawAttempt?.intentId ?? "", lines,
         expectedAllocations: withdrawal.flatMap(({ allocations }) => allocations),
-      });
+      };
+      await managePointOperationIntent({ action: "save", storeId, pointId: openPoint.id, kind: "withdraw", payload });
+      const result = await withdrawFromPoint(payload);
       if (result.intentMismatch && result.existingOperation) {
+        await clearStoredIntent("withdraw", payload.intentId);
         const existingOperation = result.existingOperation;
         setWithdrawAttempt((attempt) => attempt ? {
           ...attempt,
@@ -1241,6 +1413,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         );
         return;
       }
+      await clearStoredIntent("withdraw", payload.intentId);
       toast.success(
         result.withdrawn
           ? `Retiro: ${result.units} piezas de vuelta al almacén.`
@@ -1254,6 +1427,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     } catch (error) {
       const snapshot = outcomeIsUnknown(error) ? confirmEntries : null;
       setWithdrawAttempt((attempt) => (attempt ? { ...attempt, snapshot } : attempt));
+      if (!outcomeIsUnknown(error) && withdrawAttempt?.intentId) await clearStoredIntent("withdraw", withdrawAttempt.intentId);
       setWithdrawError(refusalText(error, "No se pudo retirar la mercancía. Intenta de nuevo."));
     } finally {
       setBusy(false);
@@ -1578,9 +1752,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     subtitle="Súrtelo del almacén o convierte un pedido confirmado."
                     action={
                       <div className="flex flex-wrap justify-center gap-2">
-                        <Button onClick={() => setStocking(true)}>Surtir del almacén</Button>
+                        <Button disabled={recoveryBlocksOperations} onClick={() => setStocking(true)}>Surtir del almacén</Button>
                         <Button
                           variant="secondary"
+                          disabled={recoveryBlocksOperations}
                           onClick={() => {
                             setSurtidoOrder(null);
                             setPhysicalDate(todayIso());
@@ -1594,7 +1769,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   />
                 ) : (
                   <>
-                    <Button variant="secondary" onClick={() => setStocking(true)}>
+                    <Button variant="secondary" disabled={recoveryBlocksOperations} onClick={() => setStocking(true)}>
                       Surtir del almacén
                     </Button>
                     <PointInventory
@@ -1603,7 +1778,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       operations={pointOperations}
                       clearSignal={selectionClearSignal}
                       pendingAttempt={pendingAttemptNotices()}
-                      busy={busy || cutOpen || withdrawing}
+                      busy={busy || cutOpen || withdrawing || recoveryBlocksOperations}
                       onSelectionCleared={() => {
                         // #605 (H1): discarding the selection must not erase
                         // an attempt whose outcome is unknown — its intentId
@@ -1642,7 +1817,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         // An unknown outcome retries what the operator reviewed
                         // then; otherwise the inventory as it is now.
                         const fresh = cutAttempt === null || cutAttempt.detached === true;
-                        setConfirmEntries(!fresh && cutAttempt?.snapshot ? cutAttempt.snapshot : pointEntries);
+                        setConfirmEntries(!fresh ? cutAttempt?.reviewedEntries ?? cutAttempt?.snapshot ?? pointEntries : pointEntries);
                         if (fresh) {
                           const nextDate = todayIso();
                           const nextCommission = suggestedCommission;
@@ -1658,12 +1833,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                           // second write. Its snapshot stays reviewable while
                           // the dialog previews the new capture.
                           setCutAttempt((attempt) => (attempt?.discarded
-                            ? { ...attempt, selection: selected, cutDate: nextDate, commissionPct: nextCommission, commissionTouched: false, observations: "", detached: true, discarded: true }
-                            : { intentId: uid(), snapshot: null, selection: selected, cutDate: nextDate, commissionPct: nextCommission, commissionTouched: false, observations: "" }));
+                            ? { ...attempt, reviewedEntries: attempt.reviewedEntries ?? attempt.snapshot ?? pointEntries, selection: selected, cutDate: nextDate, commissionPct: nextCommission, commissionTouched: false, observations: "", detached: true, discarded: true }
+                            : { intentId: uid(), snapshot: null, reviewedEntries: pointEntries, selection: selected, cutDate: nextDate, commissionPct: nextCommission, commissionTouched: false, observations: "" }));
                         } else {
-                          setCutAttempt((attempt) => attempt ? { ...attempt, selection: selected } : { intentId: uid(), snapshot: null, selection: selected });
+                          setCutAttempt((attempt) => attempt ? { ...attempt, reviewedEntries: attempt.reviewedEntries ?? attempt.snapshot ?? pointEntries, selection: selected } : { intentId: uid(), snapshot: null, reviewedEntries: pointEntries, selection: selected });
                         }
                         setCutError(null);
+                        setCutReviewNote(null);
                         setCutOpen(true);
                       }}
                       onWithdraw={(selected) => {
@@ -2333,16 +2509,37 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           // #598: the actions stay pinned; the reason that blocks or refused
           // the cut reads right above them, never scrolled out of sight.
           // Nothing to read → null: the flag above is what pins the actions.
-          cutError || cutPlan?.errors.length ? (
+          cutError || cutReviewNote || cutAllocationChanged || cutPlan?.errors.length ? (
             <>
+              {cutReviewNote && <p role="status" className="text-sm text-on-surface-soft">{cutReviewNote}</p>}
               {cutError && (
                 <p ref={cutErrorRef} tabIndex={-1} role="alert" className="text-sm text-danger">
                   {cutError}
                 </p>
               )}
+              {(cutAllocationChanged || cutError?.includes("Cambió el inventario del corte")) && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    const currentEntries = pointEntries;
+                    setConfirmEntries(currentEntries);
+                    setCutAttempt((attempt) => attempt ? { ...attempt, reviewedEntries: currentEntries } : attempt);
+                    setCutError(null);
+                    setCutReviewNote("Inventario actualizado. Revisa de nuevo las piezas y el importe antes de confirmar.");
+                  }}
+                >
+                  Revisar inventario actual
+                </Button>
+              )}
               {!cutError && cutPlan && cutPlan.errors.length > 0 && (
                 <p role="alert" className="text-sm text-danger">
                   {cutPlan.errors.join(" ")}
+                </p>
+              )}
+              {!cutError && cutAllocationChanged && (
+                <p role="alert" className="text-sm text-danger">
+                  Cambió el inventario del corte. La asignación que revisaste ya no está disponible; revisa las piezas antes de confirmar.
                 </p>
               )}
             </>
@@ -2375,6 +2572,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <Button
               disabled={
                 busy ||
+                cutAllocationChanged ||
                 cutAttempt?.reconciliationRequired === true ||
                 commissionInvalid ||
                 !cutRate ||

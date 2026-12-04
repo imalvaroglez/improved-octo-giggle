@@ -99,6 +99,26 @@ export interface RegisterPointCutResult {
   totals?: RegisterPointCutParams extends never ? never : Record<string, unknown>;
 }
 
+export type PointOperationIntentKind = "cut" | "withdraw";
+export interface PointOperationIntent<TPayload extends object = Record<string, unknown>> {
+  storeId: string;
+  pointId: string;
+  ownerUid: string;
+  kind: PointOperationIntentKind;
+  intentId: string;
+  payload: TPayload;
+  updatedAt?: unknown;
+}
+export async function managePointOperationIntentTrusted<TPayload extends object = Record<string, unknown>>(
+  input: { action: "save"; storeId: string; pointId: string; kind: PointOperationIntentKind; payload: TPayload } |
+    { action: "load"; storeId: string; pointId: string; kind: PointOperationIntentKind } |
+    { action: "clear"; storeId: string; pointId: string; kind: PointOperationIntentKind; intentId: string }
+): Promise<{ saved?: true; cleared?: true; intent?: PointOperationIntent<TPayload> | null }> {
+  const call = httpsCallable(functionsInstance(), "managePointOperationIntent");
+  const res = await call(input);
+  return res.data as { saved?: true; cleared?: true; intent?: PointOperationIntent<TPayload> | null };
+}
+
 export async function registerPointCutTrusted(params: RegisterPointCutParams): Promise<RegisterPointCutResult> {
   const call = httpsCallable<RegisterPointCutParams, RegisterPointCutResult>(functionsInstance(), "registerPointCut");
   const res = await call(params);
@@ -214,13 +234,15 @@ export interface WithdrawResult {
   units?: number;
 }
 
-export async function withdrawFromPointTrusted(params: {
+export interface WithdrawFromPointParams {
   storeId: string;
   pointId: string;
   intentId: string;
   lines: WithdrawLine[];
   expectedAllocations: ExpectedPointAllocation[];
-}): Promise<WithdrawResult> {
+}
+
+export async function withdrawFromPointTrusted(params: WithdrawFromPointParams): Promise<WithdrawResult> {
   const call = httpsCallable<Parameters<typeof withdrawFromPointTrusted>[0], WithdrawResult>(functionsInstance(), "withdrawFromPoint");
   const res = await call(params);
   return res.data;

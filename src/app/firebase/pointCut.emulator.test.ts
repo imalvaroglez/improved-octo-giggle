@@ -265,6 +265,19 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     expect(op.status).toBe("sin_cobro");
   });
 
+  it("rechaza una línea de venta con cantidad cero sin crear operación ni alterar inventario", async () => {
+    const consumedBefore = (await getDoc(doc(holder.db, "pointEntries/pe-cut-1"))).data()!.consumedQty;
+    await expect(callCut(operator.app, "registerPointCut", {
+      storeId: "pt-store", pointId: PT, intentId: "cut-zero-quantity", effectiveDate: "2026-11-26",
+      commissionRate: 0.2,
+      lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 0 }],
+      expectedSaleAllocations: [], expectedWriteOffAllocations: [],
+    })).rejects.toThrow(/mayor a cero/i);
+
+    expect((await getDoc(doc(holder.db, "pointOperations/corte_cut-zero-quantity"))).exists()).toBe(false);
+    expect((await getDoc(doc(holder.db, "pointEntries/pe-cut-1"))).data()!.consumedQty).toBe(consumedBefore);
+  });
+
   it("una operadora ajena a la tienda no puede registrar cortes", async () => {
     await expect(callCutLegacy(outsider.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-x", effectiveDate: "2026-11-21",
@@ -1355,6 +1368,86 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación de asi
     expect(await corteDoc("corte_rx-obs-blank")).not.toHaveProperty("observations");
     // Three cuts of one «Aretes» each.
     expect(await consumed()).toEqual([4, 1, 3]);
+  });
+
+  it("rechaza venta de cantidad cero antes de escribir operación o inventario", async () => {
+    const consumedBefore = await consumed();
+    await expect(callCut(operator.app, "registerPointCut", {
+      ...base, intentId: "rx-zero-quantity", lines: [{ productId: "p2", markedPriceCents: 10000, soldQty: 0 }],
+      expectedSaleAllocations: [], expectedWriteOffAllocations: [],
+    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+    expect(await corteDoc("corte_rx-zero-quantity")).toBeUndefined();
+    expect(await consumed()).toEqual(consumedBefore);
+  });
+
+  it("recupera una intención persistida por callable tras una nueva llamada y niega mutación directa del cliente", async () => {
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/rx-durable-product"), { storeId: STORE, name: "Collar de recuperación", variants: [], quantityOnHand: 0 });
+      await setDoc(doc(fs, "pointEntries/pe-rx-durable"), {
+        id: "pe-rx-durable", storeId: STORE, pointId: RX, productId: "rx-durable-product", productName: "Collar de recuperación",
+        entryDate: "2026-11-01", quantity: 2, consumedQty: 0, markedPriceCents: 10000, unitCostCents: 4000, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    const payload = {
+      ...base, intentId: "rx-durable-cut",
+      lines: [{ productId: "rx-durable-product", markedPriceCents: 10000, soldQty: 1 }],
+      writeOffs: [], expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-rx-durable", quantity: 1 }] }],
+      expectedWriteOffAllocations: [],
+    };
+    await expect(setDoc(doc(reader, "pointOperationIntents/direct-write"), {
+      storeId: STORE, pointId: RX, ownerUid: "rx-user", kind: "cut", intentId: "spoof", payload,
+    })).rejects.toThrow();
+    await expect(setDoc(doc(reader, "pointEntries/pe-rx-a"), { consumedQty: 1 })).rejects.toThrow();
+    await expect(setDoc(doc(reader, "pointOperations/direct-write"), { storeId: STORE })).rejects.toThrow();
+
+    await expect(callCut(operator.app, "managePointOperationIntent", {
+      action: "save", storeId: STORE, pointId: RX, kind: "cut", payload,
+    })).resolves.toMatchObject({ data: { saved: true } });
+    const afterReload = await callCut(operator.app, "managePointOperationIntent", {
+      action: "load", storeId: STORE, pointId: RX, kind: "cut",
+    });
+    expect(afterReload.data).toMatchObject({ intent: { intentId: payload.intentId, payload } });
+    await expect(callCut(operator.app, "managePointOperationIntent", {
+      action: "clear", storeId: STORE, pointId: RX, kind: "cut", intentId: payload.intentId,
+    })).resolves.toMatchObject({ data: { cleared: false } });
+
+    await expect(callCut(operator.app, "registerPointCut", payload)).resolves.toMatchObject({ data: { registered: true } });
+
+    await expect(callCut(operator.app, "managePointOperationIntent", {
+      action: "clear", storeId: STORE, pointId: RX, kind: "cut", intentId: payload.intentId,
+    })).resolves.toMatchObject({ data: { cleared: true } });
+    await expect(callCut(operator.app, "managePointOperationIntent", {
+      action: "load", storeId: STORE, pointId: RX, kind: "cut",
+    })).resolves.toMatchObject({ data: { intent: null } });
+
+    const refusedPayload = {
+      ...payload, intentId: "rx-durable-refused",
+      expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-rx-b", quantity: 1 }] }],
+    };
+    await callCut(operator.app, "managePointOperationIntent", {
+      action: "save", storeId: STORE, pointId: RX, kind: "cut", payload: refusedPayload,
+    });
+    await expect(callCut(operator.app, "registerPointCut", refusedPayload)).rejects.toMatchObject({
+      code: "functions/failed-precondition",
+    });
+    await expect(callCut(operator.app, "managePointOperationIntent", {
+      action: "clear", storeId: STORE, pointId: RX, kind: "cut", intentId: refusedPayload.intentId,
+    })).resolves.toMatchObject({ data: { cleared: true } });
+
+    const refusedWithdraw = {
+      storeId: STORE, pointId: RX, intentId: "rx-durable-withdraw-refused",
+      lines: [{ productId: "rx-durable-product", qty: 1 }], expectedAllocations: [{ entryId: "pe-rx-missing", quantity: 1 }],
+    };
+    await callCut(operator.app, "managePointOperationIntent", {
+      action: "save", storeId: STORE, pointId: RX, kind: "withdraw", payload: refusedWithdraw,
+    });
+    await expect(callCut(operator.app, "withdrawFromPoint", refusedWithdraw)).rejects.toMatchObject({
+      code: "functions/failed-precondition",
+    });
+    await expect(callCut(operator.app, "managePointOperationIntent", {
+      action: "clear", storeId: STORE, pointId: RX, kind: "withdraw", intentId: refusedWithdraw.intentId,
+    })).resolves.toMatchObject({ data: { cleared: true } });
   });
 
   it("si otra sesión agota la entrega revisada, omitir asignaciones no consume la siguiente", async () => {

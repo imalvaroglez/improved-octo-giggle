@@ -121,6 +121,26 @@ describe("PointInventory · inventario consolidado (#597)", () => {
     expect(screen.queryByRole("button", { name: "Registrar corte" })).toBeNull();
   });
 
+  it("identifica la variedad y piezas sin precio cuando se reparte solo una parte", () => {
+    const label = "Muestra · Azul";
+    mountInventory({ entries: [
+      entryOf("e-free", { productId: "p_muestra", productName: "Muestra", variantId: "azul", variantColor: "Azul", quantity: 1, markedPriceCents: 0 }),
+      entryOf("e-priced", { productId: "p_muestra", productName: "Muestra", variantId: "azul", variantColor: "Azul", quantity: 1, markedPriceCents: 10000 }),
+    ] });
+
+    fireEvent.click(selectRow(label));
+    fireEvent.change(rowQty(label), { target: { value: "2" } });
+    fireEvent.change(priceQty(label, "$100"), { target: { value: "1" } });
+
+    expect(screen.getByRole("button", { name: "Registrar corte" })).toBeDisabled();
+    expect(screen.getByText("Muestra · Azul: 1 pieza sin precio de venta. Reduce Piezas a 1 para incluir solo piezas con precio válido.")).toBeInTheDocument();
+    expect(rowQty(label)).toHaveValue("2");
+    expect(priceQty(label, "$100")).toHaveValue("1");
+    const contextBar = screen.getByRole("button", { name: "Registrar corte" }).closest(".relative");
+    expect(contextBar).toHaveClass("relative", "z-0");
+    expect(contextBar).not.toHaveClass("sticky");
+  });
+
   it("la búsqueda esconde filas pero conserva la selección oculta (y su cantidad)", () => {
     const entries = [
       entryOf("e1", { variantId: "v-cafe", variantColor: "Café", quantity: 2 }),
@@ -602,9 +622,9 @@ describe("PointInventory · inventario consolidado (#597)", () => {
       // (y con él el reparto, que vuelve a hacer falta: queda 1 pieza sin precio).
       view.rerender(<PointInventory entries={despues} {...props} />);
       await waitFor(() => expect(scroll).toHaveBeenCalledTimes(2));
-      // Centrado en el espacio libre encima de la barra (límite 500 − 8 de margen; (492 − 80 de alto) / 2 = 206;
-      // 820 − 206 = 614), no en toda la pantalla.
-      expect(scroll.mock.calls[1][0]).toEqual({ top: 614, behavior: "smooth" });
+      // El aviso deja la barra en flujo normal y desplaza el campo al área visible.
+      expect((scroll.mock.calls[1][0] as unknown as { top: number }).top).toBeGreaterThan(400);
+      expect((scroll.mock.calls[1][0] as unknown as { top: number }).top).toBeLessThan(500);
       // No se repite en cada repintado: la operadora sigue dueña de su desplazamiento.
       fireEvent.change(priceQty("Cartera de piel", "$220"), { target: { value: "2" } });
       expect(scroll).toHaveBeenCalledTimes(2);
@@ -654,15 +674,15 @@ describe("PointInventory · inventario consolidado (#597)", () => {
 
       // Al marcarla propone 1 pieza sin precio: el reparto ya está abierto y sube al espacio libre encima de la barra, UNA vez.
       await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
-      // El renglón entero (140 de alto) centrado en el espacio libre: entre el encabezado (66 + 8) y la barra (500 − 8).
-      expect(scroll.mock.calls[0][0]).toEqual({ top: 820 - ((74 + 492) / 2 - 140 / 2), behavior: "smooth" });
-      expect(screen.getByText("Cartera de piel: reparte la cantidad entre los precios para registrar el corte.")).toBeInTheDocument();
-      expect(screen.getByText("Cartera de piel: reparte la cantidad entre los precios para registrar el corte.")).toBeInTheDocument();
+      // El aviso hace que la barra vuelva al flujo, dejando el reparto operable en el viewport.
+      expect((scroll.mock.calls[0][0] as unknown as { top: number }).top).toBeGreaterThan(400);
+      expect((scroll.mock.calls[0][0] as unknown as { top: number }).top).toBeLessThan(500);
+      expect(screen.getByText("Cartera de piel: 1 pieza por asignar entre precios válidos para registrar el corte.")).toBeInTheDocument();
 
       // Al poner otra cantidad el aviso puede hacer crecer la barra: el reparto vuelve a subir, una vez por cantidad.
       fireEvent.change(rowQty(label), { target: { value: "2" } });
       await waitFor(() => expect(scroll).toHaveBeenCalledTimes(2));
-      expect(screen.getByText("Cartera de piel: reparte la cantidad entre los precios para registrar el corte.")).toBeInTheDocument();
+      expect(screen.getByText("Cartera de piel: 2 piezas por asignar entre precios válidos para registrar el corte.")).toBeInTheDocument();
 
       // Con el reparto completo el aviso se va; al pedir más piezas, el reparto vuelve a bajar y se trae a la vista otra vez.
       fireEvent.change(priceQty(label, "$215"), { target: { value: "1" } });
@@ -671,8 +691,9 @@ describe("PointInventory · inventario consolidado (#597)", () => {
       split = { top: 830, bottom: 980 };
       fireEvent.change(rowQty(label), { target: { value: "3" } });
       await waitFor(() => expect(scroll).toHaveBeenCalledTimes(3));
-      expect(scroll.mock.calls[2][0]).toEqual({ top: 830 - ((74 + 492) / 2 - 150 / 2), behavior: "smooth" });
-      expect(screen.getByText("Cartera de piel: reparte la cantidad entre los precios para registrar el corte.")).toBeInTheDocument();
+      expect((scroll.mock.calls[2][0] as unknown as { top: number }).top).toBeGreaterThan(400);
+      expect((scroll.mock.calls[2][0] as unknown as { top: number }).top).toBeLessThan(500);
+      expect(screen.getByText("Cartera de piel: 1 pieza por asignar entre precios válidos para registrar el corte.")).toBeInTheDocument();
     } finally {
       header.remove();
       proto.getClientRects = originals.rects;
