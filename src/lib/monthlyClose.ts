@@ -266,100 +266,107 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     // ── Ventas: entregas verificables, cada evento UNA vez (id idempotente).
     // #129 r2: corrupt amounts/dates degrade THIS order into coverage instead
     // of throwing RangeError and killing the whole preview.
-    let unreadable = false;
-    const seenDeliveryIds = new Set<string>();
-    for (const delivery of order.deliveries ?? []) {
-      if (seenDeliveryIds.has(delivery.id)) continue; // retry of the same intent
-      seenDeliveryIds.add(delivery.id);
-      if (typeof delivery.deliveredAt !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(delivery.deliveredAt)) {
-        unreadable = true;
-        continue;
-      }
-      if (cdmxMonthKey(delivery.deliveredAt) !== monthKey) continue;
-      for (const line of delivery.lines) {
-        if (!Number.isInteger(line.quantity) || line.quantity <= 0) continue;
-        const item = items.find((candidate) => stockDimensionKey(candidate.productId ?? "", candidate.variantId) === stockDimensionKey(line.productId, line.variantId));
-        if (!item) {
-          // The delivery declares pieces whose line left the order: the
-          // evidence stays VISIBLE (review r2: never silently dropped).
-          coverage.deliveredWithoutLine.push({ orderId: order.id, reference: orderReference(order), quantity: line.quantity });
-          continue;
-        }
-        if (typeof item.unitPrice !== "number" || !Number.isFinite(item.unitPrice)) {
+    const convertedToPoint = Boolean(order.convertedToPointId);
+    // #568: once the reservation moved to a physical point, its point cuts
+    // are the sales source. Old order payment/incident ledgers must not be
+    // recognized a second time from the converted order.
+    if (convertedToPoint) continue;
+    if (!convertedToPoint) {
+      let unreadable = false;
+      const seenDeliveryIds = new Set<string>();
+      for (const delivery of order.deliveries ?? []) {
+        if (seenDeliveryIds.has(delivery.id)) continue; // retry of the same intent
+        seenDeliveryIds.add(delivery.id);
+        if (typeof delivery.deliveredAt !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(delivery.deliveredAt)) {
           unreadable = true;
           continue;
         }
-        salesCents += orderAmountCents(item.unitPrice, line.quantity);
-        details.sales.push({
-          date: delivery.deliveredAt.slice(0, 10),
-          kind: "sale",
-          reference: orderReference(order),
-          orderId: order.id,
-          customerName: customerNameOf(order.customerId),
-          concept: `Venta entregada · ${item.productName}`,
-          productName: item.productName,
-          amountCents: orderAmountCents(item.unitPrice, line.quantity),
-          evidence: "verified",
-        });
-        if (typeof item.cost === "number" && Number.isFinite(item.cost)) {
-          const costAmount = orderAmountCents(item.cost, line.quantity);
-          costCents += costAmount;
-          details.costs.push({
+        if (cdmxMonthKey(delivery.deliveredAt) !== monthKey) continue;
+        for (const line of delivery.lines) {
+          if (!Number.isInteger(line.quantity) || line.quantity <= 0) continue;
+          const item = items.find((candidate) => stockDimensionKey(candidate.productId ?? "", candidate.variantId) === stockDimensionKey(line.productId, line.variantId));
+          if (!item) {
+            // The delivery declares pieces whose line left the order: the
+            // evidence stays VISIBLE (review r2: never silently dropped).
+            coverage.deliveredWithoutLine.push({ orderId: order.id, reference: orderReference(order), quantity: line.quantity });
+            continue;
+          }
+          if (typeof item.unitPrice !== "number" || !Number.isFinite(item.unitPrice)) {
+            unreadable = true;
+            continue;
+          }
+          salesCents += orderAmountCents(item.unitPrice, line.quantity);
+          details.sales.push({
             date: delivery.deliveredAt.slice(0, 10),
-            kind: "cost",
+            kind: "sale",
             reference: orderReference(order),
             orderId: order.id,
             customerName: customerNameOf(order.customerId),
-            concept: `Costo de ${item.productName}`,
+            concept: `Venta entregada · ${item.productName}`,
             productName: item.productName,
-            amountCents: -costAmount,
+            amountCents: orderAmountCents(item.unitPrice, line.quantity),
             evidence: "verified",
           });
-        } else {
-          // #630: merchandise registered before the historical-cost policy may
-          // never have had a capturable cost — its EXISTING catalog cost is
-          // the transition base (PO, 30-nov). Post-policy pieces keep rule 4:
-          // a missing cost stays a pending incidence, never catalog-substituted.
-          const transitionCost = transitionCostBaseOf(inputs.products, inputs.adoptedCostBases, storeId, line.productId, line.variantId);
-          if (transitionCost !== undefined) {
-            const costAmount = orderAmountCents(transitionCost, line.quantity);
+          if (typeof item.cost === "number" && Number.isFinite(item.cost)) {
+            const costAmount = orderAmountCents(item.cost, line.quantity);
             costCents += costAmount;
-            coverage.linesWithInheritedCost.push({
-              orderId: order.id,
-              reference: orderReference(order),
-              productName: item.productName,
-              quantity: line.quantity,
-              unitCost: transitionCost,
-              // #630 r2: the dimension the adopted base freezes (screen seals
-              // it the first time the recognized line adopts).
-              productId: line.productId,
-              variantId: line.variantId,
-            });
             details.costs.push({
               date: delivery.deliveredAt.slice(0, 10),
               kind: "cost",
               reference: orderReference(order),
               orderId: order.id,
               customerName: customerNameOf(order.customerId),
-              concept: `Costo de ${item.productName} · base heredada de transición`,
+              concept: `Costo de ${item.productName}`,
               productName: item.productName,
               amountCents: -costAmount,
-              evidence: "inherited",
+              evidence: "verified",
             });
           } else {
-            coverage.linesWithoutCost.push({ orderId: order.id, reference: orderReference(order), productName: item.productName, quantity: line.quantity });
+            // #630: merchandise registered before the historical-cost policy may
+            // never have had a capturable cost — its EXISTING catalog cost is
+            // the transition base (PO, 30-nov). Post-policy pieces keep rule 4:
+            // a missing cost stays a pending incidence, never catalog-substituted.
+            const transitionCost = transitionCostBaseOf(inputs.products, inputs.adoptedCostBases, storeId, line.productId, line.variantId);
+            if (transitionCost !== undefined) {
+              const costAmount = orderAmountCents(transitionCost, line.quantity);
+              costCents += costAmount;
+              coverage.linesWithInheritedCost.push({
+                orderId: order.id,
+                reference: orderReference(order),
+                productName: item.productName,
+                quantity: line.quantity,
+                unitCost: transitionCost,
+                // #630 r2: the dimension the adopted base freezes (screen seals
+                // it the first time the recognized line adopts).
+                productId: line.productId,
+                variantId: line.variantId,
+              });
+              details.costs.push({
+                date: delivery.deliveredAt.slice(0, 10),
+                kind: "cost",
+                reference: orderReference(order),
+                orderId: order.id,
+                customerName: customerNameOf(order.customerId),
+                concept: `Costo de ${item.productName} · base heredada de transición`,
+                productName: item.productName,
+                amountCents: -costAmount,
+                evidence: "inherited",
+              });
+            } else {
+              coverage.linesWithoutCost.push({ orderId: order.id, reference: orderReference(order), productName: item.productName, quantity: line.quantity });
+            }
           }
         }
       }
-    }
-    if (unreadable) {
-      coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order), reason: "monto o fecha no interpretable" });
-    }
+      if (unreadable) {
+        coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order), reason: "monto o fecha no interpretable" });
+      }
 
-    // Legacy «Entregado» without delivery evidence: no verifiable date —
-    // stays OUT of the sales and VISIBLE (never silently recognized).
-    if ((order.deliveries ?? []).length === 0 && effectiveOrderStatus(order) === "delivered") {
-      coverage.deliveredWithoutDate.push({ orderId: order.id, reference: orderReference(order) });
+      // Legacy «Entregado» without delivery evidence: no verifiable date —
+      // stays OUT of the sales and VISIBLE (never silently recognized).
+      if ((order.deliveries ?? []).length === 0 && effectiveOrderStatus(order) === "delivered") {
+        coverage.deliveredWithoutDate.push({ orderId: order.id, reference: orderReference(order) });
+      }
     }
 
     // ── Cobros: su fecha real. Sin fecha = «Fecha por confirmar» (fuera del total).
