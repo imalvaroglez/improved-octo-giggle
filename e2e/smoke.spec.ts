@@ -1,5 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
-import { loginAsFirstAdmin, gotoSantiHome, openCatalog, gotoClean, writeEmulatorDoc, writeEmulatorDocAsOwner } from "./helpers";
+import { loginAsFirstAdmin, gotoSantiHome, switchToStore, openCatalog, gotoClean, writeEmulatorDoc, writeEmulatorDocAsOwner } from "./helpers";
 
 // Real end-to-end smoke against the Firebase Emulator. Firebase Auth persists to
 // indexedDB, which Playwright's storageState does NOT capture — so the session
@@ -129,6 +129,61 @@ test("create an order and advance its status", async ({ sharedPage: page }) => {
   await expect(page.locator("h3").first()).toBeVisible();
 });
 
+test("@functions #568 entrega la última pieza desde Pedidos y la incorpora al primer surtido", async ({ sharedPage: page }) => {
+  await gotoSantiHome(page);
+  await switchToStore(page, "Olivia");
+  const suffix = Date.now();
+  const customer = `Surtido ${suffix}`;
+  const pointId = `store_olivia__e2e-${suffix}`;
+  await writeEmulatorDocAsOwner("points", pointId, {
+    id: pointId, storeId: "store_olivia", name: `Punto E2E ${suffix}`, active: true,
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  });
+
+  await gotoClean(page, "/pedidos/nuevo");
+  await page.getByRole("button", { name: "+ Nuevo cliente" }).click();
+  await page.getByLabel("Nombre", { exact: true }).fill(customer);
+  await page.getByLabel("Teléfono").fill("5500000000");
+  await page.getByRole("button", { name: "Guardar cliente" }).click();
+  await expect(page.getByRole("combobox", { name: "Cliente", exact: true })).toHaveValue(customer);
+  await page.getByLabel("Producto").first().fill("Anillo de plata 925");
+  await page.getByLabel("Cantidad").first().fill("1");
+  await page.getByLabel("Precio unitario").first().fill("800");
+  await page.getByRole("button", { name: "Guardar pedido" }).click();
+  await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
+
+  const heading = page.getByRole("heading", { name: new RegExp(customer) });
+  const card = page.locator("div.bg-surface").filter({ has: heading }).first();
+  await expect(card).toBeVisible();
+  for (const action of ["Cotizar", "Confirmar"]) {
+    await card.getByRole("button", { name: action, exact: true }).click();
+  }
+  await card.getByRole("button", { name: "Preparar", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Preparar pedido" }).click();
+  await expect(card.getByRole("button", { name: "Marcar listo", exact: true })).toBeVisible();
+  await card.getByRole("button", { name: "Marcar listo", exact: true }).click();
+  await expect(card.getByRole("button", { name: "Entregar", exact: true })).toBeVisible();
+  await card.getByRole("button", { name: "Entregar", exact: true }).click();
+  const delivery = page.getByRole("dialog", { name: /entrega/i });
+  await delivery.getByLabel("Entregar").fill("1");
+  await delivery.getByRole("button", { name: "Registrar entrega" }).click();
+  await expect(card.getByText("Entregado", { exact: true })).toBeVisible();
+
+  await gotoClean(page, "/ventas/puntos");
+  await page.getByText(`Punto E2E ${suffix}`, { exact: true }).click();
+  await page.getByRole("button", { name: "Usar como surtido inicial" }).click();
+  const candidate = page.getByRole("button", { name: /Listo para surtir/ }).filter({ hasText: customer });
+  await expect(candidate).toBeVisible();
+  await candidate.click();
+  const preview = page.getByRole("dialog", { name: "Vista previa del surtido inicial" });
+  await preview.getByRole("checkbox", { name: /quedaron en este punto para venderse después/ }).check();
+  await preview.getByRole("button", { name: /Surtir 1 pieza/ }).click();
+  await expect(preview).toBeHidden();
+  // Verify the durable result in the already-open point inventory. The success
+  // toast is transient and can expire while emulator listeners settle.
+  await expect(page.locator("p:visible").filter({ hasText: /^Anillo de plata 925$/ }).first()).toBeVisible({ timeout: 15000 });
+});
+
 test("order editor uses styled pickers and strict numeric fields", async ({ sharedPage: page }) => {
   await gotoSantiHome(page);
   await page.goto("/pedidos/nuevo", { waitUntil: "domcontentloaded" });
@@ -176,7 +231,7 @@ test("inline customer creation keeps the order draft", async ({ sharedPage: page
   await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
 });
 
-test("create a multi-line order with live totals", async ({ sharedPage: page }) => {
+test("create a multi-line order with live totals", async ({ sharedPage: page }, testInfo) => {
   await gotoSantiHome(page);
   await page.goto("/pedidos/nuevo", { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(500);
@@ -191,12 +246,57 @@ test("create a multi-line order with live totals", async ({ sharedPage: page }) 
     await page.getByLabel("Precio unitario").first().fill("100");
   }
 
-  await expect(page.getByText("Piezas").last()).toBeVisible();
   // .first(): the fixed action bar (#234) renders a second Total/Saldo on
   // mobile (hidden on desktop) — the summary's value is the first match.
   await expect(page.getByText("$8,700").first()).toBeVisible();
+  if (testInfo.project.name === "mobile") {
+    const actionBar = page.locator('[aria-label="Acciones del pedido"]');
+    const summaryRows = actionBar.locator('[role="group"][aria-label="Resumen del pedido"] p');
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(actionBar).toBeVisible();
+      await expect(page.getByRole("group", { name: "Resumen detallado del pedido" })).toBeVisible();
+      expect(await page.getByRole("group", { name: "Resumen detallado del pedido" }).evaluate((element) => getComputedStyle(element).position)).toBe("static");
+      await expect(summaryRows).toHaveText(["Piezas 66 Total $8,700.00", "Saldo $8,700.00"]);
+      for (const row of await summaryRows.all()) {
+        await expect(row).toBeVisible();
+        expect(await row.evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThan(0);
+      }
+      const geometry = await page.evaluate(() => {
+        const bar = document.querySelector('[aria-label="Acciones del pedido"]')!.getBoundingClientRect();
+        const nav = document.querySelector('nav[aria-label="Navegación principal"]')!.getBoundingClientRect();
+        const saveButton = [...document.querySelectorAll('[aria-label="Acciones del pedido"] button')].find((button) => button.textContent?.trim() === "Guardar pedido")!;
+        const save = saveButton.getBoundingClientRect();
+        return { barBottom: bar.bottom, navTop: nav.top, saveBottom: save.bottom, overflow: document.documentElement.scrollWidth - innerWidth };
+      });
+      expect(Math.abs(geometry.barBottom - geometry.navTop)).toBeLessThanOrEqual(1);
+      expect(geometry.saveBottom).toBeLessThanOrEqual(geometry.navTop);
+      expect(geometry.overflow).toBeLessThanOrEqual(0);
+    }
+    const notes = page.getByLabel("Notas", { exact: true });
+    for (const viewport of [{ width: 320, height: 568 }, { width: 320, height: 844 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      await notes.scrollIntoViewIfNeeded();
+      await expect(notes).toBeInViewport();
+      const geometry = await page.evaluate(() => {
+        const notes = document.querySelector("main textarea")!.getBoundingClientRect();
+        const bar = document.querySelector('[aria-label="Acciones del pedido"]')!.getBoundingClientRect();
+        return { noteTop: notes.top, noteBottom: notes.bottom, barTop: bar.top, noteHeight: notes.height, overflow: document.documentElement.scrollWidth - innerWidth };
+      });
+      expect(geometry.noteHeight).toBeGreaterThan(0);
+      expect(geometry.noteTop).toBeGreaterThanOrEqual(0);
+      expect(geometry.noteBottom).toBeLessThanOrEqual(geometry.barTop + 1);
+      expect(geometry.overflow).toBeLessThanOrEqual(0);
+    }
+  } else {
+    await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"]')).toBeHidden();
+    expect(await page.getByRole("group", { name: "Resumen detallado del pedido" }).evaluate((element) => getComputedStyle(element).position)).toBe("sticky");
+  }
   await page.getByLabel("Anticipo").fill("8700");
   await expect(page.getByText("$0").first()).toBeVisible();
+  if (testInfo.project.name === "mobile") {
+    await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"] p').nth(1)).toHaveText("Saldo $0.00");
+  }
   await expect(page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).resolves.toBe(true);
   await page.getByRole("button", { name: "Guardar pedido" }).click();
   await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
@@ -554,8 +654,9 @@ test("canonical money in the order editor survives a notes save and reload (#225
 
   await card.getByRole("heading").click();
   await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
-  const received = page.getByText("Recibido", { exact: true }).locator("..");
-  const balance = page.getByText("Saldo", { exact: true }).locator("..");
+  const detailedSummary = page.getByRole("group", { name: "Resumen detallado del pedido" });
+  const received = detailedSummary.getByText("Recibido", { exact: true }).locator("..");
+  const balance = detailedSummary.getByText("Saldo", { exact: true }).locator("..");
   await expect(received).toContainText("$590.00");
   await expect(balance).toContainText("$130.00");
   await expect(page.getByLabel("Anticipo", { exact: true })).toHaveValue("0");
