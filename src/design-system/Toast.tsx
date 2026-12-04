@@ -26,9 +26,9 @@ const TONE: Record<ToastVariant, string> = {
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [reservedHeight, setReservedHeight] = useState(0);
-  const [modalTop, setModalTop] = useState<number | null>(null);
+  const [modalPlacement, setModalPlacement] = useState<{ top: number | null; dialog: HTMLElement | null }>({ top: null, dialog: null });
+  const modalTop = modalPlacement.top;
   const modalHasNoToastBand = modalTop !== null && modalTop < reservedHeight + 16;
-  const [fallbackDialog, setFallbackDialog] = useState<HTMLElement | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(1);
   const timers = useRef<Set<number>>(new Set());
@@ -81,8 +81,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
       const dialog = dialogs.length ? dialogs[dialogs.length - 1] : null;
       const top = dialog?.getBoundingClientRect().top ?? null;
-      setModalTop((current) => current === top ? current : top);
-      setFallbackDialog((current) => current === dialog ? current : dialog);
+      setModalPlacement((current) => current.top === top && current.dialog === dialog ? current : { top, dialog });
     };
     updateModalPosition();
     const observer = new MutationObserver(updateModalPosition);
@@ -133,7 +132,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       </div>
       {/* #664: main reserves this measured lane so a new toast does not move
           the operator's focused control. It sits above the app modal layers. */}
-      {modalHasNoToastBand && fallbackDialog ? createPortal(host, fallbackDialog) : host}
+      {modalHasNoToastBand && modalPlacement.dialog?.isConnected ? createPortal(host, modalPlacement.dialog) : host}
     </ToastCtx.Provider>
   );
 }
