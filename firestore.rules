@@ -698,7 +698,7 @@ service cloud.firestore {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
-        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries'])
+        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries', 'convertedToPointId'])
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.
@@ -706,6 +706,10 @@ service cloud.firestore {
       allow update: if canOperateStore(resource.data.storeId)
         && canOperateStore(request.resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId
+        // #716: only the trusted conversion callable may create the point link.
+        // Once present, the source order is immutable historical evidence.
+        && !('convertedToPointId' in resource.data)
+        && !('convertedToPointId' in request.resource.data)
         // #380 prototype: saldo a favor moves ONLY through the trusted
         // applyCredit/releaseCredit callables. The Admin SDK bypasses rules
         // (IAM), so the FINAL protection is this total client-side lock:
@@ -800,6 +804,7 @@ service cloud.firestore {
       // consumed her credit) or consumed (this order BACKS credit a sister
       // already applied). A fully released order (both zero) deletes normally.
       allow delete: if canOperateStore(resource.data.storeId)
+        && !('convertedToPointId' in resource.data)
         && !('paymentsReceivedCents' in resource.data)
         && !('installmentsReservedAt' in resource.data)
         && !('deliveries' in resource.data)

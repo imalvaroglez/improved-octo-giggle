@@ -239,6 +239,46 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     expect((await getDoc(active)).data()?.paymentsReceivedCents).toBe(5000);
   });
 
+  it("rejects a client batch that converts an active order while adding a payment", async () => {
+    const orderId = "simultaneous-convert-and-pay";
+    const parent = doc(holder.db, "orders", orderId);
+    await setDoc(parent, { storeId: "tx-store", deposit: 0, items: [], createdAt: "", updatedAt: "" });
+    const before = (await getDoc(parent)).data()!;
+    const batch = writeBatch(holder.db);
+    batch.set(doc(holder.db, "orders", orderId, "payments", "simultaneous-payment"), {
+      ...payment("simultaneous-payment", 50), orderId, amountCents: 5000,
+    });
+    batch.update(parent, {
+      convertedToPointId: "tx-point",
+      lastPaymentId: "simultaneous-payment",
+      paymentsRevision: 1,
+      paymentsReceivedCents: 5000,
+    });
+
+    await expect(batch.commit()).rejects.toThrow();
+    expect((await getDoc(parent)).data()).toEqual(before);
+    expect((await getDoc(doc(holder.db, "orders", orderId, "payments", "simultaneous-payment"))).exists()).toBe(false);
+  });
+
+  it("keeps converted orders read-only through direct SDK create, update, and delete", async () => {
+    const orderId = "converted-readonly-direct-sdk";
+    const parent = doc(holder.db, "orders", orderId);
+    const before = {
+      storeId: "tx-store", deposit: 0, items: [], convertedToPointId: "tx-point",
+      createdAt: "", updatedAt: "",
+    };
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "orders", orderId), before);
+    });
+
+    await expect(setDoc(doc(holder.db, "orders", "forged-converted-order"), {
+      storeId: "tx-store", deposit: 0, items: [], convertedToPointId: "tx-point", createdAt: "", updatedAt: "",
+    })).rejects.toThrow();
+    await expect(updateDoc(parent, { notes: "edición directa" })).rejects.toThrow();
+    await expect(deleteDoc(parent)).rejects.toThrow();
+    expect((await getDoc(parent)).data()).toEqual(before);
+  });
+
   it("validates symmetric exact cents at decimal boundaries and rejects a forged cent", async () => {
     const orderId = "rounding-ledger";
     const parent = doc(holder.db, "orders", orderId);
