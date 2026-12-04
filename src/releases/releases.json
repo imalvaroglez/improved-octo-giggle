@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.28.0",
+    "date": "2026.12.04",
+    "title": "Costos heredados sin tickets antiguos y precios mejor asegurados",
+    "notes": [
+      "Puntos de venta. Puedes usar como surtido inicial un pedido que ya registra su entrega completa: la app te pide confirmar que todas las piezas quedaron en ese punto para venderse después y así lo incorpora a tu primer corte. Las piezas ya vendidas, los cobros y los cierres autorizados conservan sus protecciones.",
+      "Puntos de venta. Si el contador de piezas consumidas no cuadra con lo que hay en el punto, no se mueve nada: la app te explica que hace falta una revisión antes de continuar y cómo se revisa sin arriesgar tu información.",
+      "Cierre. Las piezas que entraron antes de los costos históricos aceptan su costo existente como base heredada, sin pedir tickets antiguos: el margen del mes se calcula con ese costo y el detalle lo aclara. Las ventas ya reconocidas y los cierres sellados no cambian.",
+      "Pedidos. En el celular, la franja de abajo muestra siempre Piezas, Total y Saldo mientras capturas o revisas, sin tapar el botón de guardar ni los campos del formulario.",
+      "Móvil. La barra inferior gana contraste legible en tema claro y oscuro, y tocar de nuevo la pestaña activa te regresa al inicio de esa sección sin cambiar de pantalla.",
+      "Productos. Los costos por color y talla conservan los centavos al capturar y al reabrir; los costos negativos se rechazan y un decimal mal escrito se avisa sin borrar lo que ya tenías.",
+      "Estrategia de precios. Tu propuesta se guarda intacta tal como la capturaste, las contribuciones se recalculan en vivo al mover niveles o precios y los rangos quedan asegurados; confirmar o cancelar una inversión conserva tu borrador.",
+      "Mantenimiento interno: la prueba automatizada de compra por ticket espera correctamente su proyección pública, con menos falsos avisos de fallo."
+    ]
+  },
+  {
     "version": "1.27.0",
     "date": "2026.12.03",
     "title": "Inicio más enfocado, barra móvil renovada y punto de venta más fino",

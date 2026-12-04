@@ -222,7 +222,7 @@ export function categoryDiagnosis(
     })(),
     tierOrderIssues,
     periodAnalysis: "unavailable",
-    periodNote: "Análisis por periodo de entrega disponible tras integrar #333 (fecha efectiva); no se infieren meses.",
+    periodNote: "El análisis por periodo de entrega estará disponible cuando se registren esas fechas; no se asignan meses a partir de otros datos.",
   };
 }
 
