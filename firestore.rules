@@ -495,9 +495,13 @@ service cloud.firestore {
         || isOwner(order.storeId)
         || isSuperAdmin();
     }
-        function validReceipt(data, orderId, paymentId) {
+    function validReceipt(data, orderId, paymentId) {
+      let order = get(/databases/$(database)/documents/orders/$(orderId)).data;
       return data.id == paymentId && data.orderId == orderId
         && data.createdBy == request.auth.uid
+        // #716: a converted order is historical. Direct SDK clients cannot
+        // append payment evidence while preserving its conversion link.
+        && !('convertedToPointId' in order)
         // #369: no new cobros on a CANCELLED order — the money has no exit
         // path (compensations exclude cancelled, incidents reject them).
         // Signed adjustments stay valid evidence for the PO's future exit.
@@ -506,7 +510,7 @@ service cloud.firestore {
             // of money received BEFORE the cancellation, not a new cobro —
             // the close still counts that cash, so it stays fechable.
             || paymentId == 'inherited_deposit'
-            || get(/databases/$(database)/documents/orders/$(orderId)).data.get('orderStatus', get(/databases/$(database)/documents/orders/$(orderId)).data.get('status', '')) != 'cancelled')
+            || order.get('orderStatus', order.get('status', '')) != 'cancelled')
         && data.createdAt is string && data.createdAt.size() > 0
         && data.amount is number && data.amount != 0
         && math.abs(data.amount) <= 9000000000000
@@ -531,6 +535,7 @@ service cloud.firestore {
       let path = /databases/$(database)/documents/orders/$(orderId)/payments/inherited_deposit;
       let receipt = getAfter(path).data;
       return before.get('inheritedDepositMaterialized', false) == false
+        && !('convertedToPointId' in before)
         && after.get('inheritedDepositMaterialized', false) == true
         && !exists(path)
         && before.get('deposit', 0) > 0 && receipt.amount == before.deposit

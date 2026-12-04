@@ -169,6 +169,37 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     for (const id of ["wrong-sum", "hidden-a", "hidden-b"]) expect((await getDoc(doc(holder.db, "orders/pay-order/payments", id))).exists()).toBe(false);
   });
 
+  it("denies a direct payment batch on converted orders while allowing the same batch on an active order", async () => {
+    const convertedId = "converted-direct-payment";
+    const activeId = "active-direct-payment";
+    const converted = doc(holder.db, "orders", convertedId);
+    const active = doc(holder.db, "orders", activeId);
+    await setDoc(converted, { storeId: "tx-store", deposit: 0, items: [], convertedToPointId: "tx-point", createdAt: "", updatedAt: "" });
+    await setDoc(active, { storeId: "tx-store", deposit: 0, items: [], createdAt: "", updatedAt: "" });
+
+    const before = (await getDoc(converted)).data()!;
+    const denied = writeBatch(holder.db);
+    denied.set(doc(holder.db, "orders", convertedId, "payments", "direct-pay"), {
+      ...payment("direct-pay", 50), orderId: convertedId, amountCents: 5000,
+    });
+    denied.update(converted, {
+      lastPaymentId: "direct-pay", paymentsRevision: 1, paymentsReceivedCents: 5000,
+    });
+    await expect(denied.commit()).rejects.toThrow();
+    expect((await getDoc(converted)).data()).toEqual(before);
+    expect((await getDoc(doc(holder.db, "orders", convertedId, "payments", "direct-pay"))).exists()).toBe(false);
+
+    const allowed = writeBatch(holder.db);
+    allowed.set(doc(holder.db, "orders", activeId, "payments", "direct-pay-active"), {
+      ...payment("direct-pay-active", 50), orderId: activeId, amountCents: 5000,
+    });
+    allowed.update(active, {
+      lastPaymentId: "direct-pay-active", paymentsRevision: 1, paymentsReceivedCents: 5000,
+    });
+    await allowed.commit();
+    expect((await getDoc(active)).data()?.paymentsReceivedCents).toBe(5000);
+  });
+
   it("validates symmetric exact cents at decimal boundaries and rejects a forged cent", async () => {
     const orderId = "rounding-ledger";
     const parent = doc(holder.db, "orders", orderId);
