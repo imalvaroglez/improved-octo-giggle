@@ -54,6 +54,19 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order transactions with F
     expect((await getDoc(doc(holder.db, "products/p1"))).data()?.quantityOnHand).toBe(stockBefore);
   });
 
+  it.each([0, "", 1.5, "2", Number.NaN])("rejects invalid legacy quantity %s before migration or writes", async (quantity) => {
+    const id = `legacy-invalid-quantity-${String(quantity)}`;
+    const legacy = {
+      id, storeId: "tx-store", customerId: "c1", productId: "p1", productName: "Anillo",
+      quantity, price: 50, deposit: 0, status: "asked", createdAt: "2026-10-28T10:00:00.000Z",
+      updatedAt: "2026-10-28T10:00:00.000Z",
+    } as unknown as Order;
+    const stockBefore = (await getDoc(doc(holder.db, "products/p1"))).data()?.quantityOnHand;
+    await expect(saveOrderWithStockTx(user, legacy, null, `legacy-invalid-${String(quantity)}`)).rejects.toThrow(/cantidad.*entera positiva/i);
+    expect((await getDoc(doc(holder.db, `orders/${id}`))).exists()).toBe(false);
+    expect((await getDoc(doc(holder.db, "products/p1"))).data()?.quantityOnHand).toBe(stockBefore);
+  });
+
   it("#552 recupera la captura cuando el pedido ya existe: reintento idéntico, borrador cambiado y edición desactualizada", async () => {
     const stockBefore = (await getDoc(doc(holder.db, "products/p1"))).data()?.quantityOnHand as number;
     // Creación normal: el pedido nuevo guarda y aparta una sola vez.

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { OrderForm } from "./OrderForm";
@@ -1495,5 +1495,36 @@ describe("#714 — el total estimado nunca cobra líneas inválidas como 1 pieza
     render(<ToastProvider><OrderForm order={malformed} onDone={() => {}} /></ToastProvider>);
     expect(franja714()).toContain("Piezas 2 Total $100.00");
     expect(screen.getByRole("button", { name: "Guardar pedido" })).toBeDisabled();
+  });
+
+  it("alinea subtotales, piezas, total, saldo y ganancia en resumen y franja con 0 y vacío", () => {
+    localStorage.clear();
+    const order = order714([
+      { productName: "Arete", quantity: 1, unitPrice: 100, subtotal: 100, cost: 40 },
+      { productName: "Esclava", quantity: 1, unitPrice: 300, subtotal: 300, cost: 99 },
+    ]);
+    render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+    const invalidQuantity = screen.getAllByLabelText("Cantidad")[0];
+    fireEvent.change(invalidQuantity, { target: { value: "0" } });
+
+    const detailed = screen.getByRole("group", { name: "Resumen detallado del pedido" });
+    const stat = (label: string) => within(detailed).getByText(label, { exact: true }).parentElement?.textContent;
+    const assertAligned = () => {
+      const subtotals = screen.getAllByText("Subtotal", { exact: true }).map((label) => label.parentElement?.textContent ?? "");
+      expect(subtotals.some((text) => text.includes("$0.00"))).toBe(true);
+      expect(subtotals.some((text) => text.includes("$100.00"))).toBe(true);
+      expect(stat("Piezas")).toContain("1");
+      expect(stat("Total")).toContain("$100.00");
+      expect(stat("Saldo")).toContain("$100.00");
+      expect(stat("Ganancia")).toContain("$60.00");
+      expect(franja714()).toContain("Piezas 1 Total $100.00");
+      expect(franja714()).toContain("Saldo $100.00");
+    };
+
+    assertAligned();
+    fireEvent.change(invalidQuantity, { target: { value: "" } });
+    assertAligned();
+    expect(screen.getByRole("button", { name: "Guardar pedido" })).toBeDisabled();
+    expect(screen.getByText(/Corrige la cantidad a un entero positivo o elimina esta línea/i)).toBeInTheDocument();
   });
 });

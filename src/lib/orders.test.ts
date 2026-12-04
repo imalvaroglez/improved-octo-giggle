@@ -23,6 +23,14 @@ describe("invalidOrderQuantityIndexes (#714)", () => {
   it("accepts only positive safe integer quantities", () => {
     expect(invalidOrderQuantityIndexes({ items: [{ quantity: 1 }, { quantity: Number.MAX_SAFE_INTEGER }] })).toEqual([]);
   });
+
+  it("rejects malformed quantities on legacy single-product orders before migration", () => {
+    for (const quantity of [0, "", 1.5, Number.NaN, "2"]) {
+      expect(invalidOrderQuantityIndexes({ productName: "Anillo", quantity } as never)).toEqual([0]);
+    }
+    expect(invalidOrderQuantityIndexes({ productId: "p1", quantity: 2 } as never)).toEqual([]);
+    expect(invalidOrderQuantityIndexes({ orderStatus: "asked" } as never)).toEqual([]);
+  });
 });
 
 const base = (patch: Partial<Order> = {}): Order => ({
