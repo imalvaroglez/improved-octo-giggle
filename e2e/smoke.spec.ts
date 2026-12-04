@@ -112,8 +112,18 @@ test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async 
   const sheetBox = await paymentsSheet.boundingBox();
   expect(hostBox).toBeTruthy();
   expect(sheetBox).toBeTruthy();
-  const toastOpacity = await page.locator("[data-toast-host='true']").evaluate((node) => getComputedStyle(node).opacity);
-  expect(toastOpacity === "0" || hostBox!.y + hostBox!.height <= sheetBox!.y).toBe(true);
+  // The provider measures the modal in a MutationObserver and applies the
+  // placement on the next React commit. Wait for that layout state to settle
+  // rather than sampling the frame immediately after the sheet opens.
+  await expect.poll(async () => {
+    const host = page.locator("[data-toast-host='true']");
+    const [currentHostBox, currentSheetBox, opacity] = await Promise.all([
+      host.boundingBox(),
+      paymentsSheet.boundingBox(),
+      host.evaluate((node) => getComputedStyle(node).opacity),
+    ]);
+    return opacity === "0" || (!!currentHostBox && !!currentSheetBox && currentHostBox.y + currentHostBox.height <= currentSheetBox.y);
+  }, { timeout: 1500 }).toBe(true);
 });
 
 test("store isolation: Santi product never appears on Joyería catalog", async ({ sharedPage: page }) => {

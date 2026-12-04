@@ -83,9 +83,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     updateModalPosition();
     const observer = new MutationObserver(updateModalPosition);
     observer.observe(document.body, { childList: true, subtree: true });
+    // Dialogs and sheets animate with transforms, which change their visual
+    // top without changing DOM children or element dimensions. Refresh after
+    // the entrance animation so the toast lane follows the final modal bounds.
+    document.addEventListener("animationend", updateModalPosition, true);
     window.addEventListener("resize", updateModalPosition);
     return () => {
       observer.disconnect();
+      document.removeEventListener("animationend", updateModalPosition, true);
       window.removeEventListener("resize", updateModalPosition);
     };
   }, []);

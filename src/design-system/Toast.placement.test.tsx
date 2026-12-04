@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ToastProvider, useToast } from "./Toast";
 
@@ -48,6 +48,54 @@ describe("Toast colocación (#664)", () => {
       expect(screen.getByLabelText("Monto")).toBeVisible();
     } finally {
       HTMLElement.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
+  it("recalcula la posición cuando termina la animación de entrada del modal", async () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalMutationObserver = globalThis.MutationObserver;
+    vi.stubGlobal("MutationObserver", class {
+      constructor(_callback: MutationCallback) {}
+      observe() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    });
+    let dialogTop = 420;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.getAttribute("role") === "dialog") {
+        return { x: 0, y: dialogTop, top: dialogTop, right: 1280, bottom: 800, left: 0, width: 1280, height: 800 - dialogTop, toJSON: () => ({}) } as DOMRect;
+      }
+      if (this.dataset.toastHost === "true") {
+        return { x: 0, y: 0, top: 0, right: 1280, bottom: 96, left: 0, width: 1280, height: 96, toJSON: () => ({}) } as DOMRect;
+      }
+      return originalRect.call(this);
+    };
+    try {
+      render(
+        <ToastProvider>
+          <div role="dialog" aria-modal="true" aria-label="Cobros del pedido">
+            <label>Monto<input aria-label="Monto" /></label>
+          </div>
+          <FireToasts messages={[{ kind: "success", text: "Cobro registrado" }]} />
+        </ToastProvider>
+      );
+      fireEvent.click(screen.getByRole("button", { name: "disparar" }));
+      const host = document.querySelector("[data-toast-host='true']") as HTMLElement;
+      await screen.findByRole("status");
+      await waitFor(() => expect(host.style.top).toBe("316px"));
+      // Drain the insertion observer before changing the transformed position.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      // The panel animates from below the viewport (top=420) to its final
+      // desktop position (top=250); childList/resize observers do not see the
+      // transform moving it, so animationend must refresh the toast lane.
+      dialogTop = 250;
+      expect(host.style.top).toBe("316px");
+      fireEvent.animationEnd(screen.getByRole("dialog"));
+      await waitFor(() => expect(host.style.top).toBe("146px"));
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      vi.stubGlobal("MutationObserver", originalMutationObserver);
     }
   });
 
