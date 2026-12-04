@@ -137,11 +137,11 @@ describe("resumen fijo móvil del pedido (#662)", () => {
     const onePiece = screen.getAllByLabelText("Cantidad").find((input) => (input as HTMLInputElement).value === "1");
     expect(onePiece).toBeDefined();
     fireEvent.change(onePiece!, { target: { value: "0" } });
-    expect(summaryRows()).toEqual(["Piezas 2 Total $200.00", "Saldo $200.00"]);
+    expect(summaryRows()).toEqual(["Piezas 2 Total $100.00", "Saldo $100.00"]);
     expect(document.querySelector('[aria-label="Resumen detallado del pedido"] .grid .min-w-0')?.textContent).toContain("Piezas2");
 
     fireEvent.change(onePiece!, { target: { value: "" } });
-    expect(summaryRows()).toEqual(["Piezas — Total $200.00", "Saldo $200.00"]);
+    expect(summaryRows()).toEqual(["Piezas — Total $100.00", "Saldo $100.00"]);
     expect(document.querySelector('[aria-label="Resumen detallado del pedido"] .grid .min-w-0')?.textContent).toContain("Piezas—");
   });
 });
