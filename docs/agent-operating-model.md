@@ -27,7 +27,7 @@ Por defecto, las delegaciones heredan el modelo y esfuerzo del padre; elimina ov
 
 El PO fija para esta sesión el techo operativo actual en **GPT-6 Luna, esfuerzo medio, velocidad normal**. Cualquier excepción o cambio de ese techo requiere autorización expresa del PO y aplica solo al alcance autorizado. Esta política rige Development, Testing, Release y todos sus agentes secundarios.
 
-Estas asignaciones indican roles, no modelos ni versiones fijos, y están sujetas a la política de recursos anterior. La misma entrega exige sesiones distintas de Development, Testing y Release; prioriza sesiones independientes ya existentes y crea una nueva solo si su configuración efectiva respeta esa política. Testing recibe la issue, sus criterios, el diff y el contexto técnico imprescindible, sin conclusiones del autor. La revisión de Código es independiente y de solo lectura; la revisión UX se ejecuta dentro de Testing mediante la misión de operadora.
+Estas asignaciones indican roles, no modelos ni versiones fijos, y están sujetas a la política de recursos anterior. La misma entrega exige sesiones distintas de Development, Testing y Release. Las reglas de coordinación y handoff están en [Continuidad y handoffs](#continuidad-y-handoffs). La revisión de Código es independiente y de solo lectura; la revisión UX se ejecuta dentro de Testing mediante la misión de operadora.
 
 Development puede delegar diseño, tareas independientes y revisión de Código cuando ayude. Aclara responsabilidades y evita dos implementadores simultáneos sobre los mismos archivos. Si la plataforma no permite un revisor separado, busca una sesión existente compatible; si no la hay, deja la revisión pendiente y explica el bloqueo. No presentes dos perspectivas del mismo agente como independientes.
 
@@ -58,6 +58,7 @@ Antes de escribir UI, Development define composición, jerarquía, estados y rec
 ## Continuidad y handoffs
 
 - Development retoma En progreso y toma Por iniciar dentro del objetivo. Usa la [Definition of Done de Development](../LOOPS.md#development) y sigue con la cola mientras corre CI. Una consulta, diagnóstico o plan de implementación no basta para pasar a Testing. Registra en la issue los bloqueos verificables y sigue con el trabajo independiente.
+- **Handoff a Testing:** tras DoD, mueve el item de GitHub Projects a Testing y publica handoffs individuales en issue y PR con SHA exacto, criterios, diff/contexto técnico imprescindible y evidencia ejecutada/pendiente; no incluyas conclusiones del autor. Si no hay sesión de Testing disponible, deja estado y handoffs preparados y continúa el trabajo ejecutable propio. No crees/reactives ni envíes instrucciones a otra sesión sin autorización expresa del PO; respeta cierres y rechazos.
 - Testing usa la issue y el PR para registrar su evidencia. Devuelve los defectos bloqueantes a En progreso con el caso reproducible. Las correcciones viajan en el PR original. Testing promueve a Por liberar con aprobación independiente para el SHA vigente, CI completo en verde y las validaciones explícitas satisfechas.
 - Release consume Por liberar y comprueba que la evidencia sigue vigente. El despliegue ordinario usa GitHub Actions con CI completo, paridad, release guard y verificación de producción. Solo la publicación verificada cierra la historia de producto.
 
