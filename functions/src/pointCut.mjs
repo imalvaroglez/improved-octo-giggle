@@ -511,10 +511,17 @@ function retainAllocations(originalLines, groups, replacementLines, keyFor, quan
 
 function combineAllocations(retained, planned, originalIndexes) {
   const byLine = new Map();
-  for (const group of retained) byLine.set(group.lineIndex, [...group.allocations]);
+  const append = (lineIndex, additions) => {
+    const quantities = new Map((byLine.get(lineIndex) ?? []).map(({ entryId, quantity }) => [entryId, quantity]));
+    for (const { entryId, quantity } of additions) {
+      quantities.set(entryId, (quantities.get(entryId) ?? 0) + quantity);
+    }
+    byLine.set(lineIndex, [...quantities.entries()].map(([entryId, quantity]) => ({ entryId, quantity })));
+  };
+  for (const group of retained) append(group.lineIndex, group.allocations);
   for (const group of planned) {
     const lineIndex = originalIndexes[group.lineIndex];
-    byLine.set(lineIndex, [...(byLine.get(lineIndex) ?? []), ...group.allocations]);
+    append(lineIndex, group.allocations);
   }
   return [...byLine.entries()].sort(([left], [right]) => left - right)
     .map(([lineIndex, allocations]) => ({ lineIndex, allocations }));
