@@ -49,10 +49,10 @@ const orderWith = (inc: OrderIncident): Order => ({
   incidents: [inc],
 });
 
-function renderSheet(order: Order) {
+function renderSheet(order: Order, onEditOrder = vi.fn(), onClose = vi.fn()) {
   return render(
     <ToastProvider>
-      <IncidentSheet order={order} open onClose={() => {}} />
+      <IncidentSheet order={order} open onClose={onClose} onEditOrder={onEditOrder} />
     </ToastProvider>
   );
 }
@@ -92,6 +92,35 @@ describe("IncidentSheet cierre sin cambio (#560)", () => {
     expect(event.detail).toEqual({ reason: "La clienta ya no quiere el cambio" });
   });
 
+  it("mantiene el diálogo para reintentar y limpia el error anterior al guardar", async () => {
+    mocks.applyIncidentEvent.mockRejectedValueOnce(new Error("Sin conexión"));
+    const agreed = incident([
+      { id: "e1", at: NOW, by: "u1", kind: "opened" },
+      { id: "e2", at: NOW, by: "u1", kind: "resolution_agreed" },
+    ], { resolution: { kind: "replacement_equivalent" } });
+    renderSheet(orderWith(agreed));
+
+    fireEvent.click(screen.getAllByRole("button", { name: /Cerrar sin cambio/i })[0]);
+    const dialog = await screen.findByRole("dialog", { name: "Cerrar sin cambio" });
+    fireEvent.change(within(dialog).getByLabelText(/Motivo/i), { target: { value: "No se hizo el cambio" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Cerrar sin cambio$/ }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sin conexión");
+    expect(screen.getByRole("dialog", { name: "Cerrar sin cambio" })).toBeTruthy();
+    const retry = within(screen.getByRole("dialog", { name: "Cerrar sin cambio" })).getByRole("button", { name: /^Cerrar sin cambio$/ });
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(mocks.applyIncidentEvent).toHaveBeenCalledTimes(2));
+    expect(screen.queryAllByRole("alert").map((alert) => alert.textContent)).toEqual([]);
+    expect(await screen.findByText("Incidencia cerrada sin cambio.")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Cerrar sin cambio" })).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+    const firstEvent = mocks.applyIncidentEvent.mock.calls[0][2];
+    const retryEvent = mocks.applyIncidentEvent.mock.calls[1][2];
+    expect(retryEvent.id).toBe(firstEvent.id);
+  });
+
   it("una incidencia cerrada muestra el hecho y ya no ofrece resolución ni confirmación", () => {
     const closed = incident([
       { id: "e1", at: NOW, by: "u1", kind: "opened" },
@@ -101,11 +130,26 @@ describe("IncidentSheet cierre sin cambio (#560)", () => {
 
     expect(screen.getByText(/Cerrada sin cambio/i)).toBeTruthy();
     expect(screen.getByText(/La clienta ya no quiere el cambio/i)).toBeTruthy();
-    expect(screen.getByText(/retirarla o corregirla desde el editor del pedido/i)).toBeTruthy();
+    expect(screen.getByText(/retirarla o corregirla desde el editor/i)).toBeTruthy();
     // Cerrada: no hay formulario de resolución ni acciones de entrega.
     expect(screen.queryByRole("button", { name: /Acordar resolución/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Confirmar recepción/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Cerrar sin cambio/i })).toBeNull();
+  });
+
+  it("abre el editor desde el cierre y aclara que el saldo se recalcula ahí", () => {
+    const closed = incident([
+      { id: "e1", at: NOW, by: "u1", kind: "opened" },
+      { id: "e2", at: NOW, by: "u1", kind: "closed_no_change", detail: { reason: "La clienta ya no quiere el cambio" } },
+    ]);
+    const onEditOrder = vi.fn();
+    const onClose = vi.fn();
+    renderSheet(orderWith(closed), onEditOrder, onClose);
+
+    expect(screen.getByText(/Cerrar la incidencia no cambia el total ni el saldo/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Editar pedido" }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onEditOrder).toHaveBeenCalledOnce();
   });
 
   it("una incidencia con hechos ejecutados no ofrece el cierre (protección #368 intacta)", () => {
@@ -119,6 +163,7 @@ describe("IncidentSheet cierre sin cambio (#560)", () => {
     );
     renderSheet(orderWith(executed));
     expect(screen.queryByRole("button", { name: /Cerrar sin cambio/i })).toBeNull();
+    expect(screen.getByText(/ya se ejecutó y no puede cerrarse sin cambio/i)).toBeTruthy();
     // La solución ejecutada sigue con sus acciones posteriores.
     expect(screen.getByRole("button", { name: /Reparado/i })).toBeTruthy();
   });

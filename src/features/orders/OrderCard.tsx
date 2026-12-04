@@ -31,6 +31,18 @@ import { pendingDeliveries, effectiveDeliveryDate } from "../../lib/deliveries";
 import { PackagingSheet } from "./PackagingSheet";
 import type { Order } from "../../types";
 
+function appliedCreditOrigins(order: Order): string[] {
+  const amountByOrigin = new Map<string, number>();
+  for (const entry of order.creditLedger ?? []) {
+    if (!entry.fromOrderId || !Number.isSafeInteger(entry.amountCents) || entry.amountCents <= 0) continue;
+    const amount = entry.kind === "application" ? entry.amountCents : -entry.amountCents;
+    amountByOrigin.set(entry.fromOrderId, (amountByOrigin.get(entry.fromOrderId) ?? 0) + amount);
+  }
+  return [...amountByOrigin]
+    .filter(([, amount]) => amount > 0)
+    .map(([originId]) => `#${orderReference(originId)}`);
+}
+
 export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void }) {
   const { upsertOrder, registerOrderPayment, state, activeStore } = useStore();
   // #524: resolved point name for the converted-order badge.
@@ -48,6 +60,7 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
   const customer = state.customers.find((c) => c.id === order.customerId && c.storeId === order.storeId);
   const items = orderItems(order);
   const totals = orderTotals(order);
+  const creditOrigins = appliedCreditOrigins(order);
   const paymentStatus = paymentStatusForOrder(order);
   const status = effectiveOrderStatus(order);
   const verb = nextActionVerb(status);
@@ -262,7 +275,10 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       </div>
       {totals.appliedCredit > 0 && (
         <p className="text-xs text-ink-soft mt-1">
-          Ya se aplicó un saldo a favor de <Money exact amount={totals.appliedCredit} /> de otro pedido de la clienta.
+          Ya se aplicó un saldo a favor de <Money exact amount={totals.appliedCredit} />
+          {creditOrigins.length > 0
+            ? ` originado en ${creditOrigins.length === 1 ? "el pedido" : "los pedidos"} ${creditOrigins.join(", ")}.`
+            : " de otro pedido de la clienta."}
         </p>
       )}
       {profitView && profitView.profitCents != null && (
@@ -381,7 +397,12 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       open={paymentsOpen}
       onClose={() => setPaymentsOpen(false)}
     />
-    <IncidentSheet order={order} open={incidentOpen} onClose={() => setIncidentOpen(false)} />
+    <IncidentSheet
+      order={order}
+      open={incidentOpen}
+      onClose={() => setIncidentOpen(false)}
+      onEditOrder={order.convertedToPointId ? undefined : onEdit}
+    />
     <DeliverySheet order={order} open={deliveryOpen} onClose={() => setDeliveryOpen(false)} />
     <PrepareOrderDialog order={prepareOpen ? order : null} onClose={() => setPrepareOpen(false)} />
     {packagingOpen && <PackagingSheet order={order} onClose={() => setPackagingOpen(false)} />}
