@@ -224,7 +224,9 @@ test("order editor uses styled pickers and strict numeric fields", async ({ shar
   const customer = page.getByRole("combobox", { name: "Cliente", exact: true });
   await customer.click();
   await expect(page.getByRole("listbox")).toBeVisible();
-  await page.getByRole("option", { name: /María López/ }).click();
+  const seededCustomer = page.getByRole("option", { name: /María López/ });
+  await expect(seededCustomer).toBeVisible({ timeout: 15000 });
+  await seededCustomer.click();
   await expect(customer).toHaveValue("María López");
 
   const product = page.getByRole("combobox", { name: "Producto", exact: true }).first();
