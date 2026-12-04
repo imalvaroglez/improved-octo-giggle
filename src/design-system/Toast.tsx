@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 type ToastVariant = "success" | "error" | "info";
 interface ToastAction { label: string; onClick: () => void; }
@@ -27,6 +28,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [reservedHeight, setReservedHeight] = useState(0);
   const [modalTop, setModalTop] = useState<number | null>(null);
   const modalHasNoToastBand = modalTop !== null && modalTop < reservedHeight + 16;
+  const [fallbackDialog, setFallbackDialog] = useState<HTMLElement | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(1);
   const timers = useRef<Set<number>>(new Set());
@@ -77,8 +79,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     const updateModalPosition = () => {
       const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
-      const top = dialogs.length ? dialogs[dialogs.length - 1].getBoundingClientRect().top : null;
+      const dialog = dialogs.length ? dialogs[dialogs.length - 1] : null;
+      const top = dialog?.getBoundingClientRect().top ?? null;
       setModalTop((current) => current === top ? current : top);
+      setFallbackDialog((current) => current === dialog ? current : dialog);
     };
     updateModalPosition();
     const observer = new MutationObserver(updateModalPosition);
@@ -104,6 +108,24 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     [push]
   );
 
+  const host = (
+    <div
+      ref={hostRef}
+      data-toast-host="true"
+      style={{
+        display: toasts.length ? "flex" : "none",
+        opacity: 1,
+        ...(modalTop === null ? {} : { top: `${Math.max(8, modalTop - reservedHeight - 8)}px`, bottom: "auto" }),
+        ...(modalHasNoToastBand ? { position: "relative", inset: "auto", width: "100%" } : {}),
+      }}
+      className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] z-70 flex-col items-center gap-2 p-4 md:items-end md:bottom-0 pointer-events-none"
+    >
+      {toasts.map((t) => (
+        <Toast key={t.id} item={t} onClose={() => remove(t.id)} />
+      ))}
+    </div>
+  );
+
   return (
     <ToastCtx.Provider value={api}>
       <div className="contents" style={{ "--toast-reserved-height": `${reservedHeight}px` } as CSSProperties}>
@@ -111,20 +133,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       </div>
       {/* #664: main reserves this measured lane so a new toast does not move
           the operator's focused control. It sits above the app modal layers. */}
-      <div
-        ref={hostRef}
-        data-toast-host="true"
-        style={{
-          display: toasts.length ? "flex" : "none",
-          opacity: modalHasNoToastBand ? 0 : 1,
-          ...(modalTop === null ? {} : { top: `${Math.max(8, modalTop - reservedHeight - 8)}px`, bottom: "auto" }),
-        }}
-        className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] z-70 flex-col items-center gap-2 p-4 md:items-end md:bottom-0 pointer-events-none"
-      >
-        {toasts.map((t) => (
-          <Toast key={t.id} item={t} onClose={() => remove(t.id)} />
-        ))}
-      </div>
+      {modalHasNoToastBand && fallbackDialog ? createPortal(host, fallbackDialog) : host}
     </ToastCtx.Provider>
   );
 }

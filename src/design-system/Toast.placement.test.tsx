@@ -99,7 +99,7 @@ describe("Toast colocación (#664)", () => {
     }
   });
 
-  it("en una hoja que ocupa casi toda la pantalla, conserva el aviso solo para lectores de pantalla", async () => {
+  it("en una hoja que ocupa casi toda la pantalla, muestra el aviso dentro de la hoja sin ocultarlo", async () => {
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
     HTMLElement.prototype.getBoundingClientRect = function () {
       if (this.getAttribute("role") === "dialog") {
@@ -114,14 +114,15 @@ describe("Toast colocación (#664)", () => {
       render(
         <ToastProvider>
           <div role="dialog" aria-modal="true" aria-label="Captura extensa"><input aria-label="Monto" /></div>
-          <FireToasts messages={[{ kind: "success", text: "Guardado" }]} />
+          <FireToasts messages={[{ kind: "error", text: "No se pudo guardar el pedido." }]} />
         </ToastProvider>
       );
       fireEvent.click(screen.getByRole("button", { name: "disparar" }));
       const host = document.querySelector("[data-toast-host='true']") as HTMLElement;
-      await screen.findByRole("status");
-      expect(host.style.opacity).toBe("0");
-      expect(screen.getByRole("status").textContent).toContain("Guardado");
+      await screen.findByRole("alert");
+      expect(host.style.opacity).toBe("1");
+      expect(host.parentElement).toBe(screen.getByRole("dialog"));
+      expect(screen.getByRole("alert").textContent).toContain("No se pudo guardar el pedido.");
     } finally {
       HTMLElement.prototype.getBoundingClientRect = originalRect;
     }
