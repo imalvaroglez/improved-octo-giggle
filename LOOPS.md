@@ -10,7 +10,7 @@ Este Lean SDLC rige el **desarrollo del producto**. La issue contiene el contrat
 
 La categoría no reduce las restricciones de seguridad, privacidad, permisos, integridad de datos ni cero costos. Si una tarea cruza categorías, aplica a cada parte su control correspondiente.
 
-Asignación vigente: **Codex en Development; ZCode en Testing independiente; ZCode en Release mediante una sesión separada**. Conserva los horarios y el mecanismo de publicación existentes.
+Asignación vigente: **Codex en Development; ZCode en Testing independiente; ZCode en Release mediante una sesión separada**. Son roles, no modelos obligatorios. Toda delegación y agente secundario obedece la gobernanza de modelo, razonamiento, velocidad y créditos de [AGENTS.md](AGENTS.md): prioriza sesiones existentes y no delegues si no puedes garantizar configuración igual o inferior. Conserva los horarios y el mecanismo de publicación existentes.
 
 ## Development
 

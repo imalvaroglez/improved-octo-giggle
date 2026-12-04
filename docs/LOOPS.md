@@ -6,7 +6,7 @@ Background engineering guide. The normative workflow lives in root `LOOPS.md`; t
 
 The product loops below apply to product changes. Project governance and administration take effect when the PO explicitly approves them; versioned policy files still use repository change control, without waiting for an app release. Operations and incidents separate immediate authorized recovery from root-cause diagnosis, permanent fixes, and prevention. Do not delay a safe, verifiable, reversible recovery for a code-improvement PR. Operational-tool code remains versioned and receives risk-proportional checks and review. Security, privacy, permissions, production-data integrity, and zero-cost limits apply in every category.
 
-Current preferred assignments: Codex handles Development; ZCode performs independent Testing; ZCode handles Release in a separate session. Preserve existing release times and publication mechanisms.
+Current preferred assignments: Codex handles Development; ZCode performs independent Testing; ZCode handles Release in a separate session. These are role assignments, not model requirements. All delegations and nested agents follow the resource limits in [AGENTS.md](../AGENTS.md) and the detailed policy in [the operating model](agent-operating-model.md#gobierno-de-modelos-y-recursos); use existing sessions first and do not create a delegation whose settings cannot be guaranteed equal to or below its parent. Preserve existing release times and publication mechanisms.
 
 ## 1. Why loops
 

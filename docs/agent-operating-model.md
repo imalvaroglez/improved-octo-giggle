@@ -17,9 +17,19 @@ Antes de elegir el proceso, distingue **gobierno/administración**, **operación
 | Testing | ZCode, en sesión independiente de Development | Ejecuta pruebas funcionales/regresión y la misión de operadora; evalúa UX y contrato visual, recoge la revisión independiente de Código y deja un veredicto integral por issue y SHA. No implementa ni diseña la solución. |
 | Release | ZCode, en una sesión separada | Comprueba aprobación de Testing, CI y compuertas, integra lo aprobado y verifica la publicación por GitHub Actions. |
 
-Estas asignaciones son la preferencia vigente del PO, no una restricción de modelo. La misma entrega exige sesiones distintas de Development, Testing y Release. Testing recibe la issue, sus criterios, el diff y el contexto técnico imprescindible, sin conclusiones del autor. La revisión de Código es independiente y de solo lectura; la revisión UX se ejecuta dentro de Testing mediante la misión de operadora.
+## Gobierno de modelos y recursos
 
-Development puede delegar diseño, tareas independientes y revisión de Código cuando ayude. Aclara responsabilidades y evita dos implementadores simultáneos sobre los mismos archivos. Si la plataforma no permite un revisor separado, usa otra sesión; no presentes dos perspectivas del mismo agente como independientes y deja la limitación explícita.
+**Decisión del PO, 4 de diciembre de 2026.**
+
+Antes de crear una sesión, chat o agente, busca primero una sesión existente que pueda asumir la tarea. La configuración efectiva de cada delegación, incluidos los agentes secundarios, no puede superar al delegador en modelo ni esfuerzo de razonamiento y debe conservar velocidad normal. No uses GPT-6.2 Sol ni un modelo superior, no elijas esfuerzo mayor que el de la sesión actual y no habilites aceleración —incluido 1.5x— ni consumo de créditos adicionales sin autorización expresa del PO. Si no puedes verificar la configuración efectiva, no crees la sesión o agente.
+
+Por defecto, las delegaciones heredan el modelo y esfuerzo del padre; elimina overrides explícitos que puedan aumentarlos. No presupongas que dos familias de modelos tienen un orden equivalente: si la plataforma no permite garantizar el límite, usa una sesión existente o trabaja en la sesión actual. Al detectar sesiones creadas con una configuración que incumple esta regla, identifica quién las creó y detén solo las ejecuciones innecesarias después de conservar su trabajo y evidencia.
+
+El PO fija para esta sesión el techo operativo actual en **GPT-6 Luna, esfuerzo medio, velocidad normal**. Cualquier excepción o cambio de ese techo requiere autorización expresa del PO y aplica solo al alcance autorizado. Esta política rige Development, Testing, Release y todos sus agentes secundarios.
+
+Estas asignaciones indican roles, no modelos ni versiones fijos, y están sujetas a la política de recursos anterior. La misma entrega exige sesiones distintas de Development, Testing y Release; prioriza sesiones independientes ya existentes y crea una nueva solo si su configuración efectiva respeta esa política. Testing recibe la issue, sus criterios, el diff y el contexto técnico imprescindible, sin conclusiones del autor. La revisión de Código es independiente y de solo lectura; la revisión UX se ejecuta dentro de Testing mediante la misión de operadora.
+
+Development puede delegar diseño, tareas independientes y revisión de Código cuando ayude. Aclara responsabilidades y evita dos implementadores simultáneos sobre los mismos archivos. Si la plataforma no permite un revisor separado, busca una sesión existente compatible; si no la hay, deja la revisión pendiente y explica el bloqueo. No presentes dos perspectivas del mismo agente como independientes.
 
 ## Entornos de Testing
 
@@ -51,6 +61,10 @@ Antes de escribir UI, Development define composición, jerarquía, estados y rec
 - Testing usa la issue y el PR para registrar su evidencia. Devuelve los defectos bloqueantes a En progreso con el caso reproducible. Las correcciones viajan en el PR original. Testing promueve a Por liberar con aprobación independiente para el SHA vigente, CI completo en verde y las validaciones explícitas satisfechas.
 - Release consume Por liberar y comprueba que la evidencia sigue vigente. El despliegue ordinario usa GitHub Actions con CI completo, paridad, release guard y verificación de producción. Solo la publicación verificada cierra la historia de producto.
 
+## Cierre de cambios y worktrees
+
+Al comenzar y antes de entregar, comprueba `git status --short --untracked-files=all` y conserva los cambios ajenos. Usa una rama desde `main`, cambios atómicos con mensajes Conventional Commits y sin trailer `Co-Authored-By`. Guarda capturas y evidencia temporal fuera del árbol de código. Si queda trabajo sin commit, deja en issue/PR qué falta, quién lo retoma y la ruta del worktree; si el PR sigue activo, conserva el worktree limpio. Retira worktrees solo después de confirmar que commits, cambios y archivos locales necesarios están a salvo; ante una ruta desaparecida, usa primero `git worktree prune --dry-run --verbose`. En la entrega indica si el worktree queda limpio y conservado, retirado o con trabajo pendiente documentado.
+
 ## Memoria técnica y reflexiones editoriales (acuerdo del PO, 2026-11-18)
 
 El MCP `store-os-memory` de Codex/ZCode sirve ante todo para **continuidad y aprendizaje técnico**. Como uso secundario, las reflexiones pueden aportar material a una bitácora profesional **personal** del PO en X (Twitter). No es una tarea de marketing, ni un requisito adicional para dar por terminada una issue.
@@ -64,3 +78,5 @@ El MCP `store-os-memory` de Codex/ZCode sirve ante todo para **continuidad y apr
 - **Control humano:** preparar borradores **no equivale a publicar**. Ningún agente enviará publicaciones, conectará cuentas sociales, expondrá memorias o compartirá contenido externamente sin autorización expresa del PO para el contenido concreto. El PO revisa redacción, exactitud y confidencialidad antes de publicar.
 
 Esta práctica es **no bloqueante y subordinada al flujo operativo**: las reflexiones son breves y no condicionan el handoff, la aprobación ni el release.
+
+Las reflexiones también pueden registrar causas transferibles de estancamiento administrativo o fallas de instrucciones; distinguir evidencia de hipótesis y no guardar datos sensibles. La gobernanza de modelos no se modifica al crear una reflexión o asignar un rol.

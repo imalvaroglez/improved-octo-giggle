@@ -13,3 +13,5 @@ Use this lens for product work or operational-tool code when the risk warrants i
 - **Evidence.** Check affected regressions and existing CI results. Run focused checks as needed for the assigned risk. Record findings with severity, location and reproducible evidence. Distinguish checks executed, checks pending and justified non-applicability.
 
 Testing owns the consolidated verdict and returns blockers to Development under [LOOPS.md](../../../LOOPS.md).
+
+All reviewers and any nested delegation follow the model, reasoning, speed, and credit limits in [AGENTS.md](../../../AGENTS.md). Do not create a reviewer session if an equal-or-lower configuration cannot be guaranteed; preserve independent Testing without changing its active session or elevating resources.
