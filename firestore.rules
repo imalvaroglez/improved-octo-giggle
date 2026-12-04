@@ -280,9 +280,10 @@ service cloud.firestore {
       // (same null-safe pattern as orders/products).
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
-      allow create: if isOwner(request.resource.data.storeId)
-        && request.resource.data.id == id
-        && request.resource.data.createdBy == request.auth.uid;
+      // Financial authorization is revalidated against the current closed
+      // period and existing intents by the trusted callable. Never accept a
+      // client SDK create that can bypass the review flow or forge its limits.
+      allow create: if false;
       allow update, delete: if false;
     }
 
