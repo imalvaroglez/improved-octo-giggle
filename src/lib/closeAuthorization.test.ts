@@ -16,6 +16,7 @@ const baseClose = (over: Partial<MonthlyClose> = {}): MonthlyClose => ({
     deliveredWithoutDate: [], linesWithoutCost: [], unconfirmedCollections: [],
     deliveredWithoutLine: [], unreadableData: [],
     linesWithInheritedCost: [],
+    unreadableExpenses: [],
     pointCortesWithoutCost: [], complete: true,
   },
   details: { sales: [], costs: [], expenses: [], collections: [], excludedCollections: [] },
@@ -125,7 +126,8 @@ describe("#524 M2 — costo de punto pendiente impide el cierre", () => {
         deliveredWithoutDate: [], linesWithoutCost: [], unconfirmedCollections: [],
         deliveredWithoutLine: [], unreadableData: [],
         linesWithInheritedCost: [],
-    pointCortesWithoutCost: [{ corteId: "corte_x", pointName: "Mostrador centro", pendingUnits: 3 }],
+        unreadableExpenses: [],
+        pointCortesWithoutCost: [{ corteId: "corte_x", pointName: "Mostrador centro", pendingUnits: 3 }],
         complete: false,
       },
       costCoverage: { partialByMissingCost: true },
@@ -134,6 +136,22 @@ describe("#524 M2 — costo de punto pendiente impide el cierre", () => {
     expect(status.state).toBe("en_revision");
     expect(status.canClose).toBe(false);
     expect(status.impediments.some((i) => /costo de punto|cortes de puntos/i.test(i.reason) && i.queue === "costo")).toBe(true);
+  });
+
+  it("una fecha de gasto ilegible bloquea el cierre sin inventar su periodo", () => {
+    const close = baseClose({
+      coverage: {
+        deliveredWithoutDate: [], linesWithoutCost: [], unconfirmedCollections: [],
+        deliveredWithoutLine: [], unreadableData: [],
+        linesWithInheritedCost: [],
+        unreadableExpenses: [{ expenseId: "sup_consumido", reason: "fecha no interpretable" }],
+        pointCortesWithoutCost: [], complete: false,
+      },
+    });
+    const status = closeStatus({ month: NOV, today: "2026-12-02", close });
+    expect(status.state).toBe("en_revision");
+    expect(status.canClose).toBe(false);
+    expect(status.impediments.map((item) => item.reason)).toContain("Hay gastos con fecha no interpretable que podrían afectar este periodo");
   });
 });
 

@@ -199,6 +199,28 @@ describe("#129 r2 — devoluciones de revisión", () => {
     expect(screen.getByText(/impide leer este pedido/)).toBeTruthy();
   });
 
+  it("suministro consumido con fecha no interpretable deja el cierre vivo y visible", async () => {
+    mocks.state.expenses = [{
+      id: "sup_consumido", storeId: "s1", amount: 341,
+      date: new Date("2026-12-01T12:00:00.000Z"), category: "supplies",
+      supply: { quantityInitial: 600, consumptions: [{ id: "c1", at: NOW, by: "u1", quantity: 1, orderId: "o1" }] },
+      createdAt: NOW, updatedAt: NOW,
+    } as unknown as LooseExpense];
+    mocks.state.orders = [{
+      ...contractOrder,
+      saleExpenses: [{ id: "sup_c1", at: NOW, by: "u1", amountCents: 57, description: "Bolsa", expenseId: "sup_consumido", supplyConsumptionId: "c1" }],
+    }];
+    mocks.loadOrderPaymentsDocs.mockClear().mockResolvedValue({});
+
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());
+    expect(screen.getByText(/1 gasto con fecha no interpretable/)).toBeTruthy();
+    expect(screen.getByText(/Quedaron fuera del cálculo; revisa Gastos antes de cerrar/)).toBeTruthy();
+    expect(screen.getByText("Abrir Gastos")).toBeTruthy();
+    expect(screen.getByText("En revisión")).toBeTruthy();
+  });
+
   it("pieza entregada cuya línea ya no existe queda VISIBLE en cobertura", async () => {
     const staleLine = baseOrder("o_stale", {
       orderStatus: "delivered",

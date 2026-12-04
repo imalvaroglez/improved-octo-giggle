@@ -461,6 +461,31 @@ describe("#456 — detalles trazables y conciliación", () => {
     expect(close.details.expenses).toHaveLength(1);
   });
 
+  it("el cierre sigue disponible si un suministro consumido trae fecha no serializada y deja el gasto pendiente", () => {
+    const consumedSupply = {
+      id: "sup_consumido",
+      storeId: "s1",
+      amount: 341,
+      date: new Date("2026-12-01T12:00:00.000Z"),
+      category: "supplies",
+      supply: { quantityInitial: 600, consumptions: [{ id: "c1", at: "2026-12-20T12:00:00.000Z", by: "u1", quantity: 1, orderId: "order_nov" }] },
+    } as unknown as LooseExpense;
+    const consumedOrder = order({
+      id: "order_nov",
+      saleExpenses: [{
+        id: "sup_c1", at: "2026-12-20T12:00:00.000Z", by: "u1", amountCents: 57,
+        description: "Bolsas", expenseId: "sup_consumido", supplyConsumptionId: "c1",
+      }],
+    });
+
+    const close = monthlyClose(inputs({ orders: [consumedOrder], expenses: [consumedSupply] }));
+
+    expect(close.expensesCents).toBe(0);
+    expect(close.details.expenses).toHaveLength(0);
+    expect(close.coverage.complete).toBe(false);
+    expect(close.coverage.unreadableExpenses).toEqual([{ expenseId: "sup_consumido", reason: "fecha no interpretable" }]);
+  });
+
   it("fixture 6: línea sin costo → la fila de costo NO existe (nunca $0 que infle margen) y el periodo queda marcado parcial", () => {
     const close = monthlyClose({
       storeId: "s1", month: M(2026, 12),
