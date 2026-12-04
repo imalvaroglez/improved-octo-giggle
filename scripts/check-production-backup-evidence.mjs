@@ -32,9 +32,10 @@ function verifySignatureRecord(record, publicKey) {
   }
 }
 
-function verifyException(exception, candidateSha, releaseWindow, runId, runAttempt, now, poPublicKey) {
+function verifyException(exception, component, candidateSha, releaseWindow, runId, runAttempt, now, poPublicKey) {
   return verifySignatureRecord(exception, poPublicKey)
     && exception?.authorizedBy === "PO"
+    && exception.component === component
     && exception.candidateSha === candidateSha
     && exception.releaseWindow === releaseWindow
     && String(exception.runId) === String(runId)
@@ -60,6 +61,7 @@ export function evaluateEvidence(raw, { candidateSha, releaseWindow, runId, runA
   const reasons = [];
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reasons: ["comprobante ausente o inválido"] };
   const evidence = raw;
+  if (evidence.exceptions !== undefined && !Array.isArray(evidence.exceptions)) reasons.push("lista de excepciones inválida");
   if (!verifySignatureRecord(evidence, publicKey)) reasons.push("firma de custodio independiente ausente o no verificable");
   if (evidence.version !== 1) reasons.push("versión de contrato de evidencia desconocida");
   if (!COMMIT.test(candidateSha ?? "")) reasons.push("SHA del candidato ausente o inválido");
@@ -111,7 +113,8 @@ export function evaluateEvidence(raw, { candidateSha, releaseWindow, runId, runA
   if (failedPeriodic.length) reasons.push(`validación periódica de restauración vencida/ausente (máximo 30 días): ${failedPeriodic.join(", ")}`);
 
   for (const name of failedComponents) {
-    const exception = (evidence.exceptions ?? []).some((entry) => verifyException(entry, candidateSha, releaseWindow, runId, runAttempt, now, poPublicKey));
+    const exception = (Array.isArray(evidence.exceptions) ? evidence.exceptions : [])
+      .some((entry) => verifyException(entry, name, candidateSha, releaseWindow, runId, runAttempt, now, poPublicKey));
     if (!exception) reasons.push(`${name}: respaldo, frescura, estrategia, integridad o restauración inicial sin evidencia válida`);
   }
   return { ok: reasons.length === 0, reasons };
@@ -140,8 +143,15 @@ function main() {
     poPublicKey: process.env.STOREOS_PO_EXCEPTION_PUBLIC_KEY,
   });
   if (!result.ok) {
-    console.error("BLOQUEADO antes de mutación productiva:");
-    for (const reason of result.reasons) console.error(`- ${reason}`);
+    console.error(`BLOQUEADO antes de mutación productiva (SHA=${candidateSha ?? "ausente"}; ventana=${releaseWindow ?? "ausente"}; run_id=${process.env.GITHUB_RUN_ID ?? "ausente"}; run_attempt=${process.env.GITHUB_RUN_ATTEMPT ?? "ausente"}):`);
+    for (const reason of result.reasons) {
+      let owner = "Release owner: corrige la identidad de la ejecución y vuelve a despachar conforme al runbook.";
+      if (/custodia|firma de custodio|comprobante|integridad|respaldo|restauración inicial/.test(reason)) owner = "Custodio independiente de respaldos: publica evidencia protegida, vigente e íntegra.";
+      if (/estrategia/.test(reason)) owner = "PO: aprueba la estrategia; custodio independiente: acredita su evidencia.";
+      if (/excepción/.test(reason)) owner = "PO: firma una excepción específica si procede; custodio: integra y vuelve a firmar el comprobante.";
+      if (/validación periódica/.test(reason)) owner = "Custodio independiente de respaldos: completa la validación periódica; no admite excepción.";
+      console.error(`- ${reason} Responsable: ${owner}`);
+    }
     process.exitCode = 1;
     return;
   }

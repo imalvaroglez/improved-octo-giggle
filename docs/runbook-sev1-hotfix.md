@@ -28,28 +28,30 @@ contención, y pausa de features nuevas mientras exista daño activo.
 
 **Alcance exclusivo: parches de aplicación.** La excepción no incluye desplegar reglas de Firestore ni índices (requieren su ruta separada con CI completo y paridad verificada del desplegado) ni reparar datos (requieren alcance exacto, respaldo verificado y una autorización expresa separada del PO).
 
-1. Identifica el despliegue activo y su commit. Crea un worktree sobre ese commit y registra en la issue quién declaró el Sev-1 y quién autorizó la publicación productiva, con fecha/hora de cada decisión, operación bloqueada y resultado esperado. Conserva el ID del despliegue previo para volver a él.
+1. Identifica el despliegue activo, su SHA y el ID de despliegue para rollback. Crea una rama de hotfix desde la punta de `main` y registra en la issue quién declaró el Sev-1 y quién autorizó la publicación productiva, con fecha/hora de cada decisión, operación bloqueada y resultado esperado. No publiques un parche que solo exista en el commit histórico de producción.
 2. Reproduce el fallo con datos sintéticos en local. Aplica el cambio mínimo y comprueba que la regresión falla antes y pasa después. Usa emulador si el flujo toca Auth, Firestore, cobros o existencias. Si el fallo no se reproduce, registra qué evidencia falta y elige una contención que puedas verificar.
 3. Comprueba que el parche es compatible con las reglas, índices y esquema que ya están en producción. Si necesita cambiar alguno, usa el flujo de CI correspondiente. No leas ni escribas datos de producción desde desarrollo.
-4. **No existe publicación productiva directa fuera de GitHub Actions.** Despacha `ci.yml` desde `main` con `release_production=true` y, para la vía Sev-1, `sev1_reuse_ci=true`. Cron de ventana, despacho manual y Sev-1 convergen en `deploy-functions`; su verificador #693 debe aprobar antes de la primera mutación Firebase. Reglas y web dependen de ese gate. Ausencia, expiración o firma inválida detiene toda la cadena. No ejecutes `firebase deploy`, `vercel deploy --prod` ni `vercel promote` desde una estación local. La excepción debe incluir SHA, ventana, motivo, vencimiento y `GITHUB_RUN_ID`/`GITHUB_RUN_ATTEMPT` del único intento autorizado; un nuevo intento requiere autorización firmada nueva.
+4. Integra el parche mínimo mediante PR y revisión humana. Espera CI completo en verde para el SHA integrado en `main`; registra ese SHA y confirma que `main` no avanzó antes del despacho. La ruta Sev-1 puede reutilizar ese CI exacto mediante `ci.yml` desde `main` con `release_production=true` y `sev1_reuse_ci=true`. Si `main` avanzó, evalúa el nuevo SHA: no afirmes que el candidato sigue siendo el ya probado. **Toda publicación pasa por GitHub Actions.** Cron de ventana, despacho manual y Sev-1 convergen en `deploy-functions`; el verificador #693 debe aprobar antes de la primera mutación Firebase. Reglas y web dependen de ese éxito. Ausencia, expiración o firma inválida detiene toda la cadena. No ejecutes `firebase deploy`, `vercel deploy --prod` ni `vercel promote` desde una estación local. Una excepción de #693 debe limitarse a un componente e intento y seguir el procedimiento firmado del contrato; el reintento conserva `run_id` con `gh run rerun <run_id>` y necesita nueva autorización para el intento siguiente.
 
 5. Comprueba la versión en el dominio público y pide a la operadora que reintente su tarea conservando el borrador. Si la comprobación falla, vuelve al despliegue previo identificado y registra el resultado.
-6. Registra commit, versión, despliegue y evidencia. Abre o actualiza el PR que incorpora el parche a `main`. Incorpóralo antes de cualquier otra publicación que pudiera retirar la corrección. La integración sigue las revisiones del repositorio.
+6. Registra SHA integrado/liberado, versión, despliegue y evidencia. La integración sucede antes de publicar y sigue las revisiones del repositorio; conserva el despliegue previo identificado para rollback.
 
 Ejemplo: #391, versión 1.15.3. Se reprodujo el rechazo al sustituir colores de una ficha borrada, se publicó sobre la 1.15.1 y la operadora pudo guardar el pedido existente.
 
 ### Reuso de CI cuando el commit exacto ya está probado
 
-1. Un PR mínimo desde `main`: parche + regresión exacta del incidente +
+1. Prepara un PR mínimo desde `main`: parche + regresión exacta del incidente +
    **versión incrementada y notas** (el release guard sigue vigente en la vía
    Sev-1 — no se omite; vive en `deploy-functions`, la primera mutación de
    producción de un release). Merge con revisión humana.
-2. Esperar el CI del push (build-test + rules-and-e2e sobre ese commit).
-3. Despachar la vía Sev-1 desde la **punta de main**:
+2. Un revisor humano integra el PR. Esperar el CI del push integrado (`build-test` + `rules-and-e2e`) y registrar el SHA.
+3. Confirmar que `main` sigue en ese SHA y despachar la vía Sev-1:
 
    ```bash
    gh workflow run ci.yml --ref main -f release_production=true -f sev1_reuse_ci=true
    ```
+
+4. Verificar que la corrida y la publicación refieren al SHA aprobado. Si otra integración movió `main`, detener la publicación y volver a evaluar el nuevo SHA y su CI; nunca se publica un árbol que no corresponda al parche revisado.
 
 ### Qué hace `sev1_reuse_ci` (y qué no)
 

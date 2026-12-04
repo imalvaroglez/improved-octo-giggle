@@ -101,12 +101,26 @@ test("rejects evidence modified after signing", () => {
 test("only accepts an explicit, signed, unexpired exception bound to this SHA, window and single workflow attempt", () => {
   const absent = valid(); absent.components.storage = null;
   assert.equal(evaluateEvidence(signed(absent), context()).ok, false);
-  absent.exceptions = [signedException({ authorizedBy: "PO", candidateSha: sha, releaseWindow: `2026-12-04:${sha}`, runId: "12345", runAttempt: "1", reason: "synthetic exercise", expiresAt: "2026-12-05T00:00:00.000Z" })];
+  absent.exceptions = [signedException({ authorizedBy: "PO", component: "storage", candidateSha: sha, releaseWindow: `2026-12-04:${sha}`, runId: "12345", runAttempt: "1", reason: "synthetic exercise", expiresAt: "2026-12-05T00:00:00.000Z" })];
   assert.equal(evaluateEvidence(signed(absent), context()).ok, true);
   assert.equal(evaluateEvidence(signed(absent), context(undefined, { releaseWindow: `2026-12-05:${sha}` })).ok, false);
   assert.equal(evaluateEvidence(signed(absent), context(undefined, { runId: "12346" })).ok, false);
   assert.equal(evaluateEvidence(signed(absent), context(undefined, { runAttempt: "2" })).ok, false);
   assert.equal(evaluateEvidence(signed(absent), context(undefined, { runId: undefined })).ok, false);
-  absent.exceptions = [signedException({ authorizedBy: "PO", candidateSha: sha, releaseWindow: `2026-12-04:${sha}`, reason: "synthetic exercise", expiresAt: "2026-12-04T17:59:59.000Z" })];
+  absent.exceptions = [signedException({ authorizedBy: "PO", component: "storage", candidateSha: sha, releaseWindow: `2026-12-04:${sha}`, reason: "synthetic exercise", expiresAt: "2026-12-04T17:59:59.000Z" })];
   assert.equal(evaluateEvidence(signed(absent), context()).ok, false);
+});
+
+test("exceptions are component-scoped and malformed exception lists fail closed", () => {
+  const evidence = valid();
+  evidence.components.auth = null;
+  evidence.components.storage = null;
+  evidence.exceptions = [signedException({ authorizedBy: "PO", component: "storage", candidateSha: sha, releaseWindow: `2026-12-04:${sha}`, runId: "12345", runAttempt: "1", reason: "synthetic exercise", expiresAt: "2026-12-05T00:00:00.000Z" })];
+  const result = evaluateEvidence(signed(evidence), context());
+  assert.equal(result.ok, false);
+  assert.ok(result.reasons.some((reason) => reason.startsWith("auth:")));
+  assert.ok(!result.reasons.some((reason) => reason.startsWith("storage:")));
+
+  evidence.exceptions = { component: "storage" };
+  assert.ok(evaluateEvidence(signed(evidence), context()).reasons.includes("lista de excepciones inválida"));
 });
