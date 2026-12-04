@@ -50,6 +50,10 @@ export function closeStatus(input: {
   close: MonthlyClose;
   existing?: ExistingClose;
   activationDate?: string;
+  /** #631 r2: a SAVED collections reconciliation whose source fingerprint no
+   * longer matches the live origins — the verification is stale and must be
+   * redone before the period can be declared íntegro. */
+  reconciliationStale?: boolean;
 }): CloseStatus {
   const { month, today, close, existing } = input;
   const monthName = `${MONTH_NAMES[month.month - 1]}`;
@@ -108,6 +112,9 @@ export function closeStatus(input: {
   if (c.deliveredWithoutLine.length > 0 || c.unreadableData.length > 0) {
     impediments.push({ reason: "Hay entregas con evidencia que no se puede interpretar del todo", queue: "pedidos" });
   }
+  if (input.reconciliationStale) {
+    impediments.push({ reason: "La conciliación de cobros quedó desactualizada: los cobros cambiaron después de cotejarse. Vuelve a cotejar y guardar." });
+  }
 
   if (impediments.length > 0) {
     return { state: "en_revision", canClose: false, impediments };
@@ -122,6 +129,25 @@ export function closeDocId(storeId: string, month: { year: number; month: number
 
 export function nextCloseVersion(latest?: number): number {
   return (latest ?? 0) + 1;
+}
+
+/** #631 r3: canonical exact signature of the COLLECTION SOURCES a saved
+ * reconciliation cotejó. It records each source identity and its date,
+ * medium, and cents, including undated sources. Do not replace this with a
+ * short non-cryptographic hash: a collision could approve a changed source. */
+export function collectionsSourcesFingerprint(close: MonthlyClose): string {
+  const stableOrder = (a: unknown[], b: unknown[]) => {
+    const left = JSON.stringify(a);
+    const right = JSON.stringify(b);
+    return left < right ? -1 : left > right ? 1 : 0;
+  };
+  const collections = close.details.collections
+    .map((row) => [row.sourceId ?? row.reference, row.orderId ?? "", row.date, row.collectionMethod ?? "", row.amountCents])
+    .sort(stableOrder);
+  const excluded = close.details.excludedCollections
+    .map((row) => [row.sourceId ?? row.reference, row.orderId, row.amountCents, row.cause])
+    .sort(stableOrder);
+  return `sources:v2:${JSON.stringify({ collections, excluded })}`;
 }
 
 /** Stable fingerprint of the close's sources — changes when the underlying

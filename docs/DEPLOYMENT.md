@@ -53,6 +53,17 @@ lives), `deploy-rules` (rules with parity check) and the app from that same
 `main` commit to production. Leaving the input false never deploys
 production functions, rules or the production app.
 
+**Purchase documents in 1.27.0 (#681).** Purchase tickets are captured by
+hand. Historical documents still open through Firebase Storage using the
+stored path and the signed-in user's permissions. The legacy OCR Cloud
+Function remains deployed outside the active contract. Deploy and probe only
+the explicitly listed callables in `ci.yml`. For this transition, compare
+the legacy Cloud Run service's revision, traffic and IAM policy before and
+after deployment. Keep the service in place until a separate removal is
+authorized. A cached 1.26.0 client still offers the old control and can fall
+back to manual capture if OCR returns an error. Existing rules and historical
+references also let the older client continue opening original documents.
+
 **Sev-1 exception:** a declared incident may add `sev1_reuse_ci=true` to skip
 the suites ONLY when `sev1-verify` proves this exact commit (tip of `main`)
 already passed `build-test` and `rules-and-e2e` on its push; it fails closed

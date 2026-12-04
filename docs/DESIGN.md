@@ -28,9 +28,26 @@ Antes de cambiar un recorrido, define caso habitual y excepciones, qué informac
 - **Selección masiva revisable:** cuando la acción aplica a muchos registros, existe una selección contextual («seleccionar todo (N con cambios)») y forma de limpiarla; la aplicación sigue siendo explícita, por lotes, y reporta lo omitido (p. ej. bajo costo). El paso siguiente conserva el contexto de donde viene la persona (categoría, filtro) sin re-búsquedas.
 - **Automatismos seguros:** no confundir sugerencia con confirmación. Para dinero, stock, autorizaciones y asignaciones ambiguas, muestra qué ocurrirá y exige confirmación cuando corresponda. Menos interacciones nunca elimina una autorización necesaria.
 - **Dispositivos y accesibilidad:** prueba tarea real en ~390px y ~1280px, con tacto/teclado, feedback claro y sin scroll horizontal; respeta los mínimos del design system.
-- **Revisión externa como misión de operadora:** cada item implementado pasa por un UX reviewer independiente, distinto del code reviewer y sin contexto del autor. Recibe un objetivo concreto de negocio y lo ejecuta de principio a fin sin instrucciones del implementador, con volumen representativo; su informe responde el cuestionario mínimo de AGENTS.md y puede BLOQUEAR por esfuerzo manual claramente evitable en tareas frecuentes. Sin interfaz, justifica NO APLICA o su impacto indirecto. No inventar pruebas realizadas ni métricas.
+- **Misión de operadora en Testing:** la sesión independiente ejecuta el objetivo de negocio de principio a fin, con datos sintéticos y volumen representativo. Registra lo observado según [LOOPS.md](../LOOPS.md#testing-independiente), incluida la fricción evitable que bloquee el flujo principal. En un cambio sin interfaz, evalúa el impacto indirecto o justifica que UX no aplica.
 
 Ejemplo: en compras, conservar el código original del proveedor, reconocer productos ya vinculados, evitar búsquedas duplicadas y corregir varias líneas sin cambiar de pantalla, pero no inferir precios ambiguos. En cobros, presentar importe exacto y acción clara es más importante que eliminar una confirmación protectora.
+
+## Referencias concretas de composición
+
+Usa estos casos como patrones reutilizables al modificar modales y flujos financieros; no sustituyen los criterios de aceptación de sus historias.
+
+### Pedidos entregados sin fecha — #629
+
+- Ajusta el modal a su contenido. En el estado vacío, mantén la explicación breve y oculta búsqueda o filtros que no ayuden. Cuando hay registros, aprovecha el espacio para mostrarlos en vez de dejar un panel grande vacío.
+- Coloca la explicación general opcional en ayuda contextual junto al cierre. Mantén visibles los riesgos y errores necesarios para operar.
+- Conserva una composición estable en estados vacío, carga, lista y error; abrir la ayuda no debe mover el cierre ni la lista.
+
+### Conciliación de cobros — #631
+
+- Alinea medio de pago, importe registrado, importe observado y diferencia para que puedan compararse de un vistazo.
+- Reserva un lugar estable para el estado para que sus cambios no desplacen campos ni acciones. Muestra formularios secundarios solo cuando se necesiten.
+- Permite elegir un reparto u otro registro con texto comprensible, en vez de pedir un identificador técnico que Store OS ya conoce.
+- Conserva permisos, confirmaciones y trazabilidad financiera. Si cambia el origen, invalida solo la conciliación afectada que quedó desactualizada; la compacidad nunca oculta ni altera una diferencia.
 
 ## Anchura
 

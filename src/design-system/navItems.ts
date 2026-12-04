@@ -30,7 +30,7 @@ export type PlatformRole = "super_admin" | "member";
 export type NavLeaf = { id: Tab; label: string; path: string };
 
 /** A navigation AREA: a pure container — it expands, never navigates. */
-export type NavArea = { id: string; label: string; children: NavLeaf[] };
+export type NavArea = { id: string; label: string; shortLabel?: string; children: NavLeaf[] };
 
 // #454 — single source of truth for admin navigation (contract PO 15-nov-2026).
 // Exactly four areas, in this order, with these children and this copy.
@@ -40,6 +40,8 @@ const NAV_AREAS: NavArea[] = [
   {
     id: "ventas",
     label: "Ventas",
+    // #582: the mobile bar's first-level label — one short line.
+    shortLabel: "Ventas",
     children: [
       { id: "pedidos", label: "Pedidos", path: "/pedidos" },
       { id: "clientes", label: "Clientes", path: "/clientes" },
@@ -51,6 +53,7 @@ const NAV_AREAS: NavArea[] = [
   {
     id: "catalogo",
     label: "Inventario y catálogo",
+    shortLabel: "Inventario",
     children: [
       { id: "productos", label: "Productos", path: "/productos" },
       { id: "productos_categorias", label: "Categorías", path: "/productos/categorias" },
@@ -61,6 +64,7 @@ const NAV_AREAS: NavArea[] = [
   {
     id: "abastecimiento",
     label: "Compras y abastecimiento",
+    shortLabel: "Compras",
     children: [
       { id: "productos_compras", label: "Compras", path: "/productos/compras" },
       { id: "productos_empaques", label: "Empaques", path: "/productos/empaques" },
@@ -69,6 +73,7 @@ const NAV_AREAS: NavArea[] = [
   {
     id: "administracion",
     label: "Administración",
+    shortLabel: "Más",
     children: [
       { id: "productos_gastos", label: "Gastos", path: "/productos/gastos" },
       { id: "productos_cierre", label: "Cierre mensual", path: "/productos/cierre" },
@@ -104,6 +109,52 @@ export function areaIdForTab(tab: Tab): string | null {
     if (area.children.some((leaf) => leaf.id === tab)) return area.id;
   }
   return null;
+}
+
+// ── #582: the compact mobile bar — at most five first-level destinations ─────
+// («Inicio», «Ventas», «Inventario», «Compras», «Más»), iOS-style short
+// labels, icon + one text line. «Más» gathers the Administración leaves and,
+// only for super_admin, «Usuarios». Destinations, paths and permissions are
+// EXACTLY visibleNav's — this is presentation, not a new IA.
+export type MobileSection =
+  | { id: "inicio"; kind: "home"; label: string; path: "/" }
+  | { id: string; kind: "menu"; label: string; leaves: NavLeaf[] };
+
+export function mobileSections(storeType: StoreType, userRole?: PlatformRole): MobileSection[] {
+  const { areas } = visibleNav(storeType, userRole);
+  const byId = new Map(areas.map((area) => [area.id, area]));
+  type MenuSection = { id: string; kind: "menu"; label: string; leaves: NavLeaf[] };
+  const menu = (id: string): MenuSection | null => {
+    const area = byId.get(id);
+    if (!area) return null; // capability-filtered out (e.g. Compras on-demand)
+    return { id: area.id, kind: "menu", label: area.shortLabel ?? area.label, leaves: area.children };
+  };
+  const sections: MobileSection[] = [{ id: "inicio", kind: "home", label: "Inicio", path: "/" }];
+  for (const id of ["ventas", "catalogo", "abastecimiento", "administracion"]) {
+    const section = menu(id);
+    if (id === "administracion") {
+      // «Más» also carries Usuarios for super_admin (mobile never shows it
+      // as its own column; the desktop sidebar keeps it flat).
+      if (section) {
+        if (userRole === "super_admin") {
+          section.leaves = [...section.leaves, { id: "usuarios", label: "Usuarios", path: "/usuarios" }];
+        }
+        sections.push(section);
+      } else if (userRole === "super_admin") {
+        sections.push({ id: "mas", kind: "menu", label: "Más", leaves: [{ id: "usuarios", label: "Usuarios", path: "/usuarios" }] });
+      }
+    } else if (section) {
+      sections.push(section);
+    }
+  }
+  return sections;
+}
+
+/** Which mobile section holds this tab (null only for store-settings chrome). */
+export function mobileSectionIdForTab(tab: Tab): string {
+  if (tab === "inicio") return "inicio";
+  if (tab === "usuarios") return "administracion";
+  return areaIdForTab(tab) ?? "inicio";
 }
 
 export { navigate };

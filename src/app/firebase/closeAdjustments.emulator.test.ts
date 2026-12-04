@@ -123,6 +123,23 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#202 closes & ajustes (re
     await expect(setDoc(ref, { ...close, pointRevision: 2 })).resolves.toBeUndefined();
   });
 
+  it("#594 un cliente antiguo sólo sella un periodo sin revisión de puntos; las revisiones las mueven los callables", async () => {
+    const owner = env.authenticatedContext("fer-uid").firestore();
+    // A period whose point money never moved: the close goes through exactly as before.
+    const legacy = { id: "olivia__2026-06__v1", storeId: "olivia", period: "2026-06", version: 1, createdBy: "fer-uid" };
+    await expect(setDoc(doc(owner, "closes", legacy.id), legacy)).resolves.toBeUndefined();
+    // A revision nobody recorded cannot be claimed.
+    await expect(setDoc(doc(owner, "closes/olivia__2026-06__v2"), { ...legacy, id: "olivia__2026-06__v2", version: 2, pointRevision: 1 })).rejects.toThrow();
+    // Neither the owner nor a member writes, edits or erases a revision.
+    await expect(setDoc(doc(owner, "adminStores/olivia/pointCloseRevisions/2026-06"), { revision: 1 })).rejects.toThrow();
+    await expect(setDoc(doc(owner, "adminStores/olivia/pointCloseRevisions/2026-07"), { revision: 99 }, { merge: true })).rejects.toThrow();
+    await expect(deleteDoc(doc(owner, "adminStores/olivia/pointCloseRevisions/2026-07"))).rejects.toThrow();
+    expect((await getDoc(doc(owner, "adminStores/olivia/pointCloseRevisions/2026-07"))).data()?.revision).toBe(2);
+    // A close that cannot name its period has no revision to be checked against.
+    await expect(setDoc(doc(owner, "closes/olivia_sin_periodo"), { id: "olivia_sin_periodo", storeId: "olivia", version: 1, createdBy: "fer-uid" })).rejects.toThrow();
+    await expect(setDoc(doc(owner, "closes/olivia_periodo_raro"), { id: "olivia_periodo_raro", storeId: "olivia", period: "junio", version: 1, createdBy: "fer-uid" })).rejects.toThrow();
+  });
+
   it("#458 r3: el PRIMER cierre de una tienda SÍ se autoriza (existencia por query, no get de doc nulo)", async () => {
     const owner = env.authenticatedContext("fer-uid").firestore();
     const snapshot = {

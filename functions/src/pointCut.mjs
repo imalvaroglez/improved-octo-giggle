@@ -23,7 +23,10 @@ async function requireOperator(db, storeId, auth) {
   const uid = auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
   const email = String(auth?.token?.email ?? "").toLowerCase();
-  if (PLATFORM_ADMIN_EMAILS.has(email)) return;
+  // #610: a platform email only counts when the token proves it VERIFIED —
+  // the same condition firestore.rules demands from super_admin. An
+  // unverified account claiming the address falls through to membership.
+  if (PLATFORM_ADMIN_EMAILS.has(email) && auth?.token?.email_verified === true) return;
   const snap = await db.collection("adminStores").doc(storeId).get();
   const members = snap.get("memberUids") ?? [];
   const owner = snap.get("ownerUid");
@@ -216,11 +219,13 @@ export const registerPointCutPayment = onCall(
     await requireOperator(db, storeId, req.auth);
 
     const paymentOpId = `cobro_${intentId}`;
+    const paymentPayload = paymentIntentPayload(corteId, method, date);
     return db.runTransaction(async (tx) => {
       const paymentRef = db.collection("pointOperations").doc(paymentOpId);
       const savedPayment = await tx.get(paymentRef);
       if (savedPayment.exists) {
         checkIntent(savedPayment, storeId, pointId, corteId);
+        assertSamePayload(savedPayment, paymentPayload);
         return { registered: false, alreadyRegistered: true, amountCents: savedPayment.get("amountCents") };
       }
       // #524 QA r2/M1: idempotency first; the sealed guard follows.
@@ -257,6 +262,7 @@ export const registerPointCutPayment = onCall(
         amountCents,
         method,
         date,
+        intentPayload: paymentPayload,
         confirmedBy: by,
         confirmedAt: at,
       });
@@ -267,7 +273,34 @@ export const registerPointCutPayment = onCall(
   }
 );
 
-function readCutAllocations(corte, entries, storeId, pointId) {
+/**
+ * Invariant (#594): once a cut's pieces return, every entry it touched must
+ * still back the point's OTHER live movements — the consumption left on the
+ * entry (`consumedQty − restored`) has to cover their recorded allocations.
+ * Live movements are the cuts that are not annulled (sales + write-offs) and
+ * the withdrawals; a withdrawal has no cancel or revert path, so every
+ * recorded one is live. A LOWER bound, never an exact match: consumption with
+ * no allocation record (older movements) must never refuse a release.
+ */
+function heldByOtherMovements(entryId, otherMovements) {
+  let held = 0;
+  for (const op of otherMovements) {
+    const allocations = op.kind === "retiro"
+      ? op.entryAllocations
+      : op.kind === "corte" && op.status !== "anulado"
+        ? [...(op.saleAllocations ?? []), ...(op.writeOffAllocations ?? [])].flatMap((group) => group.allocations ?? [])
+        : [];
+    for (const allocation of allocations ?? []) {
+      if (allocation?.entryId === entryId) held += allocation.quantity;
+    }
+  }
+  return held;
+}
+
+const PIECES_HELD_BY_OTHERS = "Otras ventas o retiros del punto todavía necesitan las piezas de este corte. Revisa las existencias del punto antes de anularlo o corregirlo.";
+
+/** `otherMovements`: every other operation of this store on the cut's point. */
+function readCutAllocations(corte, entries, storeId, pointId, otherMovements) {
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const restored = new Map();
   const invalid = () => new HttpsError("failed-precondition", "El historial de entradas de este corte no coincide con las piezas registradas.");
@@ -308,6 +341,9 @@ function readCutAllocations(corte, entries, storeId, pointId) {
       entry.consumedQty < quantity || entry.consumedQty > entry.quantity) {
       throw new HttpsError("failed-precondition", `La cantidad registrada en la entrada ${entryId} requiere revisión.`);
     }
+    if (entry.consumedQty - quantity < heldByOtherMovements(entryId, otherMovements)) {
+      throw new HttpsError("failed-precondition", PIECES_HELD_BY_OTHERS);
+    }
   }
   return { restored, sale, losses };
 }
@@ -322,7 +358,6 @@ function retainAllocations(originalLines, groups, replacementLines, keyFor, quan
     byKey.set(key, allocations);
   }
   const retained = [];
-  const unallocated = [];
   for (const [lineIndex, line] of replacementLines.entries()) {
     let remaining = quantityFor(line);
     const allocations = [];
@@ -334,10 +369,10 @@ function retainAllocations(originalLines, groups, replacementLines, keyFor, quan
       original.quantity -= quantity;
       remaining -= quantity;
     }
-    unallocated.push(remaining);
+    if (remaining > 0) return null;
     if (allocations.length > 0) retained.push({ lineIndex, allocations });
   }
-  return { retained, unallocated };
+  return retained;
 }
 
 function cutSaleKey(line) {
@@ -346,6 +381,49 @@ function cutSaleKey(line) {
 
 function cutLossKey(line) {
   return JSON.stringify([line.productId, line.variantId ?? "", line.reason.trim()]);
+}
+
+// #617: the idempotent answer must match store, point AND payload — a
+// repeated intent carrying a different load is refused (already-exists),
+// never blessed as "already applied". Saved docs from before the payload
+// was stored reconstruct it from their own fields.
+function paymentIntentPayload(corteId, method, date) {
+  return JSON.stringify({ corteId, method, date });
+}
+
+function annulIntentPayload(corteId, motive) {
+  return JSON.stringify({ corteId, motive: motive.trim() });
+}
+
+function correctionIntentPayload(corteId, lines, writeOffs, motive) {
+  return JSON.stringify({
+    corteId,
+    lines: lines.map((line) => [line.productId, line.variantId ?? "", line.markedPriceCents, line.soldQty]),
+    writeOffs: writeOffs.map((line) => [line.productId, line.variantId ?? "", line.qty, line.reason]),
+    motive: motive.trim(),
+  });
+}
+
+function assertSamePayload(saved, intentPayload) {
+  const stored = saved.get("intentPayload") ?? intentPayloadOfSaved(saved);
+  if (stored !== intentPayload) {
+    throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+  }
+}
+
+function intentPayloadOfSaved(saved) {
+  const kind = saved.get("kind");
+  if (kind === "cobro") return paymentIntentPayload(saved.get("corteId"), saved.get("method"), saved.get("date"));
+  if (kind === "anulacion") return annulIntentPayload(saved.get("corteId"), saved.get("motive"));
+  if (kind === "correccion") {
+    const lines = saved.get("lines") ?? [];
+    const writeOffs = saved.get("writeOffs") ?? [];
+    return correctionIntentPayload(saved.get("corteId"),
+      lines.map((line) => ({ ...line, soldQty: line.soldQty ?? line.qty })),
+      writeOffs.map((line) => ({ ...line })),
+      saved.get("motive"));
+  }
+  return "";
 }
 
 function checkIntent(snap, storeId, pointId, corteId) {
@@ -370,6 +448,7 @@ export const annulPointCut = onCall(
     await requireOperator(db, storeId, req.auth);
 
     const annulmentOpId = `anul_${intentId}`;
+    const annulPayload = annulIntentPayload(corteId, motive);
     return db.runTransaction(async (tx) => {
       // #524 QA (mayor): an authorized close fixed this month's money — its
       // cuts cannot be annulled; the recomposition would stop reconciling
@@ -379,6 +458,7 @@ export const annulPointCut = onCall(
       const savedAnnul = await tx.get(annulRef);
       if (savedAnnul.exists) {
         checkIntent(savedAnnul, storeId, pointId, corteId);
+        assertSamePayload(savedAnnul, annulPayload);
         return { registered: false, alreadyRegistered: true };
       }
       await readPoint(tx, db, storeId, pointId);
@@ -404,7 +484,13 @@ export const annulPointCut = onCall(
         .flatMap((group) => (group.allocations ?? []).map((allocation) => allocation.entryId)))];
       const entryDocs = entryIds.length ? await tx.getAll(...entryIds.map((id) => db.collection("pointEntries").doc(id))) : [];
       const entries = entryDocs.filter((doc) => doc.exists).map((doc) => ({ ...doc.data(), id: doc.id }));
-      const { restored: consumption } = readCutAllocations(cut, entries, storeId, pointId);
+      // The point's other movements: restoring this cut must leave the pieces
+      // they hold covered by the entries (see heldByOtherMovements).
+      const ops = await tx.get(db.collection("pointOperations").where("pointId", "==", pointId));
+      const otherMovements = ops.docs
+        .filter((doc) => doc.id !== corteId && doc.get("storeId") === storeId)
+        .map((doc) => ({ ...doc.data(), id: doc.id }));
+      const { restored: consumption } = readCutAllocations(cut, entries, storeId, pointId, otherMovements);
 
       const at = isoNow();
       const by = req.auth.uid;
@@ -422,6 +508,7 @@ export const annulPointCut = onCall(
         intentionId: intentId,
         corteId,
         motive: motive.trim(),
+        intentPayload: annulPayload,
         restoredAllocations: corteSnap.get("saleAllocations") ?? [],
         restoredWriteOffAllocations: corteSnap.get("writeOffAllocations") ?? [],
         confirmedBy: by,
@@ -435,12 +522,33 @@ export const annulPointCut = onCall(
 );
 
 /**
+ * Where a cut stands in the point's sequence: its own confirmation time or,
+ * for a replacement, the ORIGINAL's at the root of its `replacesCorteId`
+ * chain. Resolved here from the operations the transaction already reads
+ * instead of copying a field onto each replacement: nothing stored can drift
+ * from the evidence, and replacements recorded before this rule keep their
+ * place too. The chain's own ids come back so its steps never count as later
+ * movements of one another.
+ */
+function cutChain(corteId, cut, operationsById) {
+  const own = new Set([corteId]);
+  let root = cut;
+  while (typeof root.replacesCorteId === "string" && !own.has(root.replacesCorteId)) {
+    const parent = operationsById.get(root.replacesCorteId);
+    if (!parent) break;
+    own.add(root.replacesCorteId);
+    root = parent;
+  }
+  return { positionAt: root.confirmedAt ?? "", own };
+}
+
+/**
  * Correct a corte (#583): replace its capture in ONE atomic transaction —
  * the original turns «anulado» linked to its replacement, the entries go
  * back to exactly what the operator sees (restore + new plan applied as a
  * single net delta), and the motive + responsable ride on the correction
  * evidence. The effective date and commission stay the ORIGINAL's (no new
- * monetary rules); retains recorded lots and allocates additions from entries at the effective date. The cut must be
+ * monetary rules); supports reducing an earlier cut while retaining its lots. The cut must be
  * unpaid and its month open. Idempotent per intentId.
  * data: { storeId, pointId, corteId, intentId, motive,
  *         lines: [{productId, variantId?, markedPriceCents, soldQty}],
@@ -467,12 +575,14 @@ export const correctPointCut = onCall(
 
     const corrOpId = `corr_${intentId}`;
     const newCorteId = `corte_corr_${intentId}`;
+    const corrPayload = correctionIntentPayload(corteId, lines, writeOffs, motive);
     return db.runTransaction(async (tx) => {
       // Idempotency first: this exact intent already landed → nothing to do.
       const corrRef = db.collection("pointOperations").doc(corrOpId);
       const savedCorr = await tx.get(corrRef);
       if (savedCorr.exists) {
         checkIntent(savedCorr, storeId, pointId, corteId);
+        assertSamePayload(savedCorr, corrPayload);
         return { corrected: false, alreadyApplied: true, corteId: savedCorr.get("newCorteId") };
       }
       await readPoint(tx, db, storeId, pointId);
@@ -503,68 +613,43 @@ export const correctPointCut = onCall(
       if (others.some((doc) => doc.get("kind") === "cobro" && doc.get("corteId") === corteId)) {
         throw new HttpsError("failed-precondition", "El corte ya tiene cobro registrado.");
       }
+      const otherMovements = others.map((doc) => ({ ...doc.data(), id: doc.id }));
 
       const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
       const entries = entriesSnap.docs
         .filter((doc) => doc.get("storeId") === storeId)
         .map((doc) => ({ ...doc.data(), id: doc.id }));
-      const { restored, sale, losses } = readCutAllocations(cut, entries, storeId, pointId);
-      const retainedSales = retainAllocations(cut.lines, sale, lines, cutSaleKey, (line) => line.soldQty);
-      const retainedLosses = retainAllocations(cut.writeOffs, losses, writeOffs, cutLossKey, (line) => line.qty);
-      const retainedByEntry = new Map();
-      for (const group of [...retainedSales.retained, ...retainedLosses.retained]) {
-        for (const { entryId, quantity } of group.allocations) {
-          retainedByEntry.set(entryId, (retainedByEntry.get(entryId) ?? 0) + quantity);
-        }
-      }
+      const { restored, sale, losses } = readCutAllocations(cut, entries, storeId, pointId, otherMovements);
+      const saleAllocations = retainAllocations(cut.lines, sale, lines, cutSaleKey, (line) => line.soldQty);
+      const writeOffAllocations = retainAllocations(cut.writeOffs, losses, writeOffs, cutLossKey, (line) => line.qty);
       const adjusted = entries.map((entry) => ({
         ...entry,
-        consumedQty: entry.consumedQty - (restored.get(entry.id) ?? 0) + (retainedByEntry.get(entry.id) ?? 0),
+        consumedQty: entry.consumedQty - (restored.get(entry.id) ?? 0),
       }));
-      const added = planCortePort(
-        adjusted,
-        lines.map((line, index) => ({ ...line, soldQty: retainedSales.unallocated[index] })),
-        writeOffs.map((line, index) => ({ ...line, qty: retainedLosses.unallocated[index] })),
-        commissionRate,
-        cut.effectiveDate
-      );
-      if (added.errors.length) {
-        const matchesDimension = (entry, line) => entry.productId === line.productId &&
-          (entry.variantId ?? "") === (line.variantId ?? "");
-        const relevant = entries.filter((entry) =>
-          lines.some((line, index) => retainedSales.unallocated[index] > 0 &&
-            matchesDimension(entry, line) && entry.markedPriceCents === line.markedPriceCents) ||
-          writeOffs.some((line, index) => retainedLosses.unallocated[index] > 0 && matchesDimension(entry, line))
+
+      let plan;
+      if (saleAllocations && writeOffAllocations) {
+        const totalAvailable = adjusted.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
+        const consumed = lines.reduce((sum, line) => sum + line.soldQty, 0) + writeOffs.reduce((sum, line) => sum + line.qty, 0);
+        plan = summarizeCutAllocations(entries, lines, saleAllocations, writeOffAllocations, commissionRate, totalAvailable - consumed);
+      } else {
+        // The chain's own steps (annulled originals and their corrections)
+        // are not later movements of the cut being corrected.
+        const { positionAt, own } = cutChain(corteId, cut, new Map(otherMovements.map((op) => [op.id, op])));
+        const laterMovement = others.some((doc) =>
+          doc.get("kind") !== "cobro" &&
+          !own.has(doc.id) &&
+          !(doc.get("kind") === "correccion" && own.has(doc.get("corteId"))) &&
+          (doc.get("confirmedAt") ?? "") > positionAt
         );
-        const allocatedEntryIds = new Set(relevant.filter((entry) => entry.entryDate <= cut.effectiveDate).map((entry) => entry.id));
-        const usingLot = others.find((doc) => {
-          if (doc.get("status") === "anulado") return false;
-          const allocations = [
-            ...(doc.get("entryAllocations") ?? []),
-            ...(doc.get("saleAllocations") ?? []).flatMap((group) => group.allocations ?? []),
-            ...(doc.get("writeOffAllocations") ?? []).flatMap((group) => group.allocations ?? []),
-          ];
-          return allocations.some((allocation) => allocatedEntryIds.has(allocation.entryId));
-        });
-        const laterDelivery = relevant.filter((entry) => entry.entryDate > cut.effectiveDate && entry.quantity > entry.consumedQty)
-          .map((entry) => entry.entryDate).sort()[0];
-        const movement = usingLot ? ` Revisa las entradas ocupadas en el movimiento ${usingLot.id}.` : "";
-        const delivery = laterDelivery ? ` Hay mercancía que llegó el ${laterDelivery}, después del corte.` : "";
-        throw new HttpsError("failed-precondition", `${added.errors.join(" ")} Disponibilidad al ${cut.effectiveDate}.${movement}${delivery}`);
-      }
-      function combine(retained, additions) {
-        const byLine = new Map(retained.map((group) => [group.lineIndex, group.allocations]));
-        for (const group of additions) {
-          byLine.set(group.lineIndex, [...(byLine.get(group.lineIndex) ?? []), ...group.allocations]);
+        if (laterMovement) {
+          throw new HttpsError("failed-precondition", "Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte.");
         }
-        return [...byLine.entries()].sort(([first], [second]) => first - second)
-          .map(([lineIndex, allocations]) => ({ lineIndex, allocations }));
+        plan = planCortePort(adjusted, lines, writeOffs, commissionRate, cut.effectiveDate);
       }
-      const plan = summarizeCutAllocations(
-        entries, lines, combine(retainedSales.retained, added.saleAllocations),
-        combine(retainedLosses.retained, added.writeOffAllocations), commissionRate,
-        added.totals.remainingUnits
-      );
+      if (plan.errors.length > 0) {
+        throw new HttpsError("failed-precondition", plan.errors.join(" "));
+      }
 
       const at = isoNow();
       const by = req.auth.uid;
@@ -613,6 +698,7 @@ export const correctPointCut = onCall(
         corteId,
         newCorteId,
         motive: motive.trim(),
+        intentPayload: corrPayload,
         restoredAllocations: corteSnap.get("saleAllocations") ?? [],
         restoredWriteOffAllocations: corteSnap.get("writeOffAllocations") ?? [],
         confirmedBy: by,
