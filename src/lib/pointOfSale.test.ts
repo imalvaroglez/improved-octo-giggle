@@ -437,6 +437,21 @@ describe("planCorte (#524): venta, bajas, comisión y resultado con centavos exa
     expect(plan.saleAllocations).toEqual([]);
   });
 
+  it("rechaza cantidades fraccionarias sin calcular importes ni consumos parciales", () => {
+    const sale = planCorte(entries, [{ productId: "p1", markedPriceCents: 10000, soldQty: 1.5 }], [], 0.2);
+    expect(sale.errors.join(" ")).toMatch(/cantidad vendida.*entera/i);
+    expect(sale.saleAllocations).toEqual([]);
+    expect(sale.totals.grossSaleCents).toBe(0);
+    expect(sale.totals.netCents).toBe(0);
+    expect(sale.totals.soldCostCents).toBe(0);
+
+    const writeOff = planCorte(entries, [], [{ productId: "p1", markedPriceCents: 10000, qty: 1.5, reason: "Prueba" }], 0.2);
+    expect(writeOff.errors.join(" ")).toMatch(/cantidad.*entera/i);
+    expect(writeOff.writeOffAllocations).toEqual([]);
+    expect(writeOff.totals.writeOffCostCents).toBe(0);
+    expect(writeOff.totals.remainingUnits).toBe(10);
+  });
+
   it("la comisión se redondea UNA vez al centavo", () => {
     const odd = [{ ...entries[0], id: "e1", quantity: 3, markedPriceCents: 9999 }];
     const plan = planCorte(odd, [{ productId: "p1", markedPriceCents: 9999, soldQty: 3 }], [], 0.2);
