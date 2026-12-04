@@ -12,6 +12,6 @@ export default defineConfig({
     // DOM tests opt into jsdom via per-file `@vitest-environment jsdom`
     // comments (environmentMatchGlobs was removed in vitest 4).
     setupFiles: ["src/test-setup.ts"],
-    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "scripts/usage-report.test.mjs"],
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "scripts/usage-report.test.mjs", "scripts/closing-refs.test.mjs"],
   },
 });

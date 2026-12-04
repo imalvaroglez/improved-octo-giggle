@@ -1,0 +1,45 @@
+name: PR guards
+
+# #694: integrar un PR de producto no publica ni cierra la historia que toca.
+# Detecta referencias de autocierre (Closes/Fixes/Resolves y variantes de
+# GitHub) en título, cuerpo y mensajes de commit del PR, y bloquea indicando
+# la corrección que preserva el vínculo («Refs #N»). Sólo Release cierra
+# historias (LOOPS.md). Un PR cuyo entregable operativo esté verificado puede
+# llevar la etiqueta «cierre-directo»: la guardia avisa y no bloquea.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  closing-refs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Reunir título, cuerpo y mensajes de commit del PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title --jq '.title' > /tmp/title.txt
+          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > /tmp/body.txt
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --paginate \
+            --jq '.[] | {sha: .sha, message: .commit.message} | @json' > /tmp/commits.ndjson
+      - name: Guardia de referencias de autocierre
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          ALLOW=""
+          if [ "$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels \
+                --jq 'any(.labels[]; .name == "cierre-directo")')" = "true" ]; then
+            ALLOW="--allow"
+          fi
+          node scripts/check-closing-refs.mjs --repo "$GITHUB_REPOSITORY" \
+            --title-file /tmp/title.txt --body-file /tmp/body.txt \
+            --commits-file /tmp/commits.ndjson $ALLOW
