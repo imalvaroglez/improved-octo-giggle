@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // #253 — Empaques config screen: materials + per-level profiles persist via
 // updateStore, and invalid drafts never leave the browser.
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { PackagingScreen } from "./PackagingScreen";
 import { ToastProvider } from "../../design-system";
@@ -11,6 +11,7 @@ import type { LooseExpense, Store } from "../../types";
 const mocks = vi.hoisted(() => ({
   state: null as ReturnType<typeof fixtureState> | null,
   savePackaging: vi.fn(),
+  draftOwnerId: "u1",
 }));
 
 vi.mock("../../app/StoreProvider", async (importOriginal) => {
@@ -21,6 +22,7 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
       state: mocks.state,
       activeStore: mocks.state?.stores.find((s) => s.id === mocks.state?.activeStoreId) ?? null,
       savePackaging: mocks.savePackaging,
+      draftOwnerId: mocks.draftOwnerId,
     }),
   };
 });
@@ -51,11 +53,21 @@ function supplyExpense(partial: Partial<LooseExpense>): LooseExpense {
 }
 
 beforeEach(() => {
+  const entries = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, String(value)),
+    removeItem: (key: string) => entries.delete(key),
+    clear: () => entries.clear(),
+  });
+  localStorage.clear();
   window.history.replaceState({}, "", "/productos/empaques");
   mocks.state = fixtureState();
   mocks.savePackaging.mockReset();
   mocks.savePackaging.mockResolvedValue(undefined);
 });
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("PackagingScreen (#253)", () => {
   it("usa un suministro existente, estima $0.57 por pieza y configura varios niveles de una vez", async () => {
@@ -118,7 +130,7 @@ describe("PackagingScreen (#253)", () => {
     fireEvent.change(screen.getByLabelText("Suministro"), { target: { value: "exp_bolsas" } });
     const dialog = screen.getByRole("dialog", { name: "Usar suministro" });
     expect(dialog.textContent).toContain("Nivel");
-    expect([...dialog.querySelectorAll("div")].some((node) => node.className.includes("grid-cols-[minmax(4.25rem"))).toBe(true);
+    expect([...dialog.querySelectorAll("div")].some((node) => node.className.includes("grid-cols-[minmax(5.5rem"))).toBe(true);
     for (const level of ["Regular", "Girly", "Iconic"]) {
       expect(screen.getByLabelText(`Por pieza · ${level}`)).toBeTruthy();
       expect(screen.getByLabelText(`Por pedido · ${level}`)).toBeTruthy();
@@ -254,6 +266,27 @@ describe("PackagingScreen (#253)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
     expect(screen.getByText("Bolsa transparente")).toBeTruthy();
     expect(screen.getByText(/0\.5/)).toBeTruthy();
+  });
+
+  it("muestra el material recién creado en el selector y restaura el borrador al volver", () => {
+    mocks.state!.stores[0] = olivia();
+    const first = render(<ToastProvider><PackagingScreen /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "+ Agregar" }));
+    fireEvent.change(screen.getByLabelText("Nombre"), { target: { value: "Moño de pedido" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "+ Material por pedido" })[0]);
+
+    const materialSelect = screen.getAllByLabelText("Material")[0] as HTMLSelectElement;
+    expect([...materialSelect.options].some((option) => option.textContent === "Moño de pedido")).toBe(true);
+    expect(screen.getByText(/Borrador guardado en este dispositivo/)).toBeTruthy();
+    const key = `store-os:packaging-draft:${mocks.draftOwnerId}:${mocks.state!.activeStoreId}`;
+    expect(JSON.parse(localStorage.getItem(key) ?? "null").draft.materials[0].name).toBe("Moño de pedido");
+
+    first.unmount();
+    render(<ToastProvider><PackagingScreen /></ToastProvider>);
+    expect(screen.getAllByText("Moño de pedido")).toHaveLength(2);
+    expect((screen.getByLabelText("Material") as HTMLSelectElement).value).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Guardar empaques" })).toBeEnabled();
   });
 
   it("guarda el perfil por nivel: material por pieza y por pedido", async () => {

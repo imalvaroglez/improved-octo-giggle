@@ -32,13 +32,67 @@ function clonePackaging(packaging: StorePackaging | undefined): StorePackaging {
   return packaging ? JSON.parse(JSON.stringify(packaging)) : emptyPackaging();
 }
 
+const PACKAGING_DRAFT_VERSION = 1;
+
+function isStorePackaging(value: unknown): value is StorePackaging {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<StorePackaging>;
+  if (!Array.isArray(candidate.materials) || !candidate.byTier || typeof candidate.byTier !== "object") return false;
+  if (!candidate.materials.every((material) =>
+    !!material && typeof material.id === "string" && typeof material.name === "string"
+    && (material.estimatedCost === undefined || typeof material.estimatedCost === "number")
+    && (material.supplyExpenseId === undefined || typeof material.supplyExpenseId === "string")
+  )) return false;
+  return Object.values(candidate.byTier).every((profile) =>
+    !!profile && Array.isArray(profile.perPiece) && Array.isArray(profile.perOrder)
+    && [...profile.perPiece, ...profile.perOrder].every((line) =>
+      !!line && typeof line.materialId === "string" && typeof line.units === "number"
+    )
+  );
+}
+
+function readPackagingDraft(key: string | null): StorePackaging | null {
+  if (!key) return null;
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) ?? "null") as { v?: unknown; draft?: unknown } | null;
+    return stored?.v === PACKAGING_DRAFT_VERSION && isStorePackaging(stored.draft)
+      ? clonePackaging(stored.draft)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePackagingDraft(key: string, draft: StorePackaging): boolean {
+  try {
+    localStorage.setItem(key, JSON.stringify({ v: PACKAGING_DRAFT_VERSION, draft }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearPackagingDraft(key: string): boolean {
+  try {
+    localStorage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 type UsageSelection = { tierId: string; group: "perPiece" | "perOrder"; units: number };
 
 export function PackagingScreen() {
-  const { state, activeStore, savePackaging } = useStore();
+  const { state, activeStore, savePackaging, draftOwnerId } = useStore();
   const toast = useToast();
-  const [draft, setDraft] = useState<StorePackaging>(() => clonePackaging(activeStore?.packaging));
+  const draftKey = activeStore && draftOwnerId
+    ? `store-os:packaging-draft:${draftOwnerId}:${activeStore.id}`
+    : null;
+  const [draft, setDraft] = useState<StorePackaging>(() => readPackagingDraft(draftKey) ?? clonePackaging(activeStore?.packaging));
   const [savedPackaging, setSavedPackaging] = useState<StorePackaging>(() => clonePackaging(activeStore?.packaging));
+  const [draftIdentity, setDraftIdentity] = useState(draftKey);
+  const [draftStorageFailed, setDraftStorageFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [materialDialog, setMaterialDialog] = useState<PackagingMaterial | "new" | null>(null);
   const [supplySetup, setSupplySetup] = useState<{ material?: PackagingMaterial } | null>(null);
@@ -60,16 +114,27 @@ export function PackagingScreen() {
   const returnCategoryId = new URLSearchParams(window.location.search).get("categoria");
   const hasAvailableSupplies = supplies.some((expense) => supplyAvailableQuantity(expense) > 0);
 
-  // Review F5: a remote edit (another device) refreshes the draft while this
-  // one has no local changes; a dirty draft is never clobbered.
+  // A draft belongs to one signed-in person and store. Restore it after route
+  // changes/reloads, but never carry it across a store or account switch.
   useEffect(() => {
+    const latest = clonePackaging(activeStore?.packaging);
+    if (draftIdentity !== draftKey) {
+      setDraftIdentity(draftKey);
+      setSavedPackaging(latest);
+      setDraft(readPackagingDraft(draftKey) ?? latest);
+      return;
+    }
     if (!dirty) {
-      const latest = clonePackaging(activeStore?.packaging);
       setDraft(latest);
       setSavedPackaging(latest);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(activeStore?.packaging ?? null), dirty]);
+  }, [draftIdentity, draftKey, JSON.stringify(activeStore?.packaging ?? null), dirty]);
+
+  useEffect(() => {
+    if (!draftKey || draftIdentity !== draftKey) return;
+    const persisted = dirty ? writePackagingDraft(draftKey, draft) : clearPackagingDraft(draftKey);
+    setDraftStorageFailed(!persisted);
+  }, [draft, dirty, draftIdentity, draftKey]);
 
   function patchDraft(mutate: (packaging: StorePackaging) => void) {
     setDraft((current) => {
@@ -167,6 +232,13 @@ export function PackagingScreen() {
         subtitle="Materiales por nivel de clienta — se sugieren al preparar un pedido"
       />
       <div className="space-y-4">
+        {dirty && (
+          <p role="status" className={draftStorageFailed ? "text-sm text-warning" : "text-sm text-on-surface-soft"}>
+            {draftStorageFailed
+              ? "No se pudo conservar el borrador en este dispositivo. Guarda los cambios antes de salir."
+              : "Borrador guardado en este dispositivo para tu sesión y esta tienda. Aún falta guardar los cambios en la tienda."}
+          </p>
+        )}
         <Card className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-semibold text-ink">Materiales</h2>
@@ -586,12 +658,12 @@ function SupplySetupDialog({
                 <p className="text-xs text-on-surface-soft">Selecciona los usos que apliquen. Los niveles no elegidos quedan sin configurar.</p>
                 <div>
                   <div>
-                    <div className="grid grid-cols-[minmax(4.25rem,0.7fr)_repeat(2,minmax(0,1fr))] gap-x-1 sm:gap-x-3 border-b border-edge px-2 pb-2 text-xs font-semibold text-on-surface-soft">
+                    <div className="grid grid-cols-[minmax(5.5rem,0.9fr)_repeat(2,minmax(0,1fr))] gap-x-1 sm:gap-x-3 border-b border-edge px-2 pb-2 text-xs font-semibold text-on-surface-soft">
                       <span>Nivel</span><span>Por pieza</span><span>Por pedido</span>
                     </div>
                     {tiers.map((tier) => (
-                      <div key={tier.id} className="grid grid-cols-[minmax(4.25rem,0.7fr)_repeat(2,minmax(0,1fr))] items-start gap-x-1 sm:gap-x-3 border-b border-edge px-2 py-1.5 last:border-b-0">
-                        <h3 className="py-2 text-sm font-semibold text-ink">{tier.label}</h3>
+                      <div key={tier.id} className="grid grid-cols-[minmax(5.5rem,0.9fr)_repeat(2,minmax(0,1fr))] items-start gap-x-1 sm:gap-x-3 border-b border-edge px-2 py-1.5 last:border-b-0">
+                        <h3 className="min-w-0 break-words py-2 text-sm font-semibold leading-tight text-ink">{tier.label}</h3>
                       {(["perPiece", "perOrder"] as const).map((group) => {
                         const key = usageKey(tier.id, group);
                         const current = existingUsage(tier.id, group);
