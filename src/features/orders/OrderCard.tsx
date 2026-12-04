@@ -17,7 +17,7 @@ import { orderItems, orderReference, orderTotals, paymentStatusForOrder, effecti
 import { cdmxToday } from "../../lib/monthlyClose";
 import { incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
 import { shortageByDimension } from "../../lib/inventory";
-import { StaleOrderError } from "../../app/firebase/firestoreData";
+import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { orderLineLabel, orderTicketData, orderTicketText, receiptFileName } from "./orderTicket";
 import { OrderReceipt } from "./OrderReceipt";
 import { orderProfitBreakdown } from "../../lib/saleProfit";
@@ -30,6 +30,13 @@ import { PrepareOrderDialog } from "./PrepareOrderDialog";
 import { pendingDeliveries, effectiveDeliveryDate } from "../../lib/deliveries";
 import { PackagingSheet } from "./PackagingSheet";
 import type { Order } from "../../types";
+
+function orderMutationErrorMessage(error: unknown): string {
+  if (error instanceof ConvertedOrderError || error instanceof StaleOrderError && error.current?.convertedToPointId) {
+    return CONVERTED_ORDER_MESSAGE;
+  }
+  return error instanceof StaleOrderError ? error.message : "No se pudo actualizar el pedido.";
+}
 
 export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void }) {
   const { upsertOrder, registerOrderPayment, state, activeStore } = useStore();
@@ -113,7 +120,7 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       await upsertOrder(advanced);
       toast.success(advancedMessage(advanced));
     } catch (error) {
-      toast.error(error instanceof StaleOrderError ? error.message : "No se pudo actualizar el pedido.");
+      toast.error(orderMutationErrorMessage(error));
     }
   }
 
@@ -148,7 +155,9 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
           setPaymentsOpen(true);
           return;
         }
-        toast.error("No se pudo registrar el cobro.");
+        toast.error(error instanceof ConvertedOrderError || error instanceof StaleOrderError && error.current?.convertedToPointId
+          ? CONVERTED_ORDER_MESSAGE
+          : "No se pudo registrar el cobro.");
       }
       return;
     }

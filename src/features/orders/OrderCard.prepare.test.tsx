@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OrderCard } from "./OrderCard";
 import { orderReference } from "../../lib/orders";
-import { StaleOrderError } from "../../app/firebase/firestoreData";
+import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { confirmArmMs } from "./PrepareOrderDialog";
 import type { Order } from "../../types";
 
@@ -116,6 +116,22 @@ describe("#539 «Preparar» en la lista de Pedidos confirma antes de avanzar", (
     expect(holder.upsertOrder).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("El pedido cambió en otro dispositivo. Vuelve a entrar para ver la versión reciente."));
     expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("si el pedido ya se convirtió entre sesiones, explica que se administra en Puntos de venta", async () => {
+    const converted = { ...confirmed(), convertedToPointId: "point-1" };
+    holder.upsertOrder.mockRejectedValueOnce(new StaleOrderError(converted));
+    renderCard({ ...confirmed(), orderStatus: "preparing" } as Order);
+    fireEvent.click(screen.getByRole("button", { name: "Marcar listo" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(CONVERTED_ORDER_MESSAGE));
+  });
+
+  it("el cobro rápido comunica el destino si el pedido se convirtió antes de registrar el pago", async () => {
+    holder.registerOrderPayment.mockRejectedValueOnce(new ConvertedOrderError(CONVERTED_ORDER_MESSAGE));
+    renderCard(confirmed());
+    fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(CONVERTED_ORDER_MESSAGE));
+    expect(holder.registerOrderPayment).toHaveBeenCalledTimes(1);
   });
 
   it("las demás acciones conservan su toque directo: «Marcar listo» no pide confirmación", () => {
