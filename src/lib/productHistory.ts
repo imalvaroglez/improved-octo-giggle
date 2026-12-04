@@ -1,4 +1,4 @@
-import type { Order, PointEntry, PointOperation, Product, Purchase } from "../types";
+import type { Order, PointEntry, PointOfSale, PointOperation, Product, Purchase } from "../types";
 import { orderReference } from "./orders";
 
 export type ProductHistoryEvent = {
@@ -34,6 +34,29 @@ function orderSourceLabel(orderId: string): string {
   return `Pedido #${orderReference(orderId)}`;
 }
 
+function pointSourceLabel(pointId: string, storeId: string, points: PointOfSale[]): string {
+  const point = points.find((candidate) => candidate.id === pointId && candidate.storeId === storeId);
+  const name = typeof point?.name === "string" ? point.name.trim() : "";
+  if (!name) return `Punto sin nombre guardado (${pointId})`;
+  const duplicateName = points.some((candidate) =>
+    candidate.storeId === storeId && candidate.id !== pointId && typeof candidate.name === "string" && candidate.name.trim() === name
+  );
+  return duplicateName ? `${name} (${pointId})` : name;
+}
+
+function pointOperationKindLabel(kind: PointOperation["kind"]): string {
+  const labels: Record<PointOperation["kind"], string> = {
+    first_surtido: "Primer surtido",
+    surtido: "Surtido",
+    retiro: "Retiro",
+    corte: "Corte",
+    cobro: "Cobro",
+    anulacion: "Anulación",
+    correccion: "Corrección",
+  };
+  return labels[kind];
+}
+
 function variantLabel(product: Product, variantId?: string, snapshot?: string): string | undefined {
   if (!variantId) return snapshot;
   return product.variants?.find((variant) => variant.id === variantId)?.color ?? snapshot ?? "Variante sin nombre guardado";
@@ -46,6 +69,7 @@ export function productHistoryEvents(
   orders: Order[],
   pointEntries: PointEntry[] = [],
   pointOperations: PointOperation[] = [],
+  points: PointOfSale[] = [],
 ): ProductHistoryEvent[] {
   const events: ProductHistoryEvent[] = [];
 
@@ -170,7 +194,7 @@ export function productHistoryEvents(
       effectiveAt: entry.entryDate || undefined,
       recordedAt: entry.createdAt || undefined,
       sourceId: fromOrder?.id ?? entry.id,
-      sourceLabel: fromOrder ? orderSourceLabel(fromOrder.id) : `Punto ${entry.pointId.slice(0, 6)}`,
+      sourceLabel: fromOrder ? orderSourceLabel(fromOrder.id) : pointSourceLabel(entry.pointId, product.storeId, points),
       sourcePath: fromOrder ? `/pedidos/${encodeURIComponent(fromOrder.id)}/ver` : `/ventas/puntos/${encodeURIComponent(entry.pointId)}`,
       note: "Piezas trasladadas del inventario de la tienda al punto de venta; no se cuentan como venta al surtir.",
     });
@@ -189,7 +213,7 @@ export function productHistoryEvents(
       effectiveAt: operation.effectiveDate || operation.physicalDate || undefined,
       recordedAt: operation.confirmedAt || undefined,
       sourceId: operation.id,
-      sourceLabel: `Punto ${operation.pointId.slice(0, 6)} · ${operation.id.slice(0, 6)}`,
+      sourceLabel: `${pointSourceLabel(operation.pointId, product.storeId, points)} · ${pointOperationKindLabel(operation.kind)}`,
       sourcePath: `/ventas/puntos/${encodeURIComponent(operation.pointId)}`,
       ...(note ? { note } : {}),
     });

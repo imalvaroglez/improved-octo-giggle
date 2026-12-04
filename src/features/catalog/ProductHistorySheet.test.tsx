@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Order, Product, Purchase } from "../../types";
+import type { Order, PointEntry, PointOfSale, Product, Purchase } from "../../types";
 import { ProductHistorySheet } from "./ProductHistorySheet";
 
 const product: Product = {
@@ -33,6 +33,21 @@ describe("ProductHistorySheet", () => {
     expect(screen.getByText(/Cobertura parcial/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Compra sin folio" })).toHaveAttribute("href", "/productos/compras?abrir=purchase-exact");
     expect(screen.getByRole("link", { name: "Pedido #REXACT" })).toHaveAttribute("href", "/pedidos/order-exact/ver");
+  });
+
+  it("uses the point name as the visible reference while preserving the exact point route", () => {
+    const entry: PointEntry = {
+      id: "entry-exact", storeId: "s1", pointId: "point_olivia_centro", productId: "p1",
+      productName: "Anillo Aurora", entryDate: "2026-11-01", quantity: 2, consumedQty: 0,
+      markedPriceCents: 10000, createdAt: "2026-11-01", updatedAt: "2026-11-01",
+    };
+    const point: PointOfSale = {
+      id: "point_olivia_centro", storeId: "s1", name: "Mostrador Centro", active: true,
+      createdAt: "2026-01-01", updatedAt: "2026-01-01",
+    };
+    render(<ProductHistorySheet product={product} purchases={[]} orders={[]} pointEntries={[entry]} points={[point]} onClose={vi.fn()} />);
+
+    expect(screen.getByRole("link", { name: "Mostrador Centro" })).toHaveAttribute("href", "/ventas/puntos/point_olivia_centro");
   });
 
   it("filters the timeline by type and date without changing the current balances", () => {

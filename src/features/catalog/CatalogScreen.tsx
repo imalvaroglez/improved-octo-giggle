@@ -511,6 +511,7 @@ export function CatalogScreen() {
           orders={state.orders}
           pointEntries={state.pointEntries}
           pointOperations={state.pointOperations}
+          points={state.points}
           onClose={() => setHistoryFor(null)}
         />
       )}

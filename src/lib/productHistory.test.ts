@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Order, PointEntry, PointOperation, Product, Purchase } from "../types";
+import type { Order, PointEntry, PointOfSale, PointOperation, Product, Purchase } from "../types";
 import { productHistoryEvents } from "./productHistory";
 
 const product: Product = {
@@ -123,6 +123,51 @@ describe("productHistoryEvents", () => {
       ["Surtido en punto", 5, "salida"],
     ]);
     expect(events.every((event) => event.sourcePath.includes("point-1"))).toBe(true);
+  });
+
+  it("uses saved point names and operation kinds as readable source references", () => {
+    const entries: PointEntry[] = [{
+      id: "entry-1", storeId: "store-1", pointId: "point_olivia_centro", productId: "watch-1",
+      productName: "Reloj Aurora", entryDate: "2026-11-08", quantity: 5, consumedQty: 0,
+      markedPriceCents: 10000, createdAt: "2026-11-08T12:00:00Z", updatedAt: "2026-11-08T12:00:00Z",
+    }];
+    const operations: PointOperation[] = [{
+      id: "operation_corte_2026_11_09", storeId: "store-1", pointId: "point_olivia_centro", kind: "corte",
+      effectiveDate: "2026-11-09", lines: [{ productId: "watch-1", markedPriceCents: 10000, soldQty: 2 }],
+      confirmedBy: "u1", confirmedAt: "2026-11-09T12:00:00Z",
+    }, {
+      id: "operation_retiro_2026_11_10", storeId: "store-1", pointId: "point_olivia_centro", kind: "retiro",
+      entryAllocations: [{ entryId: "entry-1", quantity: 1 }], confirmedBy: "u1", confirmedAt: "2026-11-10T12:00:00Z",
+    }];
+    const points: PointOfSale[] = [{
+      id: "point_olivia_centro", storeId: "store-1", name: "Mostrador Centro", active: true,
+      createdAt: "2026-01-01", updatedAt: "2026-01-01",
+    }];
+
+    const events = productHistoryEvents(product, [], [], entries, operations, points);
+
+    expect(events.find((event) => event.title === "Surtido en punto")?.sourceLabel).toBe("Mostrador Centro");
+    expect(events.find((event) => event.title === "Venta en punto")?.sourceLabel).toBe("Mostrador Centro · Corte");
+    expect(events.find((event) => event.title === "Retiro de punto")?.sourceLabel).toBe("Mostrador Centro · Retiro");
+    expect(events.every((event) => !event.sourceLabel.includes("point_"))).toBe(true);
+    expect(events.some((event) => event.sourcePath === "/ventas/puntos/point_olivia_centro")).toBe(true);
+  });
+
+  it("disambiguates points that share a saved name using their exact IDs", () => {
+    const entries: PointEntry[] = ["point_olivia_centro", "point_olivia_norte"].map((pointId, index) => ({
+      id: `entry-${index}`, storeId: "store-1", pointId, productId: "watch-1", productName: "Reloj Aurora",
+      entryDate: "2026-11-08", quantity: 1, consumedQty: 0, markedPriceCents: 10000,
+      createdAt: "2026-11-08T12:00:00Z", updatedAt: "2026-11-08T12:00:00Z",
+    }));
+    const points: PointOfSale[] = entries.map((entry) => ({
+      id: entry.pointId, storeId: "store-1", name: "Mostrador", active: true,
+      createdAt: "2026-01-01", updatedAt: "2026-01-01",
+    }));
+    const events = productHistoryEvents(product, [], [], entries, [], points);
+
+    expect(events.map((event) => event.sourceLabel).sort()).toEqual([
+      "Mostrador (point_olivia_centro)", "Mostrador (point_olivia_norte)",
+    ]);
   });
 
   it("shows a persisted cancellation as status evidence without inventing a movement or date", () => {

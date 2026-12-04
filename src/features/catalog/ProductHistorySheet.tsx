@@ -2,24 +2,25 @@ import { useMemo, useState } from "react";
 import { Sheet, SelectField, TextField } from "../../design-system";
 import { committedForProduct } from "../../lib/inventory";
 import { totalStock } from "../../lib/variants";
-import type { Order, PointEntry, PointOperation, Product, Purchase } from "../../types";
+import type { Order, PointEntry, PointOfSale, PointOperation, Product, Purchase } from "../../types";
 import { productHistoryEvents, type ProductHistoryEvent } from "../../lib/productHistory";
 
 type EventFilter = "all" | ProductHistoryEvent["kind"];
 
-export function ProductHistorySheet({ product, purchases, orders, pointEntries = [], pointOperations = [], onClose }: {
+export function ProductHistorySheet({ product, purchases, orders, pointEntries = [], pointOperations = [], points = [], onClose }: {
   product: Product;
   purchases: Purchase[];
   orders: Order[];
   pointEntries?: PointEntry[];
   pointOperations?: PointOperation[];
+  points?: PointOfSale[];
   onClose: () => void;
 }) {
   const [kind, setKind] = useState<EventFilter>("all");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [variant, setVariant] = useState("all");
-  const events = useMemo(() => productHistoryEvents(product, purchases, orders, pointEntries, pointOperations), [product, purchases, orders, pointEntries, pointOperations]);
+  const events = useMemo(() => productHistoryEvents(product, purchases, orders, pointEntries, pointOperations, points), [product, purchases, orders, pointEntries, pointOperations, points]);
   const visible = events.filter((event) =>
     (kind === "all" || event.kind === kind) &&
     (!from || (event.effectiveAt ?? event.recordedAt ?? "").slice(0, 10) >= from) &&
@@ -70,7 +71,7 @@ export function ProductHistorySheet({ product, purchases, orders, pointEntries =
                   </p>
                   {event.note && <p className="mt-1 text-xs text-on-surface-soft">{event.note}</p>}
                 </div>
-                <a href={event.sourcePath} target="_blank" rel="noreferrer" className="shrink-0 rounded-lg px-2 py-2 text-sm font-medium text-terracotta underline underline-offset-2">{event.sourceLabel}</a>
+                <a href={event.sourcePath} target="_blank" rel="noreferrer" className="min-w-0 max-w-[45%] break-words rounded-lg px-2 py-2 text-right text-sm font-medium text-terracotta underline underline-offset-2">{event.sourceLabel}</a>
               </div>
             </li>)}
           </ol>
