@@ -7,12 +7,13 @@ const previousSha = "b".repeat(40);
 function report(overrides: Record<string, unknown> = {}) {
   return buildReleaseComponentReport({
     candidateSha,
+    candidateVersion: "1.27.0",
     previousSha,
     project: "store-os-f7cf8",
     observedAt: "2026-12-03T20:00:00Z",
     runUrl: "https://github.com/example/repo/actions/runs/1",
     jobResults: { functions: "failure", rules: "skipped", frontend: "skipped" },
-    frontend: { ready: true, target: "production", sourceSha: candidateSha, version: "1.27.0", deployment: "dpl_123", url: "https://store-os-alpha.vercel.app", source: "Vercel metadata" },
+    frontend: { ready: true, target: "production", sourceSha: candidateSha, publicVersion: "1.27.0", deploymentVersion: "1.27.0", deployment: "dpl_123", url: "https://store-os-alpha.vercel.app", source: "Vercel metadata" },
     functions: [{ name: "applyCredit", revision: "applycredit-00042-abc", traffic: [{ revision: "applycredit-00042-abc", percent: 95 }, { revision: "applycredit-00041-def", percent: 5 }], sourceVersion: "f".repeat(40) }],
     rules: { firestore: { releaseId: "projects/store-os-f7cf8/releases/cloud.firestore", rulesetId: "projects/store-os-f7cf8/rulesets/abc", observedAt: "2026-12-03T20:00:00Z" } },
     ...overrides,
@@ -22,9 +23,10 @@ function report(overrides: Record<string, unknown> = {}) {
 describe("release component report", () => {
   it("associates frontend only with an exact candidate SHA", () => {
     expect(report().frontend.state).toBe("cambiado");
-    expect(report({ frontend: { ready: true, target: "production", sourceSha: previousSha } }).frontend.state).toBe("preservado");
-    expect(report({ frontend: { ready: true, target: "production", sourceSha: "c".repeat(40) } }).frontend.state).toBe("desconocido");
-    expect(report({ frontend: { ready: true, target: "preview", sourceSha: candidateSha } }).frontend.state).toBe("desconocido");
+    expect(report({ frontend: { ready: true, target: "production", sourceSha: previousSha, publicVersion: "1.26.0", deploymentVersion: "1.26.0" } }).frontend.state).toBe("preservado");
+    expect(report({ frontend: { ready: true, target: "production", sourceSha: "c".repeat(40), publicVersion: "1.27.0", deploymentVersion: "1.27.0" } }).frontend.state).toBe("desconocido");
+    expect(report({ frontend: { ready: true, target: "preview", sourceSha: candidateSha, publicVersion: "1.27.0", deploymentVersion: "1.27.0" } }).frontend.state).toBe("desconocido");
+    expect(report({ frontend: { ready: true, target: "production", sourceSha: candidateSha, publicVersion: "1.26.0", deploymentVersion: "1.27.0" } }).frontend.state).toBe("desconocido");
   });
 
   it("does not infer effective versions from successful or failed job results", () => {
@@ -71,7 +73,7 @@ describe("release component report", () => {
 
   it("records a partial release without treating old rules or frontend as the candidate", () => {
     const result = report({
-      frontend: { ready: true, target: "production", sourceSha: previousSha, version: "1.26.0" },
+      frontend: { ready: true, target: "production", sourceSha: previousSha, publicVersion: "1.26.0", deploymentVersion: "1.26.0" },
       functions: [
         { name: "applyCredit", revision: "applycredit-00042-abc", traffic: [{ revision: "applycredit-00042-abc", percent: 100 }], sourceSha: candidateSha },
         { name: "releaseCredit", revision: "releasecredit-00038-def", traffic: [{ revision: "releasecredit-00038-def", percent: 100 }], sourceSha: previousSha },

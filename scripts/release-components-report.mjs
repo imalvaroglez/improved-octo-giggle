@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 // live list is unioned in so retained and environment-specific functions show too.
 const ACTIVE = ["applyCredit", "releaseCredit", "convertOrderToFirstSurtido", "savePointIdentity", "stockPointFromWarehouse", "withdrawFromPoint", "registerPointCut", "registerPointCutPayment", "annulPointCut", "correctPointCut", "deliverPointExhibitors", "confirmPointExhibitorCost", "withdrawPointExhibitors"];
 const PROJECTS = new Set(["store-os-dev", "store-os-f7cf8"]);
+const CANDIDATE_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 export const COMPONENT_STATES = Object.freeze({ changed: "cambiado", preserved: "preservado", unknown: "desconocido" });
 
@@ -19,22 +20,24 @@ function validSha(value) {
   return typeof value === "string" && /^[a-f0-9]{40}$/i.test(value) ? value.toLowerCase() : null;
 }
 
-function summarizeFrontend(observed, candidateSha, previousSha, project) {
+function summarizeFrontend(observed, candidateSha, previousSha, project, candidateVersion) {
   const sha = validSha(observed?.sourceSha);
   const target = project === "store-os-f7cf8" ? "production" : project === "store-os-dev" ? "preview" : null;
   const ready = observed?.ready === true && observed?.target === target;
+  const versionsMatch = typeof observed?.publicVersion === "string" && observed.publicVersion === observed?.deploymentVersion;
   let state = COMPONENT_STATES.unknown;
-  if (ready && sha && sha === candidateSha) state = COMPONENT_STATES.changed;
-  else if (ready && sha && previousSha && sha === previousSha) state = COMPONENT_STATES.preserved;
+  if (ready && versionsMatch && sha && sha === candidateSha && observed.publicVersion === candidateVersion) state = COMPONENT_STATES.changed;
+  else if (ready && versionsMatch && sha && previousSha && sha === previousSha) state = COMPONENT_STATES.preserved;
   return {
     state,
     source: clean(observed?.source),
     sourceSha: sha,
-    version: clean(observed?.version, 48),
+    version: clean(observed?.publicVersion, 48),
+    deploymentVersion: clean(observed?.deploymentVersion, 48),
     deployment: clean(observed?.deployment, 120),
     url: clean(observed?.url, 180),
     observedAt: clean(observed?.observedAt, 48),
-    reason: !ready ? "Deployment no confirmado como READY en el entorno esperado." : state === COMPONENT_STATES.unknown ? "La revisión efectiva no se pudo asociar al candidato ni al tag previo." : null,
+    reason: !ready ? "Deployment no confirmado como READY en el entorno esperado." : !versionsMatch ? "La versión de la respuesta pública no coincide con la del deployment observado." : state === COMPONENT_STATES.unknown && sha === candidateSha && observed.publicVersion !== candidateVersion ? "El SHA coincide pero la versión pública no coincide con la versión del candidato." : state === COMPONENT_STATES.unknown ? "La revisión efectiva no se pudo asociar al candidato ni al tag previo." : null,
   };
 }
 
@@ -100,19 +103,21 @@ function summarizeRules(observed, previousObserved, candidateSha, previousSha) {
 
 export function buildReleaseComponentReport(input) {
   const candidateSha = validSha(input?.candidateSha);
+  const candidateVersion = clean(input?.candidateVersion, 48);
   const previousSha = validSha(input?.previousSha);
   const project = PROJECTS.has(input?.project) ? input.project : null;
   return {
     schemaVersion: 1,
     observedAt: clean(input?.observedAt, 48),
     candidateSha,
+    candidateVersion,
     previousSha,
     releaseTag: clean(input?.releaseTag, 80),
     releaseTagSha: validSha(input?.releaseTagSha),
     project,
     runUrl: clean(input?.runUrl, 180),
     jobResults: Object.fromEntries(["buildTest", "rulesE2e", "functions", "rules", "frontend"].map((key) => [key, clean(input?.jobResults?.[key], 32) || "unknown"])),
-    frontend: summarizeFrontend(input?.frontend, candidateSha, previousSha, project),
+    frontend: summarizeFrontend(input?.frontend, candidateSha, previousSha, project, candidateVersion),
     functions: summarizeFunctions(input?.functions, input?.previousFunctions, candidateSha, previousSha),
     rules: summarizeRules(input?.rules, input?.previousRules, candidateSha, previousSha),
   };
@@ -124,6 +129,7 @@ export function renderReleaseComponentReport(report) {
     "## Versiones efectivas por componente",
     "",
     `- Candidato: \`${report.candidateSha || "desconocido"}\``,
+    `- Versión candidata: \`${report.candidateVersion || "desconocida"}\``,
     `- SHA anterior (release/last): \`${report.previousSha || "desconocido"}\``,
     `- Tag candidato: \`${report.releaseTag || "desconocido"}\``,
     `- SHA del tag candidato: \`${report.releaseTagSha || "tag no observado"}\``,
@@ -135,9 +141,9 @@ export function renderReleaseComponentReport(report) {
     "",
     "### Frontend público",
     "",
-    "| Estado | Versión | SHA fuente | Deployment | URL | Fuente | Evidencia pendiente |",
+    "| Estado | Versión pública / deployment | SHA fuente | Deployment | URL | Fuente | Evidencia pendiente |",
     "|---|---|---|---|---|---|---|",
-    `| ${statusCell(report.frontend.state)} | ${report.frontend.version || "desconocida"} | ${report.frontend.sourceSha || "desconocido"} | ${report.frontend.deployment || "desconocido"} | ${report.frontend.url || "desconocida"} | ${report.frontend.source || "desconocida"} | ${report.frontend.reason || "—"} |`,
+    `| ${statusCell(report.frontend.state)} | ${report.frontend.version || "desconocida"} / ${report.frontend.deploymentVersion || "desconocida"} | ${report.frontend.sourceSha || "desconocido"} | ${report.frontend.deployment || "desconocido"} | ${report.frontend.url || "desconocida"} | ${report.frontend.source || "desconocida"} | ${report.frontend.reason || "—"} |`,
     "",
     "### Funciones activas",
     "",
@@ -169,6 +175,7 @@ function run(args) {
   if (args.length === 1 && args[0] === "--collect") return collect().catch(() => {
     const fallback = buildReleaseComponentReport({
       candidateSha: process.env.RELEASE_CANDIDATE_SHA,
+      candidateVersion: CANDIDATE_VERSION,
       previousSha: process.env.RELEASE_PREVIOUS_SHA,
       releaseTag: process.env.RELEASE_TAG,
       releaseTagSha: process.env.RELEASE_TAG_SHA,
@@ -291,14 +298,17 @@ async function collect() {
       if (response.ok) inspected = await response.json();
     } catch { /* Missing or inaccessible deployment stays unknown. */ }
     const meta = inspected?.meta || inspected?.source?.meta || {};
-    let version = null;
-    try {
-      const page = await fetch(frontendUrl, { redirect: "follow", signal: AbortSignal.timeout(12_000) });
-      if (page.ok) {
+    const deploymentUrl = inspected?.url ? (inspected.url.startsWith("http") ? inspected.url : `https://${inspected.url}`) : null;
+    const fetchVersion = async (url) => {
+      if (!url) return null;
+      try {
+        const page = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(12_000) });
+        if (!page.ok) return null;
         const html = await page.text();
-        version = html.match(/<meta\s+name=["']store-os-version["']\s+content=["']([0-9]+\.[0-9]+\.[0-9]+)["']/i)?.[1] || null;
-      }
-    } catch { /* Keep the deployment metadata and mark version unknown. */ }
+        return html.match(/<meta\s+name=["']store-os-version["']\s+content=["']([0-9]+\.[0-9]+\.[0-9]+)["']/i)?.[1] || null;
+      } catch { return null; }
+    };
+    const [publicVersion, deploymentVersion] = await Promise.all([fetchVersion(frontendUrl), fetchVersion(deploymentUrl)]);
     const expectedTarget = project === "store-os-f7cf8" ? "production" : "preview";
     const ready = inspected?.readyState === "READY" && inspected?.target === expectedTarget;
     frontend = ready ? {
@@ -306,9 +316,10 @@ async function collect() {
       target: expectedTarget,
       sourceSha: meta.githubCommitSha || meta.gitCommitSha || inspected.gitSource?.sha || null,
       source: meta.githubCommitRepo || inspected.gitSource?.repoName || inspected.gitSource?.repoId || "Vercel deployment metadata",
-      version,
+      publicVersion,
+      deploymentVersion,
       deployment: inspected.id || inspected.uid || inspected.url || frontendUrl,
-      url: inspected.url ? (inspected.url.startsWith("http") ? inspected.url : `https://${inspected.url}`) : frontendUrl,
+      url: frontendUrl,
       observedAt: inspected.createdAt || inspected.readyAt || new Date().toISOString(),
     } : null;
   }
@@ -320,6 +331,7 @@ async function collect() {
   try { functions = await collectFunctionMetadata(project, googleToken); } catch { functions = []; }
   const input = {
     candidateSha,
+    candidateVersion: CANDIDATE_VERSION,
     previousSha,
     project,
     releaseTag: process.env.RELEASE_TAG,
