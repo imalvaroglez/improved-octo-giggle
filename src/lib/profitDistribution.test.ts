@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { proposeDistribution, profitDistributionDocId } from "./profitDistribution";
+import { pendingDistributionCents, proposeDistribution, profitDistributionDocId } from "./profitDistribution";
 
 // #128 — etapa lista: propuesta de reparto 50/30/20, SOLO LECTURA respecto de
 // dinero. Entradas EXPLÍCITAS (resultado operativo del periodo, pérdida
@@ -115,5 +115,22 @@ describe("#459 r6 — id determinista por INTENTO (tienda+periodo+intentId)", ()
   it("el MISMO importe en intents distintos NO colapsa (dos autorizaciones legítimas)", () => {
     expect(profitDistributionDocId("s1", "2026-10", "int-7"))
       .not.toBe(profitDistributionDocId("s1", "2026-10", "int-8"));
+  });
+});
+
+describe("pendingDistributionCents (#632 r2)", () => {
+  it("repartos autorizados menos las transferencias enlazadas; nunca negativo por reparto", () => {
+    const pendiente = pendingDistributionCents(
+      [
+        { id: "d1", authorizedAmountCents: 70000 },
+        { id: "d2", authorizedAmountCents: 20000 },
+      ],
+      { d1: 15000, d2: 30000 }
+    );
+    expect(pendiente).toBe(55000); // 55,000 + 0 (d2 sobrepagado no genera saldo a favor aquí)
+  });
+
+  it("sin transferencias enlazadas todo lo autorizado sigue comprometido", () => {
+    expect(pendingDistributionCents([{ id: "d1", authorizedAmountCents: 70000 }], {})).toBe(70000);
   });
 });

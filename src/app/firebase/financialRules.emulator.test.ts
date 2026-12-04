@@ -32,6 +32,27 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#279 — reglas de posici
     expect((await getDoc(doc(holder.db, "cardPayments/cp1"))).exists()).toBe(true);
   });
 
+  it("acepta la asignación explícita solo con ciclo y referencia de evidencia", async () => {
+    await setDoc(doc(holder.db, "cardPayments/cp-cycle"), {
+      id: "cp-cycle", storeId: "fin-store", date: "2026-12-01", amountCents: 50000,
+      cyclePeriod: "2026-11", cycleEvidence: "Estado de cuenta noviembre",
+      createdAt: NOW, createdBy: "fin-user",
+    });
+    await expect(setDoc(doc(holder.db, "cardPayments/cp-cycle-no-evidence"), {
+      id: "cp-cycle-no-evidence", storeId: "fin-store", date: "2026-12-01", amountCents: 50000,
+      cyclePeriod: "2026-11", createdAt: NOW, createdBy: "fin-user",
+    })).rejects.toThrow();
+    await expect(setDoc(doc(holder.db, "cardPayments/cp-cycle-blank-evidence"), {
+      id: "cp-cycle-blank-evidence", storeId: "fin-store", date: "2026-12-01", amountCents: 50000,
+      cyclePeriod: "2026-11", cycleEvidence: "   ", createdAt: NOW, createdBy: "fin-user",
+    })).rejects.toThrow();
+    await expect(setDoc(doc(holder.db, "cardPayments/cp-cycle-malformed"), {
+      id: "cp-cycle-malformed", storeId: "fin-store", date: "2026-12-01", amountCents: 50000,
+      cyclePeriod: "2026-13", cycleEvidence: "Estado de cuenta",
+      createdAt: NOW, createdBy: "fin-user",
+    })).rejects.toThrow();
+  });
+
   it("importe inválido, fecha ausente o autor falso se rechazan (fail closed)", async () => {
     await expect(setDoc(doc(holder.db, "cardPayments/cp2"), {
       id: "cp2", storeId: "fin-store", date: "2026-11-20", amountCents: 0, createdAt: NOW, createdBy: "fin-user",

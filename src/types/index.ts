@@ -931,6 +931,9 @@ export type CardPayment = {
   storeId: string;
   /** Real payment date (YYYY-MM-DD). */
   date: string;
+  /** Explicit cycle allocation when the payment evidence names that cycle. */
+  cyclePeriod?: string;
+  cycleEvidence?: string;
   amountCents: number;
   note?: string;
   createdAt: string;

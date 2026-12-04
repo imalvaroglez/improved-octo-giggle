@@ -47,6 +47,7 @@ CALLABLE_FILES=(
   src/app/firebase/pointExhibitors.emulator.test.ts
   src/app/firebase/incidentsNoChange.emulator.test.ts
   src/app/firebase/platformVerifiedEmail.emulator.test.ts
+  src/app/firebase/profitDistributionCallable.emulator.test.ts
 )
 # Storage suites (#176): the emulator loads each file's rules explicitly, so
 # they do NOT use firebase.emulator.json's storage.rules.emulator swap.

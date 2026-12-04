@@ -90,7 +90,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#202 closes & ajustes (re
     await expect((await getDoc(doc(member, "closes/olivia__2026-09__v1"))).exists()).toBe(true);
   });
 
-  it("#459: autorización de reparto — dueña crea, miembro no, suplantación no; todos consultan", async () => {
+  it("#459/#632: reparto solo se crea por callable; el SDK conserva lectura e inmutabilidad", async () => {
     const owner = env.authenticatedContext("fer-uid").firestore();
     const member = env.authenticatedContext("member-uid").firestore();
     const base = {
@@ -99,11 +99,19 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#202 closes & ajustes (re
       status: "authorized", authorizedByUid: "fer-uid", authorizedAt: "2026-12-02T00:00:00.000Z",
       createdBy: "fer-uid", createdAt: "2026-12-02T00:00:00.000Z",
     };
-    await expect(setDoc(doc(owner, "profitDistributions/olivia__2026-11__d1"), base)).resolves.toBeUndefined();
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), "profitDistributions/olivia__2026-11__d1"), base);
+    });
+    // Even an owner cannot bypass callable validation with a direct SDK create.
+    await expect(setDoc(doc(owner, "profitDistributions/olivia__2026-11__direct"), {
+      ...base, id: "olivia__2026-11__direct",
+    })).rejects.toThrow();
     await expect(setDoc(doc(member, "profitDistributions/olivia__2026-11__d2"), { ...base, id: "olivia__2026-11__d2", createdBy: "member-uid", authorizedByUid: "member-uid" })).rejects.toThrow();
     await expect(setDoc(doc(owner, "profitDistributions/olivia__2026-11__d3"), { ...base, id: "olivia__2026-11__d3", createdBy: "someone-else" })).rejects.toThrow();
-    // Append-only: ni la dueña edita el histórico.
+    // Append-only: ni la dueña edita o borra el histórico.
     await expect(updateDoc(doc(owner, "profitDistributions/olivia__2026-11__d1"), { authorizedAmountCents: 1 })).rejects.toThrow();
+    await expect(deleteDoc(doc(owner, "profitDistributions/olivia__2026-11__d1"))).rejects.toThrow();
+    // The member may still read the stored history.
     await expect((await getDoc(doc(member, "profitDistributions/olivia__2026-11__d1"))).exists()).toBe(true);
   });
 

@@ -10,18 +10,29 @@ import { ProfitDistributionScreen } from "./ProfitDistributionScreen";
 // pura vive en su propia pantalla (#459 Simulador).
 
 const mocks = vi.hoisted(() => ({
-  state: { orders: [], expenses: [], customers: [] },
+  state: { orders: [], expenses: [], customers: [], purchases: [] as never[], pointOperations: [] as never[] },
   activeStore: { id: "s1", name: "Tienda", type: "inventory_tiered", ownerUid: "u_owner" },
   draftOwnerId: "u_owner",
+  stateStatus: "ready" as "ready" | "loading" | "error",
   loadClosesForStore: vi.fn(),
   loadProfitDistributions: vi.fn(),
   authorizeProfitDistribution: vi.fn(),
+  loadStoreProfitDistributions: vi.fn(async () => []),
+  loadCloseReconciliations: vi.fn(async () => []),
+  payments: [] as never[],
+  purchases: [],
+  expenses: [],
+  pointOperations: [],
+  financial: { status: "ready", activatedAt: "2026-01-01T00:00:00.000Z", cardPayments: [] as never[] } as { status: "idle" | "loading" | "ready" | "error"; activatedAt?: string; cardPayments: never[] },
+  loadFinancialPosition: vi.fn(async () => {}),
 }));
-vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ ...mocks, stateStatus: "ready" }) }));
+vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ ...mocks, stateStatus: mocks.stateStatus }) }));
 vi.mock("../../app/firebase/firestoreData", () => ({
   loadClosesForStore: mocks.loadClosesForStore,
   loadProfitDistributions: mocks.loadProfitDistributions,
   authorizeProfitDistribution: mocks.authorizeProfitDistribution,
+  loadStoreProfitDistributions: mocks.loadStoreProfitDistributions,
+  loadCloseReconciliations: mocks.loadCloseReconciliations,
 }));
 
 const closeDoc = (period: string, resultCents: number, version = 1) => ({
@@ -51,8 +62,8 @@ describe("ProfitDistributionScreen (#459 reparto real)", () => {
     await waitFor(() => expect(screen.getByText(/Cerrado · v1/i)).toBeTruthy());
     expect(screen.getAllByText(/\$3,000\.00/).length).toBeGreaterThanOrEqual(1); // utilidad del snapshot (resumen y hint)
     expect(screen.getByText(/Máximo por resultados pendiente/i)).toBeTruthy();
-    // Liquidez desconocida: nunca caja disponible afirmada.
-    expect(screen.getByText(/Liquidez y obligaciones: no confirmadas/i)).toBeTruthy();
+    // Las lecturas válidas vacías confirman cero; no representan evidencia desconocida.
+    expect(await screen.findByText(/Caja registrada/i)).toBeTruthy();
   });
 
   it("la dueña autoriza $400 sobre $3,000 → $200/$120/$80 y $2,600 remanente; con confirmación explícita", async () => {
@@ -170,5 +181,134 @@ describe("#219 — contratos de captura del Reparto (auditoría Cierre/Reparto)"
     fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "131072.02" } });
     expect(screen.queryByText(/máximo dos decimales/i)).toBeNull();
     expect(screen.getByRole("button", { name: /Revisar y autorizar reparto/i })).toBeEnabled();
+  });
+});
+
+describe("#632 r2 — liquidez y obligaciones visibles en el reparto", () => {
+  beforeEach(() => {
+    cleanup();
+    mocks.loadClosesForStore.mockReset().mockResolvedValue([closeDoc("2026-11", 300000)]);
+    mocks.loadProfitDistributions.mockReset().mockResolvedValue([]);
+    mocks.authorizeProfitDistribution.mockReset().mockResolvedValue({ id: "d1" });
+    mocks.loadStoreProfitDistributions.mockReset().mockResolvedValue([]);
+    mocks.loadCloseReconciliations.mockReset().mockResolvedValue([]);
+    mocks.state.purchases = [];
+    mocks.state.pointOperations = [];
+    mocks.financial = { status: "ready", activatedAt: "2026-01-01T00:00:00.000Z", cardPayments: [] };
+    mocks.payments = [];
+  });
+
+  it("muestra caja, obligación de tarjeta y repartos comprometidos con el mismo límite que Inicio", async () => {
+    mocks.financial = { status: "ready", activatedAt: "2026-11-01T00:00:00.000Z", cardPayments: [] };
+    mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }] as never;
+    mocks.state.purchases = [{ id: "p1", storeId: "s1", date: "2026-11-03", lines: [], subtotal: 0, totalConfirmed: 500, paymentMethod: "credit_card", createdAt: "", updatedAt: "" } as never];
+    mocks.loadCloseReconciliations.mockResolvedValue([
+      { id: "s1__2026-11", storeId: "s1", period: "2026-11", revision: 1, cardStatement: { businessCents: 80000 }, updatedBy: "u_owner", updatedAt: "" },
+    ] as never);
+    mocks.loadStoreProfitDistributions.mockResolvedValue([
+      { id: "d1", intentId: "i1", storeId: "s1", period: "2026-10", closeId: "c1", authorizedAmountCents: 70000,
+        split: { ferCents: 35000, oliviaCents: 21000, investorCents: 14000 }, status: "authorized",
+        authorizedByUid: "u_owner", authorizedAt: "", createdBy: "u_owner", createdAt: "" },
+    ] as never);
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    expect(await screen.findByText(/Caja registrada/)).toBeTruthy();
+    expect(screen.getAllByText(/Obligación de tarjeta pendiente/).length).toBeGreaterThanOrEqual(1); // fila + restricción
+    expect(screen.getAllByText(/comprometidos/).length).toBeGreaterThanOrEqual(1);
+    // $1,000 caja − $800 tarjeta − $700 comprometidos → $0 sugerido.
+    expect(screen.getAllByText(/\$0\.00/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Para repartir se sugiere hasta/)).toBeTruthy();
+  });
+
+  it("muestra en Reparto el ciclo estimado y la fecha límite confirmada", async () => {
+    mocks.loadCloseReconciliations.mockResolvedValueOnce([
+      { id: "s1__2026-11", storeId: "s1", period: "2026-11", revision: 1,
+        cardStatement: { businessCents: 80000, dueDate: "2026-12-15" }, updatedBy: "u_owner", updatedAt: "" },
+    ] as never);
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    expect(await screen.findByText(/Corte nominal 2026-11 \(estimada\) · Fecha límite 2026-12-15/)).toBeTruthy();
+  });
+
+  it("reserva una confirmación agregada histórica sin tickets antes de mostrar el máximo de reparto", async () => {
+    mocks.financial = { status: "ready", activatedAt: "2026-11-01T00:00:00.000Z", cardPayments: [] };
+    mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }] as never;
+    mocks.loadCloseReconciliations.mockResolvedValue([
+      { id: "s1__2026-10", storeId: "s1", period: "2026-10", revision: 1, cardStatement: { businessCents: 70000 }, updatedBy: "u_owner", updatedAt: "" },
+    ] as never);
+
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+
+    expect((await screen.findAllByText(/Obligación de tarjeta pendiente/)).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("$700.00")).toBeTruthy();
+    expect(screen.getByText(/Para repartir se sugiere hasta/)).toBeTruthy();
+    expect(screen.getByText("$300.00")).toBeTruthy();
+  });
+
+  it("la revisión nombra el exceso sobre el efectivo libre sugerido antes de autorizar", async () => {
+    mocks.financial = { status: "ready", activatedAt: "2026-11-01T00:00:00.000Z", cardPayments: [] };
+    mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }] as never;
+    mocks.state.purchases = [{ id: "p1", storeId: "s1", date: "2026-11-03", lines: [], subtotal: 0, totalConfirmed: 500, paymentMethod: "credit_card", createdAt: "", updatedAt: "" } as never];
+    mocks.loadCloseReconciliations.mockResolvedValue([
+      { id: "s1__2026-11", storeId: "s1", period: "2026-11", revision: 1, cardStatement: { businessCents: 80000 }, updatedBy: "u_owner", updatedAt: "" },
+    ] as never);
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    await screen.findByText(/¿Cuánto desea autorizar\?/);
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "800" } });
+    fireEvent.click(screen.getByRole("button", { name: /Revisar y autorizar reparto/ }));
+    // Caja $1,000 − obligación de tarjeta $800 = $200 libres; autorizar $800
+    // excede por $600 y la revisión lo nombra antes de Autorizar.
+    await waitFor(() =>
+      expect(screen.getAllByText((_, element) =>
+        element?.tagName === "P" && !!element.textContent?.includes("Supera el efectivo libre sugerido por") && !!element.textContent?.includes("$600.00")).length
+      ).toBeGreaterThan(0));
+    expect(screen.getByRole("button", { name: "Autorizar" })).toBeTruthy();
+  });
+
+  it("no presenta caja libre cuando falla la lectura de obligaciones o repartos comprometidos", async () => {
+    mocks.financial = { status: "ready", activatedAt: "2026-11-01T00:00:00.000Z", cardPayments: [] };
+    mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }] as never;
+    mocks.state.purchases = [{ id: "p1", storeId: "s1", date: "2026-11-03", lines: [], subtotal: 0, totalConfirmed: 700, paymentMethod: "credit_card", createdAt: "", updatedAt: "" } as never];
+    mocks.loadCloseReconciliations.mockRejectedValueOnce(new Error("offline"));
+    mocks.loadStoreProfitDistributions.mockRejectedValueOnce(new Error("offline"));
+
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no se pudo verificar la disponibilidad/i);
+    expect(screen.queryByText(/para repartir se sugiere hasta/i)).toBeNull();
+  });
+
+  it("no permite autorizar otro reparto si no se pudo leer el historial ya autorizado", async () => {
+    mocks.loadProfitDistributions.mockRejectedValueOnce(new Error("offline"));
+
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no se pudo cargar el historial de repartos/i);
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
+  });
+
+  it("bloquea abrir el reparto si falla solo una lectura financiera indispensable", async () => {
+    mocks.loadCloseReconciliations.mockRejectedValueOnce(new Error("offline"));
+
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no se pudo verificar la disponibilidad/i);
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
+    expect(mocks.authorizeProfitDistribution).not.toHaveBeenCalled();
+  });
+
+  it("vuelve a leer compromisos y conciliaciones al confirmar; si falla no escribe el reparto", async () => {
+    mocks.loadStoreProfitDistributions.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("offline"));
+    mocks.loadCloseReconciliations.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("offline"));
+
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: /Revisar y autorizar/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Autorizar" }));
+
+    expect(await screen.findByText(/no se pudo verificar la disponibilidad\. No se autorizó el reparto/i)).toBeTruthy();
+    expect(mocks.loadStoreProfitDistributions).toHaveBeenCalledTimes(2);
+    expect(mocks.loadCloseReconciliations).toHaveBeenCalledTimes(2);
+    expect(mocks.authorizeProfitDistribution).not.toHaveBeenCalled();
   });
 });

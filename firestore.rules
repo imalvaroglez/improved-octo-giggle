@@ -280,9 +280,10 @@ service cloud.firestore {
       // (same null-safe pattern as orders/products).
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
-      allow create: if isOwner(request.resource.data.storeId)
-        && request.resource.data.id == id
-        && request.resource.data.createdBy == request.auth.uid;
+      // Financial authorization is revalidated against the current closed
+      // period and existing intents by the trusted callable. Never accept a
+      // client SDK create that can bypass the review flow or forge its limits.
+      allow create: if false;
       allow update, delete: if false;
     }
 
@@ -830,6 +831,11 @@ service cloud.firestore {
         && request.resource.data.amountCents > 0
         && request.resource.data.amountCents < 9007199254740991
         && request.resource.data.date is string
+        && (!request.resource.data.keys().hasAny(['cyclePeriod'])
+          || (request.resource.data.cyclePeriod is string
+            && request.resource.data.cyclePeriod.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+            && request.resource.data.cycleEvidence is string
+            && request.resource.data.cycleEvidence.matches('.*\\S.*')))
         && request.resource.data.createdAt is string
         && request.resource.data.createdBy == request.auth.uid;
       allow update, delete: if false;
