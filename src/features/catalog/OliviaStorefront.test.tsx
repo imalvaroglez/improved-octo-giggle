@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, within, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { act, render, screen, within, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { OliviaStorefront } from "./OliviaStorefront";
 import { OLIVIA_CONTENT } from "../../lib/oliviaContent";
 import { PublicCatalogNotFoundError, PublicCatalogUnpublishedError } from "../../app/firebase/publicCatalog";
@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   saveStorefront: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
+  beforePassiveEffects: null as (() => void) | null,
 }));
 vi.mock("../../design-system", async (importOriginal) => ({
   ...await importOriginal<object>(),
@@ -48,6 +49,17 @@ vi.mock("../../app/firebase/publicCatalog", () => ({
     }
   },
 }));
+vi.mock("./useSeo", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./useSeo")>();
+  const { useLayoutEffect } = await import("react");
+  return {
+    ...actual,
+    useSeo: (input: Parameters<typeof actual.useSeo>[0]) => {
+      actual.useSeo(input);
+      useLayoutEffect(() => { mocks.beforePassiveEffects?.(); });
+    },
+  };
+});
 
 const store: PublicStore = {
   storeId: "store_olivia",
@@ -119,6 +131,7 @@ async function openDrawer() {
 }
 
 beforeEach(() => {
+  mocks.beforePassiveEffects = null;
   if (typeof globalThis.localStorage === "undefined") {
     const entries = new Map<string, string>();
     Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
@@ -193,6 +206,25 @@ describe("filtro por acabado", () => {
         throw new Error(`#544 flake diag: filtered card still present. remount=${remounted} acabado=${select ? `value="${select.value}" opts=${[...select.options].map((o) => o.value).join(",")}` : "none"}`);
       }
     }, { timeout: 5000 });
+  });
+
+  it("conserva una selección hecha al montar después de que el catálogo ya cargó", async () => {
+    let resolveStore!: (value: PublicStore) => void;
+    mocks.loadPublicStore.mockImplementationOnce(() => new Promise((resolve) => { resolveStore = resolve; }));
+    mocks.beforePassiveEffects = () => {
+      const select = screen.queryByLabelText("Acabado") as HTMLSelectElement | null;
+      if (!select) return;
+      mocks.beforePassiveEffects = null;
+      act(() => fireEvent.change(select, { target: { value: "plateado" } }));
+    };
+
+    const view = render(<OliviaStorefront route={categoryRoute} />);
+    await act(async () => { resolveStore(store); });
+    const grid = within(view.container);
+
+    expect(await grid.findByRole("article", { name: "Aretes Luna" })).toBeTruthy();
+    expect(grid.getByLabelText("Acabado")).toHaveProperty("value", "plateado");
+    expect(grid.queryByRole("article", { name: "Anillo Blossom" })).toBeNull();
   });
 });
 

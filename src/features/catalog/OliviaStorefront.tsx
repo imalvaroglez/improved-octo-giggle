@@ -1,5 +1,5 @@
 import { publicAvailabilitySignal } from "../../lib/publicAvailability";
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 // Scoped editorial styles travel with the storefront chunk, not the shared barrel.
 import "../../design-system/olivia.css";
@@ -132,6 +132,7 @@ function StoreView({ store, catalog, focusCategory, editing, patchStorefront, pa
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("featured");
   const [finishFilter, setFinishFilter] = useState("");
+  const previousFocusCategory = useRef(focusCategory);
   const sf = store.storefront ?? {};
   const hasHeroBanner = !!(sf.hero?.imageUrl || sf.hero?.mobileImageUrl);
   const heroProduct = catalog?.products
@@ -141,7 +142,12 @@ function StoreView({ store, catalog, focusCategory, editing, patchStorefront, pa
   const slug = store.slug;
   const priceLabel = store.priceTiers?.find((tier) => tier.id === store.defaultTierId)?.label || "Precio";
   const category = catalog?.categories.find((item) => item.slug === focusCategory);
-  useEffect(() => { setQuery(""); setFinishFilter(""); }, [focusCategory]);
+  useEffect(() => {
+    if (previousFocusCategory.current === focusCategory) return;
+    previousFocusCategory.current = focusCategory;
+    setQuery("");
+    setFinishFilter("");
+  }, [focusCategory]);
   const finishOptions = useMemo(() => {
     const visibleFinishes = (catalog?.products ?? [])
       .filter((product) => (!category || product.categoryIds?.includes(category.id)) && ((sf.showSoldOut ?? true) || !isSoldOut(product, store)))
