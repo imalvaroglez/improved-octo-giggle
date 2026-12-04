@@ -31,4 +31,22 @@ describe("hasVisibleText (#611: nada legible, ningún carácter invisible)", () 
     expect(hasVisibleText("Vitrina\u3164norte")).toBe(true);
     expect(hasVisibleText("Caf\u00E9")).toBe(true);
   });
+
+  it("r3: toda la familia de selectores de variación y formatos, por propiedad", () => {
+    // Devolución de Testing: U+180F (selector de variación mongol 4, Unicode 14)
+    // pasaba la validación pese a ser invisible — categoría Mn, no Cf. La lista
+    // manual de rangos omitía miembros; ahora la familia entera se cubre por
+    // \p{Variation_Selector} y \p{Cf} (paridad persistida en
+    // text-server-parity.test.ts).
+    for (const blank of [
+      "\u180F", // FVS4: el miembro omitido que devolvió la historia
+      "\u180B", // FVS1
+      "\u180E", // separador vocálico mongol (Cf)
+      "\u061C", // marca árabe (Cf, cubierto por propiedad)
+      "\uFE0F", // VS16
+      "\u{E01EF}", // último VS256
+    ]) {
+      expect(hasVisibleText(blank), `U+${blank.codePointAt(0)!.toString(16)}`).toBe(false);
+    }
+  });
 });
