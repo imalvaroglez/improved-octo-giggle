@@ -115,15 +115,18 @@ test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async 
   // The provider measures the modal in a MutationObserver and applies the
   // placement on the next React commit. Wait for that layout state to settle
   // rather than sampling the frame immediately after the sheet opens.
-  await expect.poll(async () => {
-    const host = page.locator("[data-toast-host='true']");
-    const [currentHostBox, currentSheetBox, opacity] = await Promise.all([
-      host.boundingBox(),
-      paymentsSheet.boundingBox(),
-      host.evaluate((node) => getComputedStyle(node).opacity),
-    ]);
-    return opacity === "0" || (!!currentHostBox && !!currentSheetBox && currentHostBox.y + currentHostBox.height <= currentSheetBox.y);
-  }, { timeout: 1500 }).toBe(true);
+  const host = page.locator("[data-toast-host='true']");
+  const activeToasts = host.getByRole("status");
+  if (await activeToasts.count()) {
+    await expect.poll(async () => {
+      const parentIsSheet = await host.evaluate((node) => node.parentElement === node.closest('[role="dialog"][aria-modal="true"]'));
+      const [currentHostBox, currentSheetBox] = await Promise.all([host.boundingBox(), paymentsSheet.boundingBox()]);
+      return parentIsSheet || (!!currentHostBox && !!currentSheetBox && currentHostBox.y + currentHostBox.height <= currentSheetBox.y);
+    }, { timeout: 1500 }).toBe(true);
+    if (await host.evaluate((node) => node.parentElement === node.closest('[role="dialog"][aria-modal="true"]'))) {
+      await expect(activeToasts.last()).toBeVisible();
+    }
+  }
 });
 
 test("store isolation: Santi product never appears on Joyería catalog", async ({ sharedPage: page }) => {
