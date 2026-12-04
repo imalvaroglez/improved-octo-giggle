@@ -8,6 +8,8 @@ The product loops below apply to product changes. Project governance and adminis
 
 Current preferred assignments: Codex handles Development; ZCode performs independent Testing; ZCode handles Release in a separate session. These are role assignments, not model requirements. All session coordination/delegation follows [AGENTS.md](../AGENTS.md) and [Continuity and handoffs](agent-operating-model.md#continuidad-y-handoffs): explicit PO authorization is required, and the PO assigns/activates sessions. Model, reasoning, speed, and credit limits remain in the operating model. Preserve existing release times and publication mechanisms.
 
+The requested task authorizes ordinary commits, task-branch pushes, PR create/updates, and CI runs through existing workflows. Avoid redundant pushes and runs. New sessions, model/resource escalation, new paid services, expanded billable capacity, and extraordinary resources still require express PO authorization; Testing and Release gates remain mandatory. See the central [authorization policy](agent-operating-model.md).
+
 ## 1. Why loops
 
 "Done" is not "I wrote the code." Done means:

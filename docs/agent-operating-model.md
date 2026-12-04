@@ -27,6 +27,10 @@ Por defecto, las delegaciones heredan el modelo y esfuerzo del padre; elimina ov
 
 El PO fija para esta sesión el techo operativo actual en **GPT-6 Luna, esfuerzo medio, velocidad normal**. Cualquier excepción o cambio de ese techo requiere autorización expresa del PO y aplica solo al alcance autorizado. Esta política rige Development, Testing, Release y todos sus agentes secundarios.
 
+## Autorización del Lean SDLC ordinario
+
+Una solicitud de trabajo autoriza los pasos ordinarios necesarios para completarla: commits, pushes a ramas de trabajo, creación/actualización de PRs y ejecuciones de CI mediante workflows existentes. No se pide aprobación por cada paso; evita pushes y ejecuciones redundantes. Esto no autoriza crear/reactivar sesiones ni enviarles instrucciones, elevar modelo/esfuerzo/velocidad, contratar servicios nuevos, ampliar capacidad facturable o usar recursos extraordinarios. Tampoco elimina revisiones independientes ni compuertas de Testing y Release. Merge y producción se rigen por la autoridad permanente de Release, sus gates y cualquier restricción específica del PO para la tarea.
+
 Estas asignaciones indican roles, no modelos ni versiones fijos, y están sujetas a la política de recursos anterior. La misma entrega exige sesiones distintas de Development, Testing y Release. Las reglas de coordinación y handoff están en [Continuidad y handoffs](#continuidad-y-handoffs). Code es read-only y lo revisa una persona/sesión distinta de UX; UX se ejecuta en Testing mediante la misión de operadora, por una persona/sesión distinta de Code y Development. Cada revisor recibe su handoff por separado y no ve conclusiones del autor ni hallazgos del otro.
 
 La asignación o activación de cada revisor corresponde al PO. Si no hay revisores independientes disponibles o no puede preservarse el contexto separado, deja Code/UX pendiente y bloquea aprobación; no presentes dos perspectivas de la misma persona/agente como revisiones independientes.

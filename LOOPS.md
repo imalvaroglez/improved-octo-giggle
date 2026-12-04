@@ -10,6 +10,8 @@ Este Lean SDLC rige el **desarrollo del producto**. La issue contiene el contrat
 
 La categoría no reduce las restricciones de seguridad, privacidad, permisos, integridad de datos ni cero costos. Si una tarea cruza categorías, aplica a cada parte su control correspondiente.
 
+Una solicitud de trabajo autoriza los commits, pushes a ramas de trabajo, PRs y ejecuciones de CI ordinarias necesarias mediante workflows existentes; no se requiere aprobación por acción. Evita redundancias. Sesiones/delegaciones, escalamiento de modelo/recursos, servicios nuevos o aumento de capacidad facturable siguen sujetos a autorización expresa. La autoridad y las compuertas de Release permanecen vigentes.
+
 Asignación vigente: **Codex en Development; ZCode en Testing independiente; ZCode en Release mediante una sesión separada**. Son roles, no modelos obligatorios. Toda coordinación entre sesiones y delegación sigue [AGENTS.md](AGENTS.md) y el [modelo operativo](docs/agent-operating-model.md#continuidad-y-handoffs): requiere autorización expresa del PO; el PO asigna y activa sesiones. Se conserva la gobernanza de modelo, razonamiento, velocidad y créditos del modelo operativo, además de los horarios y el mecanismo de publicación.
 
 ## Development
