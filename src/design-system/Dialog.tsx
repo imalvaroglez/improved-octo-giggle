@@ -50,7 +50,9 @@ export function Dialog({
     const focusables = () =>
       panel?.querySelectorAll<HTMLElement>('button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])') ?? [];
 
-    const first = focusables()[0];
+    // A field the screen marks with data-autofocus receives the initial focus
+    // (opt-in: a rate the operator must not touch by accident never comes first).
+    const first = panel?.querySelector<HTMLElement>("[data-autofocus]") ?? focusables()[0];
     first?.focus();
 
     const onKey = (e: KeyboardEvent) => {

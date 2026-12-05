@@ -191,3 +191,30 @@ describe("Dialog · acciones fijas al pie (#598)", () => {
     expect(footer).not.toHaveClass("shrink-0");
   });
 });
+
+// #599: a correction opens on the stored commission, which the operator means to
+// keep — the screen chooses where the dialog opens instead of the first control.
+describe("Dialog · foco inicial opt-in (#599)", () => {
+  function mount(markSecond: boolean) {
+    render(
+      <Dialog open title="Corregir corte" onClose={() => {}} footer={<Button size="sm">Corregir corte</Button>}>
+        <input aria-label="Comisión" />
+        <input aria-label="Piezas" data-autofocus={markSecond ? true : undefined} />
+      </Dialog>
+    );
+  }
+
+  it("un campo marcado con data-autofocus recibe el foco inicial aunque no sea el primero", () => {
+    mount(true);
+    expect(document.activeElement).toBe(screen.getByLabelText("Piezas"));
+  });
+
+  it("sin la marca, el foco inicial no cae en el campo: sigue la regla del diálogo (su primer control utilizable)", () => {
+    mount(false);
+    // jsdom no cuenta los <input> con `:not(:disabled)`; el primer control
+    // utilizable aquí es el botón del pie. Lo que se fija es que el campo marcado
+    // no recibe el foco por sí solo.
+    expect(document.activeElement).not.toBe(screen.getByLabelText("Piezas"));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Corregir corte" }));
+  });
+});

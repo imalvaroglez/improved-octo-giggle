@@ -14,7 +14,9 @@ import type { PointSelection } from "./pointInventoryModel";
 import { soldInCorte } from "./pointInventoryModel";
 import { StockPointDialog } from "./StockPointDialog";
 import { annulSummary, corteRefusal } from "./corteEdits";
-import { COMMISSION_ERROR, percentText, readCommission } from "./cutCommission";
+import { COMMISSION_ERROR, readCommission } from "./cutCommission";
+import { PointCommissionDialog, PointCutDetailDialog } from "./PointCutDialogs";
+import { PointCutHistory } from "./PointCutHistory";
 import {
   Badge,
   Button,
@@ -25,17 +27,17 @@ import {
   Money,
   Screen,
   ScreenHeader,
+  StatRow,
   SelectField,
   TabList,
   TextField,
   TextArea,
-  StatRow,
   useToast,
 } from "../../design-system";
 import { navigate, setRouteGuard } from "../../lib/router";
 import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
-import { loadClosesForStore } from "../../app/firebase/firestoreData";
+import { loadClosesForStore, PointCommissionRefusal } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
 import { orderItems, orderTotals } from "../../lib/orders";
 import { formatMoneyExact, parseAmount } from "../../lib/money";
@@ -98,6 +100,8 @@ function corteStatusLabel(corte: PointOperation): string {
 const pesos = (cents: number): number => Math.round(cents) / 100;
 import { uid } from "../../lib/ids";
 import { orderReference } from "../../lib/orders";
+import { commissionFromPercent, commissionPercentText, correctionRate, sameCommissionRate, storedCommissionRate } from "../../lib/pointCutCommission";
+import { corteHistoryPeriods, visibleCortes } from "../../lib/pointCutHistory";
 import {
   buildFirstSurtidoFromOrder,
   consumeFromEntries,
@@ -138,6 +142,7 @@ type OperationAttempt = {
   selection?: PointSelection;
   cutDate?: string;
   commissionPct?: string;
+  commissionTouched?: boolean;
   observations?: string;
   previousOperation?: { id: string; units: number };
   reconciliationRequired?: true;
@@ -278,6 +283,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     authUser,
     savePoint,
     renamePoint,
+    updatePointCommission,
     convertOrderToFirstSurtido,
     registerPointCut,
     managePointOperationIntent,
@@ -337,6 +343,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [cutObservations, setCutObservations] = useState("");
   const [cutDate, setCutDate] = useState(todayIso());
   const [commissionPct, setCommissionPct] = useState<string>("");
+  const [commissionTouched, setCommissionTouched] = useState(false);
   const [recoveredAttempts, setRecoveredAttempts] = useState<RecoveredPointAttempts>({});
   const [recoveryLoading, setRecoveryLoading] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
@@ -346,6 +353,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [stocking, setStocking] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
   // #524 annulment: the latest unpaid corte, with the open-month check.
+  const [historyPeriod, setHistoryPeriod] = useState("");
+  const [includeArchived, setIncludeArchived] = useState(false);
+  // #599 UX-01: only the cortes that still await their cobro (the frequent task).
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const [detailCutId, setDetailCutId] = useState<string | null>(null);
+  const [editingCommission, setEditingCommission] = useState<PointOfSale | null>(null);
+  const [suggestedRateText, setSuggestedRateText] = useState("");
+  // #599: the save's refusal is read inside the dialog, never in a floating toast.
+  const [commissionError, setCommissionError] = useState<string | null>(null);
   const [annulling, setAnnulling] = useState<string | null>(null);
   const [annulMotive, setAnnulMotive] = useState("");
   // #594: a refusal reads INSIDE its dialog (the floating notice stays under the veil).
@@ -358,7 +374,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [correctQtyByRow, setCorrectQtyByRow] = useState<Record<string, string>>({});
   const [correctBajas, setCorrectBajas] = useState<Array<{ rowKey: string; qty: string; reason: string }>>([]);
   const [correctQuery, setCorrectQuery] = useState("");
+  const [correctRateText, setCorrectRateText] = useState("");
+  // #599 (PO, 30 Nov): the operator typed in the percent field of THIS
+  // correction. Until then the corte's stored rate is kept — read by the
+  // preview and by the callable alike, never the percent re-parsed from the
+  // field (a stored 19.899999…% shows as 19.9%, which is another exact value).
+  const [correctRateTouched, setCorrectRateTouched] = useState(false);
   const [correctMotive, setCorrectMotive] = useState("");
+  const [correctObservations, setCorrectObservations] = useState("");
   const [correctError, setCorrectError] = useState<string | null>(null);
   const [correctIntentId, setCorrectIntentId] = useState("");
   const [payDate, setPayDate] = useState(todayIso());
@@ -455,17 +478,34 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   );
 
 
-  const suggestedCommission = openPoint?.commissionRate ?? 0.2;
+  const pointRate = openPoint?.commissionRate ?? 0.2;
+  const suggestedCommission = commissionPercentText(pointRate, openPoint?.commissionRateDecimal);
   // #598: the field decides. EMPTY is "use the point's suggestion"; a text that
   // is not a rate is an error that blocks the cut — it never falls back to a
   // rate the operator did not type (#524: the rate is confirmed per corte).
+  // One reading path (#599): the exact decimal the server will multiply by.
   const commission = readCommission(commissionPct);
   const commissionInvalid = commission.kind === "invalid";
-  const effectiveCommission = commission.kind === "rate" ? commission.rate : suggestedCommission;
+  // A typed text that is not a rate leaves NO rate: the cut cannot fall back to the suggestion.
+  const savedSuggestedRate = openPoint?.commissionRate === undefined
+    ? commissionFromPercent(suggestedCommission)
+    : (() => {
+        const stored = storedCommissionRate(openPoint);
+        return stored === null ? null : { rate: Number(stored), decimal: String(stored) };
+      })();
+  const cutRate = commission.kind === "invalid"
+    ? null
+    : commission.kind === "rate" && commissionTouched ? commissionFromPercent(commissionPct) : savedSuggestedRate;
 
   const cutLines = useMemo(() => (selection?.lines ?? []).map(({ quantity, ...line }) => ({
     ...line, soldQty: quantity,
   })), [selection]);
+  // #599: the rate reaches the plan as its exact decimal text. A typed text that
+  // is not a rate leaves NO rate for the cut, so nothing can be confirmed with
+  // it (#598); the summary keeps the figures that do not depend on the rate and
+  // dashes the rest, computed on the suggestion only to hold the layout.
+  const summaryRate = cutRate ?? savedSuggestedRate;
+
   // The point's price level drives every suggested label price (#569: the
   // stocking dialog resolves each variant's own/shared price with it).
   const tierId = openPoint?.priceTierId ?? activeStore?.defaultTierId ?? "t_retail";
@@ -569,6 +609,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }, [pointCortes]);
   // #583: the undo motive (anulación o corrección) rides on the evidence op —
   // the registro keeps it consultable next to the corte it rewrote.
+  // #599: the history by period — annulled and replaced cortes stay hidden
+  // until the operator asks for them (see visibleCortes).
+  const historyPeriods = useMemo(() => corteHistoryPeriods(pointCortes), [pointCortes]);
+  const historyCuts = useMemo(
+    () => visibleCortes(pointCortes, historyPeriod, includeArchived, pendingOnly),
+    [pointCortes, historyPeriod, includeArchived, pendingOnly]
+  );
+  // #599 UX-01: how many cortes of the chosen period still await their cobro —
+  // said by «Por cobrar» whether or not the filter is on.
+  const pendingCount = useMemo(() => visibleCortes(pointCortes, historyPeriod, false, true).length, [pointCortes, historyPeriod]);
+  const detailCut = pointCortes.find((cut) => cut.id === detailCutId) ?? null;
+  const entryById = useMemo(() => new Map(pointEntries.map((entry) => [entry.id, entry])), [pointEntries]);
   const undoMotiveByCorte = useMemo(() => {
     const map = new Map<string, string>();
     for (const op of pointOperations) {
@@ -597,7 +649,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [corteVisible, setCorteVisible] = useState(20);
   const cortesNavegables = useMemo(() => {
     const needle = corteQuery.trim().toLowerCase();
-    return pointCortes.filter((corte) => {
+    return historyCuts.filter((corte) => {
       if (corteStatus !== "todos" && (corte.status ?? "") !== corteStatus) return false;
       if (!needle) return true;
       const piezas = [...(corte.lines ?? [])]
@@ -609,7 +661,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         .join(" ");
       return `${corteReferenceById.get(corte.id) ?? ""} ${formatDate(corte.effectiveDate ?? "")} ${piezas} ${corteStatusLabel(corte)}`.toLowerCase().includes(needle);
     });
-  }, [pointCortes, corteQuery, corteStatus, productNameOf, variantLabelOf, corteReferenceById]);
+  }, [historyCuts, corteQuery, corteStatus, productNameOf, variantLabelOf, corteReferenceById]);
   const correctTarget = pointOperations.find((op) => op.id === correcting) ?? null;
   const correctEligibility = correctTarget && corteUndoImpediments(correctTarget, pointOperations, sealedPeriods);
   const reductionOnly = correctEligibility?.reductionOnly ?? false;
@@ -647,9 +699,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     ) : [],
     [correctTarget, correctedEntries, reductionOnly, originalSaleQty]
   );
-  const correctCommission = correctTarget?.commissionRate ?? openPoint?.commissionRate ?? 0.2;
+  const correctRateChoice = correctionRate(correctRateTouched, correctRateText, correctTarget);
   const correctPlan = useMemo(() => {
-    if (!correctTarget) return null;
+    if (!correctTarget || correctRateChoice.rate === null) return null;
     const lines = correctRows
       .map((row) => ({ row, sold: Number(correctQtyByRow[row.key] ?? "") }))
       .filter((item) => Number.isFinite(item.sold) && item.sold > 0)
@@ -676,8 +728,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     // #594: the server re-derives a recapture from the entries available on the
     // cut's date; the preview counts that same shelf. A reduction keeps the
     // recorded lots whatever their date.
-    return planCorte(correctedEntries, lines, writeOffs, correctCommission, reductionOnly ? undefined : correctTarget.effectiveDate);
-  }, [correctTarget, correctRows, correctQtyByRow, correctBajas, correctedEntries, correctCommission, reductionOnly]);
+    return planCorte(correctedEntries, lines, writeOffs, correctRateChoice.rate, reductionOnly ? undefined : correctTarget.effectiveDate);
+  }, [correctTarget, correctRows, correctQtyByRow, correctBajas, correctedEntries, correctRateChoice.rate, reductionOnly]);
   const correctHasInput = useMemo(
     () => Object.values(correctQtyByRow).some((value) => Number(value) > 0) || correctBajas.some((baja) => Number(baja.qty) > 0),
     [correctQtyByRow, correctBajas]
@@ -714,17 +766,29 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     return () => {
       alive = false;
     };
-  }, [openPoint, storeId]);
+  }, [openPoint?.id, storeId]);
   // The same shell stays mounted when the browser changes the point route.
   useEffect(() => {
     setEditingPoint(null);
     setEditName("");
     setSelection(null);
+    // #599: the commission dialog, the corte detail and the history filter
+    // belong to the point they were opened on.
+    setEditingCommission(null);
+    setCommissionError(null);
+    setDetailCutId(null);
+    setHistoryPeriod("");
+    setIncludeArchived(false);
+    setPendingOnly(false);
     setHasInventorySelection(false);
     setPendingExit(null);
+    setCorteQuery("");
+    setCorteStatus("todos");
+    setCorteVisible(20);
     setPointTab("mercancia");
     setCutOpen(false);
     setCommissionPct("");
+    setCommissionTouched(false);
     setStocking(false);
     setWithdrawing(false);
     setPickingOrder(false);
@@ -758,7 +822,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }, [openPointId]);
   // #594: a refusal stays until the operator edits the capture again.
   useEffect(() => { setAnnulError(null); }, [annulMotive]);
-  useEffect(() => { setCorrectError(null); }, [correctQtyByRow, correctBajas, correctMotive]);
+  useEffect(() => { setCorrectError(null); }, [correctQtyByRow, correctBajas, correctMotive, correctObservations]);
 
   const annulTarget = pointOperations.find((op) => op.id === annulling) ?? null;
   const annulEligibility = annulTarget ? corteUndoImpediments(annulTarget, pointOperations, sealedPeriods) : null;
@@ -922,19 +986,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // before a changed FIFO assignment can be confirmed.
   const cutValidationEntries = cutAttempt?.reviewedEntries || cutAttempt?.snapshot ? confirmEntries : pointEntries;
   const cutPlan = useMemo(() => cutOpen
-    ? planCorte(cutValidationEntries, cutLines, selection?.writeOffs ?? [], effectiveCommission, cutDate)
-    : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, cutValidationEntries, effectiveCommission]);
+    ? planCorte(cutValidationEntries, cutLines, selection?.writeOffs ?? [], summaryRate?.decimal ?? "", cutDate)
+    : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, cutValidationEntries, summaryRate?.decimal]);
   const cutAllocationChanged = useMemo(() => {
     // A retry of an unknown outcome must ask the server about the exact same
     // intent first; the callable checks an already-written cut before stock.
     if (!cutOpen || !cutPlan || cutAttempt?.snapshot) return false;
-    const livePlan = planCorte(pointEntries, cutLines, selection?.writeOffs ?? [], effectiveCommission, cutDate);
+    const livePlan = planCorte(pointEntries, cutLines, selection?.writeOffs ?? [], summaryRate?.decimal ?? "", cutDate);
     const key = (groups: typeof cutPlan.saleAllocations) => JSON.stringify(groups.map((group) => [
       group.lineIndex, group.allocations.map(({ entryId, quantity }) => [entryId, quantity]),
     ]));
     return JSON.stringify(livePlan.errors) !== JSON.stringify(cutPlan.errors) || key(livePlan.saleAllocations) !== key(cutPlan.saleAllocations) ||
       key(livePlan.writeOffAllocations) !== key(cutPlan.writeOffAllocations);
-  }, [cutOpen, cutPlan, cutAttempt?.snapshot, pointEntries, cutLines, selection?.writeOffs, effectiveCommission, cutDate]);
+  }, [cutOpen, cutPlan, cutAttempt?.snapshot, pointEntries, cutLines, selection?.writeOffs, summaryRate?.decimal, cutDate]);
   const withdrawal = useMemo(() => (withdrawing ? selection?.dimensions ?? [] : []).map((dimension) => {
     const withdrawalEntries = withdrawAttempt?.snapshot ? confirmEntries : pointEntries;
     const entries = withdrawalEntries.filter((entry) =>
@@ -1095,7 +1159,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setSelection(cutAttempt.selection ?? null);
     setConfirmEntries(cutAttempt.snapshot ?? pointEntries);
     if (cutAttempt.cutDate !== undefined) setCutDate(cutAttempt.cutDate);
-    if (cutAttempt.commissionPct !== undefined) setCommissionPct(cutAttempt.commissionPct);
+    if (cutAttempt.commissionPct !== undefined) {
+      setCommissionPct(cutAttempt.commissionPct);
+      setCommissionTouched(cutAttempt.commissionTouched === true);
+    }
     if (cutAttempt.observations !== undefined) setCutObservations(cutAttempt.observations);
     setCutError(null);
     setCutOpen(true);
@@ -1166,6 +1233,25 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         )}
       </>
     );
+  }
+
+  async function saveSuggestedCommission() {
+    const rate = commissionFromPercent(suggestedRateText);
+    if (!editingCommission || !rate || busy) return;
+    setBusy(true);
+    try {
+      await updatePointCommission(editingCommission, rate);
+      setEditingCommission(null);
+      toast.success("Comisión del punto actualizada.");
+    } catch (error) {
+      // The adapter's own refusal names what to do; anything else (Firestore,
+      // network) arrives in English and gets the generic explanation.
+      setCommissionError(error instanceof PointCommissionRefusal
+        ? error.message
+        : "No se pudo guardar la comisión. Intenta de nuevo.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function reloadRecoveredAttempts() {
@@ -1256,7 +1342,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   async function confirmCut() {
-    if (!openPoint || !cutPlan || cutPlan.errors.length > 0 || commissionInvalid) return;
+    if (!openPoint || commissionInvalid || !cutRate || !cutPlan || cutPlan.errors.length > 0) return;
     setCutReviewNote(null);
     setBusy(true);
     try {
@@ -1265,7 +1351,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         pointId: openPoint.id,
         intentId: cutAttempt?.intentId ?? "",
         effectiveDate: cutDate,
-        commissionRate: effectiveCommission,
+        commissionRate: cutRate.rate,
+        commissionRateDecimal: cutRate.decimal,
         lines: cutLines,
         writeOffs: selection?.writeOffs ?? [],
         expectedWriteOffAllocations: cutPlan.writeOffAllocations,
@@ -1300,6 +1387,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCutOpen(false);
       setSelectionClearSignal((counter) => counter + 1);
       setCommissionPct("");
+      setCommissionTouched(false);
       setCutDate(todayIso());
       setCutObservations("");
       clearParkedAttempt(openPoint.id, "cut");
@@ -1443,15 +1531,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         reason: writeOff.reason,
       }))
     );
+    setCorrectRateText(corte.commissionRate === undefined ? "" : commissionPercentText(corte.commissionRate, corte.commissionRateDecimal));
+    // #599: opening fills the field with the stored display — that is not an edit.
+    setCorrectRateTouched(false);
     setCorrectQuery("");
     setCorrectMotive("");
+    setCorrectObservations("");
     setCorrectIntentId(uid());
     setCorrectError(null);
     setCorrecting(corte.id);
   }
 
   async function confirmCorrectCut() {
-    if (!openPoint || !correctTarget || !correctEligibility?.canUndo || invalidCorrection || !correctPlan || correctPlan.errors.length > 0 || !correctMotive.trim()) return;
+    if (!openPoint || !correctTarget || !correctPlan || !correctEligibility?.canUndo || invalidCorrection || correctPlan.errors.length > 0 || !correctMotive.trim()) return;
     setBusy(true);
     try {
       const lines = correctRows
@@ -1483,6 +1575,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         corteId: correctTarget.id,
         intentId: correctIntentId,
         motive: correctMotive.trim(),
+        ...(correctObservations.trim() ? { observations: correctObservations.trim() } : {}),
+        // #599 (PO, 30 Nov): untouched → no rate travels, the callable keeps the
+        // stored one the preview just read. Typed → the typed exact decimal.
+        ...(correctRateChoice.applies === "edited"
+          ? { commissionRate: correctRateChoice.commissionRate, commissionRateDecimal: correctRateChoice.commissionRateDecimal }
+          : {}),
         lines,
         writeOffs,
       });
@@ -1498,6 +1596,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCorrectQtyByRow({});
       setCorrectBajas([]);
       setCorrectMotive("");
+      setCorrectObservations("");
       setCorrectQuery("");
       setCorrectIntentId("");
     } catch (error) {
@@ -1657,6 +1756,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 >
                   Editar punto
                 </Button>
+                <Button variant="ghost" size="sm" onClick={() => {
+                  setSuggestedRateText(suggestedCommission);
+                  setCommissionError(null);
+                  setEditingCommission(openPoint);
+                }}>Comisión del punto</Button>
               </div>
             </div>
             {openSummary ? (
@@ -1765,9 +1869,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         setConfirmEntries(!fresh ? cutAttempt?.reviewedEntries ?? cutAttempt?.snapshot ?? pointEntries : pointEntries);
                         if (fresh) {
                           const nextDate = todayIso();
-                          const nextCommission = String((openPoint.commissionRate ?? 0.2) * 100);
+                          const nextCommission = suggestedCommission;
                           setCutDate(nextDate);
                           setCommissionPct(nextCommission);
+                          setCommissionTouched(false);
                           setCutObservations("");
                           // #605 (H1): a DISCARDED capture whose outcome is
                           // unknown does not mint a fresh intent — whatever
@@ -1776,9 +1881,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                           // already-registered or intentMismatch, never a
                           // second write. Its snapshot stays reviewable while
                           // the dialog previews the new capture.
-                        setCutAttempt((attempt) => (attempt?.discarded
-                            ? { ...attempt, reviewedEntries: attempt.reviewedEntries ?? attempt.snapshot ?? pointEntries, selection: selected, cutDate: nextDate, commissionPct: nextCommission, observations: "", detached: true, discarded: true }
-                            : { intentId: uid(), snapshot: null, reviewedEntries: pointEntries, selection: selected, cutDate: nextDate, commissionPct: nextCommission, observations: "" }));
+                          setCutAttempt((attempt) => (attempt?.discarded
+                            ? { ...attempt, reviewedEntries: attempt.reviewedEntries ?? attempt.snapshot ?? pointEntries, selection: selected, cutDate: nextDate, commissionPct: nextCommission, commissionTouched: false, observations: "", detached: true, discarded: true }
+                            : { intentId: uid(), snapshot: null, reviewedEntries: pointEntries, selection: selected, cutDate: nextDate, commissionPct: nextCommission, commissionTouched: false, observations: "" }));
                         } else {
                           setCutAttempt((attempt) => attempt ? { ...attempt, reviewedEntries: attempt.reviewedEntries ?? attempt.snapshot ?? pointEntries, selection: selected } : { intentId: uid(), snapshot: null, reviewedEntries: pointEntries, selection: selected });
                         }
@@ -1804,6 +1909,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       }}
                       onViewCut={(target) => {
                         setCutMark({ productId: target.productId, ...(target.variantId ? { variantId: target.variantId } : {}), label: target.label, acted: [] });
+                        // #597 × #599: the cuts that sold the variety must be on screen —
+                        // a «Por cobrar» or period left on would hide the paid or older ones.
+                        setPendingOnly(false);
+                        setHistoryPeriod("");
                         setPointTab("cortes");
                         requestAnimationFrame(() => document.getElementById(`cut-row-${target.corteId}`)?.focus());
                       }}
@@ -1813,122 +1922,53 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               </div>
             {pointTab === "cortes" ? (
               pointCortes.length > 0 ? (
-              <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
-                  <p className="text-xs text-on-surface-soft">
-                    {cortesNavegables.length === pointCortes.length
-                      ? `${pointCortes.length} ${pointCortes.length === 1 ? "corte" : "cortes"}`
-                      : `${cortesNavegables.length} de ${pointCortes.length} cortes`}
-                  </p>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
-                  <TextField
-                    label="Buscar por fecha, pieza o estado"
-                    value={corteQuery}
-                    onChange={(event) => { setCorteQuery(event.target.value); setCorteVisible(20); }}
-                  />
-                  <div className="sm:w-56">
-                    <SelectField
-                      label="Estado del corte"
-                      value={corteStatus}
-                      onChange={(value) => { setCorteStatus(value === "cobrado" || value === "anulado" || value === "pendiente_de_cobro" ? value : "todos"); setCorteVisible(20); }}
-                      options={[
-                        { value: "todos", label: "Todos los estados" },
-                        { value: "pendiente_de_cobro", label: "Pendientes de cobro" },
-                        { value: "cobrado", label: "Cobrados" },
-                        { value: "anulado", label: "Anulados o corregidos" },
-                      ]}
-                    />
-                  </div>
-                </div>
-                {cortesNavegables.slice(0, corteVisible).map((corte) => {
-                  // Cobro is SEPARATE (#583 code review): every pendiente_de_cobro
-                  // corte keeps its payment path (the server only needs the payment's
-                  // own month open — later movements never block charging).
-                  const undo = corteUndoImpediments(corte, pointOperations, sealedPeriods);
-                  // #597: the variety «Vendidas» named — what THIS cut sold of it.
-                  const soldHere = cutMark && !cutMark.acted.includes(corte.id) ? soldInCorte(corte, cutMark.productId, cutMark.variantId) : 0;
-                  // #620 M3: the cut's pieces read in the row — product, variant
-                  // and count, the same evidence the correction dialog shows.
-                  const piezas = [...(corte.lines ?? [])]
-                    .filter((line) => line.soldQty > 0)
-                    .map((line) => {
-                      const variant = line.variantId ? variantLabelOf(line.productId, line.variantId) : "";
-                      return `${line.soldQty} ${variant ? `${variant} · ` : ""}${productNameOf(line.productId)}`;
-                    })
-                    .join(", ");
-                  return (
-                    <div
-                      key={corte.id}
-                      id={`cut-row-${corte.id}`}
-                      tabIndex={-1}
-                      className={`grid grid-cols-1 gap-2 border-b border-rule/60 pb-2 text-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start${soldHere > 0 ? " -mx-2 rounded-lg bg-terracotta-soft px-2 py-1 ring-2 ring-terracotta" : ""}`}
-                      onClickCapture={(event) => {
-                        // Acting on this cut (any of its buttons) ends its mark.
-                        if ((event.target as HTMLElement).closest("button")) setCutMark((mark) => (mark ? { ...mark, acted: [...mark.acted, corte.id] } : mark));
-                      }}
-                    >
-                      {soldHere > 0 && (
-                        <p className="font-medium text-on-surface sm:col-span-2">
-                          Vendió {soldHere} de {cutMark?.label}
-                        </p>
-                      )}
-                      <div className="min-w-0 text-on-surface-soft">
-                        <p>
-                          <span className="font-medium text-on-surface">{corteReferenceById.get(corte.id)}</span> · {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
-                          <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
-                        </p>
-                        {piezas ? <p className="text-xs">{piezas}</p> : null}
-                      </div>
-                      <div className="grid grid-cols-2 items-center gap-2 sm:w-64">
-                      {corte.status === "pendiente_de_cobro" ? (
-                        <Button
-                          size="sm"
-                          className="col-span-2 w-full"
-                          onClick={() => {
-                            setPayingCorte(corte.id);
-                            setPayIntentId(uid());
-                            setPayDate(todayIso());
-                          }}
-                        >
-                          Registrar cobro
-                        </Button>
-                      ) : null}
-                      {undo.canUndo ? (
-                        <span className="col-span-2 grid grid-cols-2 gap-2">
-                          <Button className="w-full" variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
-                            {undo.reductionOnly ? "Corregir corte (sólo reducir)" : "Corregir corte"}
-                          </Button>
-                          <Button className="w-full" variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}>
-                            Anular corte
-                          </Button>
-                        </span>
-                      ) : (
-                        <span className="col-span-2 text-xs text-on-surface-soft sm:text-right">
-                          {undo.reasons[0]}
-                          {corte.status === "cobrado"
-                            ? " Para corregirlo, pide el ajuste desde el cierre de su mes."
-                            : ""}
-                          {corte.status === "anulado" && undoMotiveByCorte.get(corte.id)
-                            ? ` Motivo: ${undoMotiveByCorte.get(corte.id)}`
-                            : ""}
-                        </span>
-                      )}
-                      </div>
-                    </div>
-                  );
-                })}
-                {cortesNavegables.length > corteVisible && (
-                  <Button size="sm" variant="ghost" className="w-full" onClick={() => setCorteVisible((v) => v + 40)}>
-                    Cargar más ({cortesNavegables.length - corteVisible} restantes)
-                  </Button>
-                )}
-                {cortesNavegables.length === 0 && (
-                  <p className="text-sm text-on-surface-soft">Sin cortes con esos criterios.</p>
-                )}
-              </div>
-            ) : <EmptyState title="Todavía no hay cortes" subtitle="Los cortes registrados aparecerán aquí." />
+                // #599 UX-01: the history lives apart (PointCutHistory) — period,
+                // «Por cobrar» and one recomposing list; the ficha only wires it.
+                // Cobro is SEPARATE (#583 code review): every pendiente_de_cobro
+                // corte keeps its payment path (the server only needs the payment's
+                // own month open — later movements never block charging).
+                // #597: «Vendidas» lands here with every cut that sold that variety
+                // marked — the list names neither product nor pieces by itself.
+                <PointCutHistory
+                  cortes={cortesNavegables.slice(0, corteVisible)}
+                  periods={historyPeriods}
+                  period={historyPeriod}
+                  onPeriodChange={setHistoryPeriod}
+                  pendingOnly={pendingOnly}
+                  onPendingOnlyChange={setPendingOnly}
+                  pendingCount={pendingCount}
+                  includeArchived={includeArchived}
+                  onIncludeArchivedChange={setIncludeArchived}
+                  statusLabel={corteStatusLabel}
+                  undoOf={(corte) => corteUndoImpediments(corte, pointOperations, sealedPeriods)}
+                  motiveOf={(corte) => undoMotiveByCorte.get(corte.id)}
+                  markLabel={cutMark?.label}
+                  soldHereOf={(corte) => (cutMark && !cutMark.acted.includes(corte.id) ? soldInCorte(corte, cutMark.productId, cutMark.variantId) : 0)}
+                  onActed={(corteId) => setCutMark((mark) => (mark ? { ...mark, acted: [...mark.acted, corteId] } : mark))}
+                  onDetail={(corte) => setDetailCutId(corte.id)}
+                  onPay={(corte) => {
+                    setPayingCorte(corte.id);
+                    setPayIntentId(uid());
+                    setPayDate(todayIso());
+                  }}
+                  onCorrect={openCorrection}
+                  onAnnul={(corte) => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}
+                  query={corteQuery}
+                  onQueryChange={(value) => { setCorteQuery(value); setCorteVisible(20); }}
+                  status={corteStatus}
+                  onStatusChange={(value) => { setCorteStatus(value); setCorteVisible(20); }}
+                  totalCount={pointCortes.length}
+                  filteredCount={cortesNavegables.length}
+                  visibleCount={Math.min(corteVisible, cortesNavegables.length)}
+                  onLoadMore={(increment) => setCorteVisible((value) => increment === 0 ? 20 : value + increment)}
+                  referenceOf={(corte) => corteReferenceById.get(corte.id) ?? "Corte"}
+                  piecesOf={(corte) => (corte.lines ?? []).filter((line) => line.soldQty > 0).map((line) => {
+                    const variant = line.variantId ? variantLabelOf(line.productId, line.variantId) : "";
+                    return `${line.soldQty} ${variant ? `${variant} · ` : ""}${productNameOf(line.productId)}`;
+                  }).join(", ")}
+                />
+              ) : <EmptyState title="Todavía no hay cortes" subtitle="Los cortes registrados aparecerán aquí." />
+
             ) : (
               <div className="space-y-3">
                 {pointExhibitorPieces.length === 0 ? (
@@ -2207,8 +2247,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           </div>
         ) : null}
       </Dialog>
-      {/* #581: renombrar el punto — sólo el nombre; el resto del contrato
-          (tarifa, comisión, estado) espera las decisiones de Producto. */}
+      {/* #581: renombrar el punto — sólo el nombre; tarifa y estado esperan
+          las decisiones de Producto. La comisión sugerida se edita aparte (#599). */}
       <Dialog
         open={editingPoint !== null && editingPoint.id === openPoint?.id}
         onClose={() => { if (!busy) setEditingPoint(null); }}
@@ -2267,6 +2307,31 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
         />
       </Dialog>
+      {/* #599: the suggestion travels with the point it was opened on — it
+          never edits another ficha reached through the history. «Guardar» is
+          disabled only for the SAME exact decimal (sameCommissionRate): one
+          that differs in cents (57.999999999999999999 vs 58) is a change. */}
+      <PointCommissionDialog
+        open={editingCommission !== null && editingCommission.id === openPoint?.id}
+        value={suggestedRateText}
+        error={commissionError}
+        busy={busy}
+        unchanged={sameCommissionRate(commissionFromPercent(suggestedRateText)?.decimal ?? null, storedCommissionRate(editingCommission))}
+        onChange={(value) => { setSuggestedRateText(value); setCommissionError(null); }}
+        onSave={() => void saveSuggestedCommission()}
+        onClose={() => setEditingCommission(null)}
+      />
+      {/* #599: the detail reads only what the callables saved (PointCutDialogs). */}
+      <PointCutDetailDialog
+        corte={detailCut}
+        statusLabel={detailCut ? corteStatusLabel(detailCut) : ""}
+        entryById={entryById}
+        payments={detailCut ? pointOperations.filter((operation) => operation.kind === "cobro" && operation.corteId === detailCut.id) : []}
+        undoMotive={detailCut ? undoMotiveByCorte.get(detailCut.id) : undefined}
+        storeName={activeStore.name}
+        productNameOf={(productId) => state.products.find((product) => product.id === productId)?.name}
+        onClose={() => setDetailCutId(null)}
+      />
       <Dialog
         open={!!annulTarget}
         onClose={() => setAnnulling(null)}
@@ -2364,7 +2429,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               {originalPieces === 1 ? "pieza" : "piezas"}
               {originalBajas > 0 ? ` + ${originalBajas} de baja` : ""} · neto{" "}
               <Money exact amount={pesos(correctTarget.totals?.netCents ?? 0)} />. La corrección reemplaza la captura
-              en un solo paso: la fecha efectiva y la comisión se conservan, el original queda anulado y vinculado.
+              en un solo paso. El corte original queda vinculado para consultar su historial.
             </p>
             {reductionOnly && <p className="text-sm">Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.</p>}
             {/* #620 M1: the corte changed while the operator reviews this
@@ -2379,6 +2444,25 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             {correctError && <p role="alert" className="text-sm text-danger">{correctError}</p>}
             {invalidCorrection && <p role="alert" className="text-sm text-danger">Revisa las cantidades. Usa piezas enteras y respeta las cantidades del corte original cuando haya movimientos posteriores.</p>}
             <TextField
+              label="Comisión del corte (%)"
+              inputMode="decimal"
+              aria-describedby={correctRateChoice.applies === "none" ? undefined : "correct-rate-note"}
+              value={correctRateText}
+              onChange={(event) => { setCorrectRateText(event.target.value); setCorrectRateTouched(true); }}
+              // React drops a change whose value is the same: an input that leaves
+              // the stored text (pasting the same percent) is still operator input.
+              onInput={() => setCorrectRateTouched(true)}
+            />
+            {/* #599 (PO, 30 Nov): which rate applies is read BEFORE confirming. */}
+            {correctRateChoice.applies !== "none" && (
+              <p id="correct-rate-note" className="text-sm text-on-surface-soft">
+                {correctRateChoice.applies === "stored"
+                  ? "Se conserva la comisión guardada del corte."
+                  : "Se usa la comisión que escribiste, en lugar de la guardada."}
+              </p>
+            )}
+            {correctRateChoice.rate === null && <p role="alert" className="text-sm text-danger">Escribe un porcentaje entre 0 y 100.</p>}
+            <TextField
               label="Buscar"
               placeholder="Nombre o clave…"
               value={correctQuery}
@@ -2392,13 +2476,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   if (!needle) return true;
                   return row.label.toLowerCase().includes(needle) || row.entry.productName.toLowerCase().includes(needle);
                 })
-                .map((row) => (
+                .map((row, index) => (
                   <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-2 border-b border-rule pb-1 last:border-0 sm:grid-cols-[minmax(0,1fr)_7rem]">
                     <PointRowIdentity
                       name={row.entry.productName}
                       variant={row.entry.variantColor ?? undefined}
                       detail={<>{reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} /></>}
                     />
+
                     <div className="w-28">
                       <TextField
                         label="Vendidas"
@@ -2406,6 +2491,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         aria-label={`Vendidas · ${row.entry.productName}${row.entry.variantColor ? ` ${row.entry.variantColor}` : ""}`}
                         inputMode="numeric"
                         placeholder="0"
+                        // The dialog opens here, never on the stored rate: a stray key must
+                        // not replace the commission the operator means to keep.
+                        data-autofocus={index === 0 ? true : undefined}
                         value={correctQtyByRow[row.key] ?? ""}
                         onChange={(e) => setCorrectQtyByRow((prev) => ({ ...prev, [row.key]: e.target.value }))}
                       />
@@ -2459,7 +2547,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 </p>
                 <p className="font-semibold text-on-surface">
                   Corregido: {correctedPieces} {correctedPieces === 1 ? "pieza" : "piezas"}
-                  {correctedBajas > 0 ? ` + ${correctedBajas} de baja` : ""} · neto {formatMoneyExact(pesos(correctPlan.totals.netCents))}
+                  {correctedBajas > 0 ? ` + ${correctedBajas} de baja` : ""} · comisión {formatMoneyExact(pesos(correctPlan.totals.commissionCents))} · neto {formatMoneyExact(pesos(correctPlan.totals.netCents))}
                 </p>
                 <p className="text-xs text-on-surface-soft">
                   Quedan {correctPlan.totals.remainingUnits} {correctPlan.totals.remainingUnits === 1 ? "pieza" : "piezas"} en el punto.
@@ -2476,6 +2564,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             {!invalidCorrection && correctPlan?.errors.length === 0 && correctedPieces === 0 && correctedBajas === 0 && (
               <p className="text-xs text-on-surface-soft">Para quitar todas las piezas de este corte usa «Anular corte».</p>
             )}
+            <TextField
+              label="Observaciones de la corrección"
+              placeholder="Opcional · hasta 500 caracteres"
+              maxLength={500}
+              value={correctObservations}
+              onChange={(e) => setCorrectObservations(e.target.value)}
+            />
             <TextField
               label="Motivo de la corrección"
               placeholder="p. ej. eran 2 piezas, no 3"
@@ -2570,6 +2665,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 cutAllocationChanged ||
                 cutAttempt?.reconciliationRequired === true ||
                 commissionInvalid ||
+                !cutRate ||
+
                 (!cutLines.length && !selection?.writeOffs?.length) ||
                 !isRealDate(cutDate) ||
                 !cutPlan ||
@@ -2631,16 +2728,24 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             <TextField
               label="Comisión (%)"
               inputMode="decimal"
-              error={commissionInvalid ? COMMISSION_ERROR : undefined}
-              hint={commission.kind === "suggested" ? `En blanco se aplica la del punto: ${percentText(suggestedCommission)}%.` : undefined}
+              placeholder={suggestedCommission}
+              aria-invalid={!cutRate || undefined}
+              aria-describedby={!cutRate ? "cut-commission-error" : undefined}
+              hint={commission.kind === "suggested" ? `En blanco se aplica la del punto: ${suggestedCommission}%.` : undefined}
               value={commissionPct}
               onChange={(event) => {
                 const value = event.target.value;
                 setCommissionPct(value);
-                setCutAttempt((attempt) => attempt ? { ...attempt, commissionPct: value } : attempt);
+                setCommissionTouched(true);
+                setCutAttempt((attempt) => attempt ? { ...attempt, commissionPct: value, commissionTouched: true } : attempt);
+              }}
+              onInput={() => {
+                setCommissionTouched(true);
+                setCutAttempt((attempt) => attempt ? { ...attempt, commissionTouched: true } : attempt);
               }}
             />
           </div>
+          {!cutRate && <p id="cut-commission-error" role="alert" className="text-sm text-danger">{COMMISSION_ERROR}</p>}
           <TextArea
             label="Observaciones"
             maxLength={500}
@@ -2673,7 +2778,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   </>
                 ) : null}
                 {/* #598 «tasa en el resumen»: the applied rate, never the point's suggestion unannounced. */}
-                <StatRow label={commissionInvalid ? "Comisión (revisa el porcentaje)" : `Comisión (${percentText(effectiveCommission)}%)`}>
+                <StatRow label={commissionInvalid ? "Comisión (revisa el porcentaje)" : `Comisión (${commissionPercentText(cutRate?.rate ?? pointRate, cutRate?.decimal)}%)`}>
                   {/* #598: no figure that depends on a rate the operator did not write is painted as known. */}
                   {commissionInvalid ? "—" : <Money exact amount={pesos(cutPlan.totals.commissionCents)} />}
                 </StatRow>

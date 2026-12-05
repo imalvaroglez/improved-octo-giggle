@@ -5,7 +5,8 @@
 // port must produce identical plans for every fixture; if they diverge, the
 // test fails and the callable must not ship.
 //
-// All money is exact cents; the commission rounds ONCE.
+// All money is exact cents; the commission is the rate's EXACT decimal over
+// the gross, rounded ONCE half up (#599 — see commissionCentsOf).
 
 import { MAX_TRANSACTION_WRITES, CUT_FIXED_WRITES } from "./firestoreBudget.mjs";
 
@@ -13,7 +14,32 @@ function fifoKey(entry) {
   return [entry.entryDate, entry.createdAt ?? "", entry.id ?? ""].join("|");
 }
 
+// #599 — exact commission over integer cents, lockstep with
+// commissionCentsOf in src/lib/pointOfSale.ts (rationale lives there).
+export function commissionCentsOf(grossSaleCents, rate) {
+  if (!Number.isSafeInteger(grossSaleCents) || grossSaleCents < 0) throw new RangeError("Invalid gross sale cents");
+  let text;
+  if (typeof rate === "number") {
+    if (!Number.isFinite(rate) || rate < 0) text = null;
+    else text = rate.toString();
+  } else {
+    const trimmed = rate.trim();
+    text = /^\d+(?:\.\d+)?$/.test(trimmed) ? trimmed : null;
+  }
+  if (text === null) throw new RangeError("Invalid commission rate");
+  const [coefficient, exponentText] = text.toLowerCase().split("e");
+  const [whole, fraction = ""] = coefficient.split(".");
+  const scale = fraction.length - Number(exponentText ?? 0);
+  const scaled = BigInt(grossSaleCents) * BigInt(whole + fraction) * (scale <= 0 ? 10n ** BigInt(-scale) : 1n);
+  const divisor = 10n ** BigInt(Math.max(scale, 0));
+  const remainder = scaled % divisor;
+  const cents = scaled / divisor + (remainder * 2n >= divisor ? 1n : 0n);
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError("Commission exceeds safe precision");
+  return Number(cents);
+}
+
 export function planCortePort(entries, lines, writeOffs, commissionRate, effectiveDate) {
+  // #599: the commission comes from the shared exact-decimal helper above.
   const errors = [];
   const state = new Map(entries.map((entry) => [entry.id, { entry, left: Math.max(0, entry.quantity - entry.consumedQty) }]));
   const fifoSorted = entries.filter((entry) => !effectiveDate || entry.entryDate <= effectiveDate).sort((a, b) => fifoKey(a).localeCompare(fifoKey(b)));
@@ -115,7 +141,7 @@ export function summarizeCutAllocations(entries, lines, saleAllocations, writeOf
 
   const soldCost = costOf(soldFlat);
   const writeOffCost = costOf(writeOffFlat);
-  const commissionCents = Math.round(grossSaleCents * commissionRate);
+  const commissionCents = commissionCentsOf(grossSaleCents, commissionRate);
   const netCents = grossSaleCents - commissionCents;
   const costComplete = !soldCost.unknown && !writeOffCost.unknown;
 

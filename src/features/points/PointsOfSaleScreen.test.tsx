@@ -9,10 +9,12 @@ import { resetListRestoreForTests } from "../../lib/listRestore";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, cleanup, within, waitFor, act } from "@testing-library/react";
 import { PointNameTakenError } from "../../app/firebase/pointFunctions";
+import { PointCommissionRefusal } from "../../app/firebase/firestoreData";
 import { PointsOfSaleScreen } from "./PointsOfSaleScreen";
 import { ToastProvider } from "../../design-system";
 import { fixtureState } from "../../lib/testFixtures";
-import type { Order, PointEntry, Product, Store } from "../../types";
+import { planCorte } from "../../lib/pointOfSale";
+import type { Order, PointEntry, PointOperation, Product, Store } from "../../types";
 
 const mocks = vi.hoisted(() => ({
   state: null as ReturnType<typeof fixtureState> | null,
@@ -31,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   confirmExhibitorCost: vi.fn(),
   withdrawPointExhibitors: vi.fn(),
   closes: [] as Array<{ period: string }>,
+  updatePointCommission: vi.fn(),
 }));
 
 vi.mock("../../app/firebase/firestoreData", async (importOriginal) => {
@@ -50,6 +53,7 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
       activeStore: mocks.state?.stores.find((s) => s.id === mocks.state?.activeStoreId) ?? null,
       savePoint: mocks.savePoint,
       renamePoint: mocks.renamePoint,
+      updatePointCommission: mocks.updatePointCommission,
       convertOrderToFirstSurtido: mocks.convertOrderToFirstSurtido,
       registerPointCut: mocks.registerPointCut,
       managePointOperationIntent: mocks.managePointOperationIntent,
@@ -179,6 +183,8 @@ beforeEach(() => {
   mocks.confirmExhibitorCost.mockResolvedValue({ confirmed: 1 });
   mocks.withdrawPointExhibitors.mockReset();
   mocks.withdrawPointExhibitors.mockResolvedValue({ withdrawn: true, pieces: 1 });
+  mocks.updatePointCommission.mockReset();
+  mocks.updatePointCommission.mockResolvedValue(undefined);
   mocks.closes = [];
 });
 
@@ -2033,6 +2039,19 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(screen.getByRole("button", { name: "Anular corte" })).toBeTruthy();
   });
 
+  it("explica el neto histórico desde las líneas y los importes guardados", () => {
+    withCorteOf3();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
+    const detail = screen.getByRole("dialog", { name: "Detalle del corte" });
+    expect(within(detail).getByText(/Cartera de piel · Café/)).toBeTruthy();
+    expect(within(detail).getByText(/Venta bruta/)).toBeTruthy();
+    expect(within(detail).getByText(/Neto para Olivia/)).toBeTruthy();
+    expect(within(detail).getAllByText("$1,632.00").length).toBeGreaterThan(0);
+  });
+
   it("#620 (UX): la fila del corte anuncia sus piezas con variante y el camino de corrección cuando ya está cobrado", () => {
     withCorteOf3();
     const view = mount();
@@ -2046,11 +2065,13 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
       { ...CORTE_3P, status: "cobrado" as const },
       { id: "cobro_x", storeId: "store_olivia", pointId: POINT.id, kind: "cobro" as const, corteId: "corte_3p", amountCents: 163200, method: "cash" as const, date: "2026-11-27", confirmedBy: "u1", confirmedAt: "2026-11-27T10:00:00.000Z" } as never,
     ];
+    mocks.closes = [{ period: "2026-11" }];
     const cobrado = mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
-    expect(screen.getByText(/El corte ya tiene su cobro registrado\./)).toBeTruthy();
-    expect(screen.getByText(/Para corregirlo, pide el ajuste desde el cierre de su mes\./)).toBeTruthy();
+    expect(screen.getByText("cobrado")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Corregir corte" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Registrar cobro" })).toBeNull();
     cobrado.unmount();
   });
 
@@ -2124,6 +2145,25 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     // La fecha y la comisión viven en el original: el cliente no las re-envía.
     expect(mocks.correctPointCut.mock.calls[0][0].effectiveDate).toBeUndefined();
     expect(mocks.correctPointCut.mock.calls[0][0].commissionRate).toBeUndefined();
+  });
+
+  it("permite editar la comisión guardada y acepta cero en una corrección", async () => {
+    withCorteOf3();
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    const input = screen.getByLabelText("Comisión del corte (%)");
+    expect(input).toHaveValue("20");
+    fireEvent.change(input, { target: { value: "0" } });
+    expect(screen.getByText(/Corregido: 3 piezas.*neto \$2,040/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Comisión acordada" } });
+    fireEvent.change(screen.getByLabelText("Observaciones de la corrección"), { target: { value: "Se revisó el exhibidor" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+    await screen.findByText(/Corte corregido/i);
+    expect(mocks.correctPointCut).toHaveBeenCalledWith(expect.objectContaining({
+      commissionRate: 0, commissionRateDecimal: "0.00", observations: "Se revisó el exhibidor",
+    }));
   });
 
   it("corregir la variante: mover una pieza de Café a Negra viaja en las líneas", async () => {
@@ -2266,14 +2306,18 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeTruthy();
   });
 
-  it("corte cobrado: informa el motivo; un punto sin cortes no muestra la sección", () => {
+  it("corte cobrado: no se corrige ni se cobra de nuevo y no se repite la explicación; un punto sin cortes no muestra la sección", () => {
     withCorteOf3();
     state.pointOperations = [{ ...CORTE_3P, status: "cobrado" as const }];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(screen.queryByRole("button", { name: "Corregir corte" })).toBeNull();
-    expect(screen.getByText(/cobro registrado/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Anular corte" })).toBeNull();
+    // #599 UX-01: the state chip already says «cobrado»; the reason is not repeated under the row.
+    expect(screen.getByText("cobrado")).toBeInTheDocument();
+    expect(screen.queryByText(/cobro registrado/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Registrar cobro" })).toBeNull();
     // Sin cortes: la sección no existe (no es lo mismo «sin cortes» que «no elegible»).
     state.pointOperations = [];
     cleanup();
@@ -2293,6 +2337,8 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    // #599: anulados y reemplazados stay hidden until the operator asks for them.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" }));
     expect(screen.getByText(/Este corte ya está anulado\. Motivo: Eran 2 piezas, no 3/)).toBeTruthy();
   });
 
@@ -2386,6 +2432,170 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     await screen.findByText(/movimientos posteriores en este punto/i);
     // El diálogo sigue abierto con la captura: el fallo no anonada nada.
     expect((screen.getAllByLabelText("Vendidas")[0] as HTMLInputElement).value).toBe("2");
+  });
+});
+
+// #599 — decisión del PO del 30 de noviembre: al corregir un corte antiguo, si
+// la operadora deja la tasa sin editar se conserva la tasa histórica guardada;
+// vista previa y escritura leen ESE valor. Una edición explícita usa el decimal
+// exacto escrito, aunque diga el mismo porcentaje. «Sin editar» significa que
+// no escribió en el campo de ESTA corrección (no que el texto sea igual).
+describe("#599 (PO 30-nov): la corrección usa una sola tasa en la vista previa y al guardar", () => {
+  const PUNTO = { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW };
+  const PRECIO = 500; // $5.00 por pieza
+  const GUARDADA = "Se conserva la comisión guardada del corte.";
+  const ESCRITA = "Se usa la comisión que escribiste, en lugar de la guardada.";
+
+  function conCorteGuardado(comision: { commissionRate?: number; commissionRateDecimal?: string }) {
+    state.points = [PUNTO];
+    state.pointEntries = [
+      { id: "pe1", storeId: "store_olivia", pointId: PUNTO.id, productId: "p1", productName: "Reloj Citizen", entryDate: "2026-11-01",
+        quantity: 5, consumedQty: 2, markedPriceCents: PRECIO, unitCostCents: 250, createdAt: NOW, updatedAt: NOW } as PointEntry,
+    ];
+    state.pointOperations = [{
+      id: "corte_tasa", storeId: "store_olivia", pointId: PUNTO.id, kind: "corte" as const, status: "pendiente_de_cobro" as const,
+      effectiveDate: "2026-11-20", confirmedBy: "u1", confirmedAt: "2026-11-20T12:00:00.000Z",
+      lines: [{ productId: "p1", markedPriceCents: PRECIO, soldQty: 2 }], writeOffs: [],
+      saleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe1", quantity: 2 }] }], writeOffAllocations: [],
+      totals: { grossSaleCents: 1000, commissionCents: 200, netCents: 800, soldCostCents: 500, pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 300, remainingUnits: 3 },
+      ...comision,
+    }];
+  }
+
+  // The mock answers the way the callable reads the rate: the stored one when
+  // the request omits it, else the supplied decimal (requireCutCommission), and
+  // the plan in lockstep with the server — so each test asserts what gets SAVED.
+  function elCallableGuardaComoElServidor() {
+    const corte = state.pointOperations[0];
+    mocks.correctPointCut.mockImplementation(async (params: {
+      commissionRate?: number; commissionRateDecimal?: string;
+      lines: Array<{ productId: string; markedPriceCents: number; soldQty: number }>;
+      writeOffs: never[];
+    }) => {
+      const rate = params.commissionRate === undefined
+        ? corte.commissionRateDecimal ?? corte.commissionRate
+        : params.commissionRateDecimal ?? params.commissionRate;
+      const plan = planCorte(state.pointEntries, params.lines, params.writeOffs, rate ?? 0, corte.effectiveDate);
+      return { corrected: true, corteId: "corte_corr_n1", totals: plan.totals };
+    });
+  }
+
+  function abrirCorreccion() {
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    return screen.getByRole("dialog", { name: "Corregir corte" });
+  }
+  const corregido = (dialog: HTMLElement) => within(dialog).getByText(/^Corregido:/).textContent ?? "";
+  const confirmar = (dialog: HTMLElement, motivo: string) => {
+    fireEvent.change(within(dialog).getByLabelText("Motivo de la corrección"), { target: { value: motivo } });
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+  };
+
+  it("el diálogo abre con el foco en las piezas de la primera fila, nunca en la comisión que se debe conservar", () => {
+    conCorteGuardado({ commissionRate: 19.9 / 100 });
+    const dialog = abrirCorreccion();
+    expect(within(dialog).getByLabelText("Vendidas")).toHaveFocus();
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).not.toHaveFocus();
+    // Con el foco donde abre, una tecla a ciegas no toca la tasa guardada.
+    fireEvent.change(document.activeElement as HTMLInputElement, { target: { value: "1" } });
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).toHaveValue("19.9");
+    expect(within(dialog).getByText(GUARDADA)).toBeInTheDocument();
+  });
+
+  it("sin tocar la tasa: vista previa y guardado leen la tasa histórica — 19.899999…% guardado da comisión $0.99 y neto $4.01", async () => {
+    conCorteGuardado({ commissionRate: 19.9 / 100 });
+    elCallableGuardaComoElServidor();
+    const dialog = abrirCorreccion();
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).toHaveValue("19.9");
+    // Antes de confirmar se lee cuál aplica: la guardada.
+    expect(within(dialog).getByText(GUARDADA)).toBeInTheDocument();
+    expect(within(dialog).queryByText(ESCRITA)).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("Vendidas"), { target: { value: "1" } });
+    // La vista previa: un solo redondeo sobre el bruto, con la tasa guardada tal
+    // como la lee el callable (el número 0.19899999999999998, no el 19.9% que se ve).
+    expect(corregido(dialog)).toBe("Corregido: 1 pieza · comisión $0.99 · neto $4.01");
+    // Cambiar las piezas no cuenta como editar la tasa.
+    expect(within(dialog).getByText(GUARDADA)).toBeInTheDocument();
+    confirmar(dialog, "Era una pieza");
+    await screen.findByText("Corte corregido. Neto por cobrar: $4.01.");
+    // La petición NO vuelve a enviar la tasa: el callable conserva el número histórico…
+    const peticion = mocks.correctPointCut.mock.calls[0][0];
+    expect(peticion).not.toHaveProperty("commissionRate");
+    expect(peticion).not.toHaveProperty("commissionRateDecimal");
+    // …y lo que guarda es exactamente lo que la vista previa mostró.
+    const guardado = await mocks.correctPointCut.mock.results[0].value;
+    expect(guardado.totals).toMatchObject({ grossSaleCents: 500, commissionCents: 99, netCents: 401 });
+  });
+
+  it("al volver a escribir 19.9 se usa el 19.9% exacto: vista previa y guardado con comisión $1.00 y neto $4.00", async () => {
+    conCorteGuardado({ commissionRate: 19.9 / 100 });
+    elCallableGuardaComoElServidor();
+    const dialog = abrirCorreccion();
+    // The same percent typed again (an input event that leaves the stored text).
+    fireEvent.input(within(dialog).getByLabelText("Comisión del corte (%)"), { target: { value: "19.9" } });
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).toHaveValue("19.9");
+    // El mismo porcentaje escrito cuenta como edición: se lee cuál aplica.
+    expect(within(dialog).getByText(ESCRITA)).toBeInTheDocument();
+    expect(within(dialog).queryByText(GUARDADA)).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("Vendidas"), { target: { value: "1" } });
+    expect(corregido(dialog)).toBe("Corregido: 1 pieza · comisión $1.00 · neto $4.00");
+    confirmar(dialog, "Comisión al 19.9 exacto");
+    await screen.findByText("Corte corregido. Neto por cobrar: $4.00.");
+    expect(mocks.correctPointCut.mock.calls[0][0]).toMatchObject({ commissionRate: 0.199, commissionRateDecimal: "0.199" });
+    const guardado = await mocks.correctPointCut.mock.results[0].value;
+    expect(guardado.totals).toMatchObject({ commissionCents: 100, netCents: 400 });
+  });
+
+  it("un corte con texto decimal guardado: sin tocar se conserva el texto y no se vuelve a enviar la tasa", async () => {
+    conCorteGuardado({ commissionRate: 0.145, commissionRateDecimal: "0.145" });
+    elCallableGuardaComoElServidor();
+    const dialog = abrirCorreccion();
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).toHaveValue("14.5");
+    expect(within(dialog).getByText(GUARDADA)).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("Vendidas"), { target: { value: "1" } });
+    // 500 × 0.145 = 72.5 → 73.
+    expect(corregido(dialog)).toBe("Corregido: 1 pieza · comisión $0.73 · neto $4.27");
+    confirmar(dialog, "Era una pieza");
+    await screen.findByText("Corte corregido. Neto por cobrar: $4.27.");
+    const peticion = mocks.correctPointCut.mock.calls[0][0];
+    expect(peticion).not.toHaveProperty("commissionRate");
+    expect(peticion).not.toHaveProperty("commissionRateDecimal");
+    const guardado = await mocks.correctPointCut.mock.results[0].value;
+    expect(guardado.totals).toMatchObject({ commissionCents: 73, netCents: 427 });
+  });
+
+  it("una edición a otra tasa viaja exacta y manda en la vista previa: 10% → comisión $0.50, neto $4.50", async () => {
+    conCorteGuardado({ commissionRate: 0.2, commissionRateDecimal: "0.20" });
+    elCallableGuardaComoElServidor();
+    const dialog = abrirCorreccion();
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).toHaveValue("20");
+    fireEvent.change(within(dialog).getByLabelText("Comisión del corte (%)"), { target: { value: "10" } });
+    expect(within(dialog).getByText(ESCRITA)).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("Vendidas"), { target: { value: "1" } });
+    expect(corregido(dialog)).toBe("Corregido: 1 pieza · comisión $0.50 · neto $4.50");
+    confirmar(dialog, "Comisión acordada al 10");
+    await screen.findByText("Corte corregido. Neto por cobrar: $4.50.");
+    expect(mocks.correctPointCut.mock.calls[0][0]).toMatchObject({ commissionRate: 0.1, commissionRateDecimal: "0.10" });
+    const guardado = await mocks.correctPointCut.mock.results[0].value;
+    expect(guardado.totals).toMatchObject({ commissionCents: 50, netCents: 450 });
+  });
+
+  it("una tasa guardada a cero sin texto se conserva sin tocar el campo (no cuenta como «sin tasa»)", async () => {
+    conCorteGuardado({ commissionRate: 0 });
+    elCallableGuardaComoElServidor();
+    const dialog = abrirCorreccion();
+    expect(within(dialog).getByLabelText("Comisión del corte (%)")).toHaveValue("0");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByText(GUARDADA)).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("Vendidas"), { target: { value: "1" } });
+    expect(corregido(dialog)).toBe("Corregido: 1 pieza · comisión $0.00 · neto $5.00");
+    confirmar(dialog, "Era una pieza");
+    await screen.findByText("Corte corregido. Neto por cobrar: $5.00.");
+    expect(mocks.correctPointCut.mock.calls[0][0]).not.toHaveProperty("commissionRate");
+    const guardado = await mocks.correctPointCut.mock.results[0].value;
+    expect(guardado.totals).toMatchObject({ commissionCents: 0, netCents: 500 });
   });
 });
 
@@ -3077,6 +3287,828 @@ describe("#574 × #583 cruce: visita completa y corrección desde la ficha como 
   });
 });
 
+// #599 — la comisión SUGERIDA del punto se edita desde la ficha y sólo aplica
+// hacia adelante: los cortes ya registrados conservan su tasa y sus importes.
+// Un rechazo se lee DENTRO del diálogo (los avisos flotantes quedan debajo
+// del velo), con la misma disciplina que «Editar punto» (#581).
+describe("#599 comisión del punto: la sugerencia se edita y sólo aplica hacia adelante", () => {
+  const PUNTO = { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW };
+  const CORTE_PASADO = {
+    id: "corte_octubre", storeId: "store_olivia", pointId: PUNTO.id, kind: "corte" as const,
+    status: "cobrado" as const, effectiveDate: "2026-10-30", commissionRate: 0.2, confirmedBy: "u1", confirmedAt: "2026-10-30T12:00:00.000Z",
+    lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }], writeOffs: [], saleAllocations: [], writeOffAllocations: [],
+    totals: { grossSaleCents: 10000, commissionCents: 2000, netCents: 8000, soldCostCents: 5000, pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 3000, remainingUnits: 9 },
+  };
+  const MOVIMIENTOS = () => [
+    mocks.registerPointCut, mocks.registerPointCutPayment, mocks.correctPointCut, mocks.annulPointCut, mocks.stockPoint,
+    mocks.withdrawFromPoint, mocks.deliverPointExhibitors, mocks.confirmExhibitorCost, mocks.withdrawPointExhibitors,
+    mocks.convertOrderToFirstSurtido, mocks.renamePoint, mocks.savePoint,
+  ];
+
+  function withPointAndPastCorte(commission: Partial<typeof PUNTO> & { commissionRateDecimal?: string } = {}) {
+    state.points = [{ ...PUNTO, ...commission }];
+    state.pointEntries = [
+      { id: "pe1", storeId: "store_olivia", pointId: PUNTO.id, productId: "p1", productName: "Reloj Citizen", entryDate: "2026-11-01", quantity: 10, consumedQty: 1,
+        markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW, updatedAt: NOW } as PointEntry,
+    ];
+    state.pointOperations = [CORTE_PASADO];
+  }
+
+  function abrirComision() {
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Comisión del punto" }));
+    return screen.getByRole("dialog", { name: "Comisión del punto" });
+  }
+
+  it("abre con la sugerencia actual, explica que sólo aplica a cortes nuevos y guarda la tasa nueva sin tocar ningún corte", async () => {
+    withPointAndPastCorte();
+    mount();
+    const dialog = abrirComision();
+    const campo = within(dialog).getByLabelText("Comisión sugerida (%)");
+    expect(campo).toHaveValue("20");
+    // La regla está a la vista ANTES de guardar.
+    expect(within(dialog).getByText(/cortes ya registrados conservan su comisión/i)).toBeInTheDocument();
+
+    fireEvent.change(campo, { target: { value: "15,5" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    await screen.findByText(/Comisión del punto actualizada/i);
+
+    expect(mocks.updatePointCommission).toHaveBeenCalledTimes(1);
+    // Lo que viaja: el punto tal como se abrió (para detectar un cambio ajeno) y la tasa exacta.
+    expect(mocks.updatePointCommission).toHaveBeenCalledWith(
+      expect.objectContaining({ id: PUNTO.id, storeId: "store_olivia", commissionRate: 0.2 }),
+      { rate: 0.155, decimal: "0.155" },
+    );
+    // Sólo hacia adelante: ningún corte, cobro ni movimiento se reescribe.
+    for (const movimiento of MOVIMIENTOS()) expect(movimiento).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Comisión del punto" })).toBeNull());
+  });
+
+  it("la tasa nueva se sugiere en el corte siguiente; el corte pasado conserva la suya", async () => {
+    withPointAndPastCorte();
+    mount();
+    const dialog = abrirComision();
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "15,5" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    await screen.findByText(/Comisión del punto actualizada/i);
+    // El listener de puntos refresca la ficha con lo guardado.
+    state.points = [{ ...PUNTO, commissionRate: 0.155, commissionRateDecimal: "0.155" }];
+
+    // La captura de #597/#598: la selección del inventario abre el diálogo ya con la sugerencia nueva.
+    // (El cambio de pestaña representa la nueva pintada que provoca el listener.)
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Inventario" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Seleccionar Reloj Citizen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    const corte = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(corte).getByLabelText("Comisión (%)")).toHaveAttribute("placeholder", "15.5");
+    expect(within(corte).getByLabelText("Comisión (%)")).toHaveValue("15.5");
+    expect(within(corte).getByText("Comisión (15.5%)").closest("div")?.textContent).toContain("$15.50");
+    expect(within(corte).getByText(/Neto para /).closest("div")?.textContent).toContain("$84.50");
+    fireEvent.click(within(corte).getByRole("button", { name: "Volver a selección" }));
+
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
+    const detalle = screen.getByRole("dialog", { name: "Detalle del corte" });
+    expect(within(detalle).getByText(/Comisión \(20%\)/)).toBeInTheDocument();
+    expect(within(detalle).getByText("$80.00")).toBeInTheDocument();
+  });
+
+  it("#604 una sugerencia prellenada 19.9% conserva la fracción exacta si no se edita", async () => {
+    withPointAndPastCorte({ commissionRate: 0.19899999999999998 });
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Inventario" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Seleccionar Reloj Citizen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    const corte = screen.getByRole("dialog", { name: "Registrar corte" });
+    const rateField = within(corte).getByLabelText("Comisión (%)");
+    expect(rateField).toHaveValue("19.9");
+    fireEvent.click(within(corte).getByRole("button", { name: "Confirmar corte" }));
+    await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledWith(expect.objectContaining({
+        commissionRate: 0.19899999999999998,
+        commissionRateDecimal: "0.19899999999999998",
+      })));
+  });
+
+  it("#599 escribir explícitamente el 19.9% prellenado aplica el decimal escrito", async () => {
+    withPointAndPastCorte({ commissionRate: 0.19899999999999998 });
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Inventario" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Seleccionar Reloj Citizen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    const corte = screen.getByRole("dialog", { name: "Registrar corte" });
+    fireEvent.input(within(corte).getByLabelText("Comisión (%)"), { target: { value: "19.9" } });
+    fireEvent.click(within(corte).getByRole("button", { name: "Confirmar corte" }));
+    await waitFor(() => expect(mocks.registerPointCut).toHaveBeenCalledWith(expect.objectContaining({
+        commissionRate: 0.199,
+        commissionRateDecimal: "0.199",
+      })));
+  });
+
+  it("cero es una comisión válida", async () => {
+    withPointAndPastCorte();
+    mount();
+    const dialog = abrirComision();
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "0" } });
+    expect(within(dialog).getByRole("button", { name: "Guardar" })).toBeEnabled();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    await screen.findByText(/Comisión del punto actualizada/i);
+    expect(mocks.updatePointCommission).toHaveBeenCalledWith(expect.objectContaining({ id: PUNTO.id }), { rate: 0, decimal: "0.00" });
+  });
+
+  // #599 — hallazgo «Moderado» de la revisión de código: la comparación sólo
+  // miraba el número; 58 y 57.999999999999999999 son ambos 0.58, así que
+  // «Guardar» quedaba deshabilitado aunque sobre 25 centavos comisionen 15 y 14.
+  it("#599 (Moderado): «Guardar» distingue decimales exactos que difieren en centavos — 57.999999999999999999% sí se guarda", async () => {
+    withPointAndPastCorte({ commissionRate: 0.58, commissionRateDecimal: "0.58" });
+    mount();
+    const dialog = abrirComision();
+    const campo = within(dialog).getByLabelText("Comisión sugerida (%)");
+    const guardar = within(dialog).getByRole("button", { name: "Guardar" });
+    expect(campo).toHaveValue("58");
+    expect(guardar).toBeDisabled();
+    // El mismo valor exacto escrito de otra forma: nada que guardar.
+    fireEvent.change(campo, { target: { value: "58.0" } });
+    expect(guardar).toBeDisabled();
+    fireEvent.change(campo, { target: { value: "58,000" } });
+    expect(guardar).toBeDisabled();
+    // Otro valor exacto que el número binario no distingue: sí hay qué guardar.
+    fireEvent.change(campo, { target: { value: "57.999999999999999999" } });
+    expect(guardar).toBeEnabled();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    fireEvent.click(guardar);
+    await screen.findByText(/Comisión del punto actualizada/i);
+    expect(mocks.updatePointCommission).toHaveBeenCalledTimes(1);
+    expect(mocks.updatePointCommission).toHaveBeenCalledWith(
+      expect.objectContaining({ id: PUNTO.id, commissionRate: 0.58, commissionRateDecimal: "0.58" }),
+      { rate: 0.58, decimal: "0.57999999999999999999" },
+    );
+  });
+
+  it("#599 (Moderado): con la tasa histórica sólo como número, «58» no cambia nada y «58.000001» sí se guarda", async () => {
+    withPointAndPastCorte({ commissionRate: 0.58 });
+    mount();
+    const dialog = abrirComision();
+    const campo = within(dialog).getByLabelText("Comisión sugerida (%)");
+    const guardar = within(dialog).getByRole("button", { name: "Guardar" });
+    expect(campo).toHaveValue("58");
+    expect(guardar).toBeDisabled();
+    fireEvent.change(campo, { target: { value: "58.000001" } });
+    expect(guardar).toBeEnabled();
+    fireEvent.click(guardar);
+    await screen.findByText(/Comisión del punto actualizada/i);
+    // Lo que viaja: el punto tal como se abrió (sin texto decimal) y el decimal exacto escrito.
+    const [abierto, tasa] = mocks.updatePointCommission.mock.calls[0];
+    expect(abierto).toMatchObject({ id: PUNTO.id, commissionRate: 0.58 });
+    expect(abierto.commissionRateDecimal).toBeUndefined();
+    expect(tasa).toEqual({ rate: 0.58000001, decimal: "0.58000001" });
+  });
+
+  it("#599 (Moderado): un punto histórico sin sugerencia puede recibirla; «Guardar» no se queda bloqueado", async () => {
+    withPointAndPastCorte({ commissionRate: undefined });
+    mount();
+    const dialog = abrirComision();
+    const campo = within(dialog).getByLabelText("Comisión sugerida (%)");
+    expect(campo).toHaveValue("20");
+    // El 20% que se ve es el valor por omisión, no una tasa guardada: guardarlo sí cambia el punto.
+    expect(within(dialog).getByRole("button", { name: "Guardar" })).toBeEnabled();
+    fireEvent.change(campo, { target: { value: "15" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    await screen.findByText(/Comisión del punto actualizada/i);
+    const [abierto, tasa] = mocks.updatePointCommission.mock.calls[0];
+    expect(abierto).toMatchObject({ id: PUNTO.id });
+    expect(abierto.commissionRate).toBeUndefined();
+    expect(abierto.commissionRateDecimal).toBeUndefined();
+    expect(tasa).toEqual({ rate: 0.15, decimal: "0.15" });
+  });
+
+  it("un porcentaje fuera de 0 a 100 se explica dentro del diálogo y no se guarda", () => {
+    withPointAndPastCorte();
+    mount();
+    const dialog = abrirComision();
+    for (const invalido of ["120", "abc", "-5", "58.", ""]) {
+      fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: invalido } });
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("Escribe un porcentaje entre 0 y 100.");
+      expect(within(dialog).getByRole("button", { name: "Guardar" })).toBeDisabled();
+    }
+    expect(mocks.updatePointCommission).not.toHaveBeenCalled();
+    // Corregir el dato retira el aviso.
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "12,5" } });
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Guardar" })).toBeEnabled();
+  });
+
+  it("un rechazo al guardar se lee dentro del diálogo, conserva lo capturado y acepta un reintento", async () => {
+    withPointAndPastCorte();
+    mocks.updatePointCommission.mockRejectedValueOnce(new PointCommissionRefusal("La comisión del punto cambió. Vuelve a abrir la configuración para revisarla."));
+    mocks.updatePointCommission.mockRejectedValueOnce(new Error("Missing or insufficient permissions."));
+    mount();
+    const dialog = abrirComision();
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "10" } });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("La comisión del punto cambió. Vuelve a abrir la configuración para revisarla.");
+    expect(within(dialog).getByLabelText("Comisión sugerida (%)")).toHaveValue("10");
+    expect(within(dialog).getByLabelText("Comisión sugerida (%)")).toHaveFocus();
+
+    // Un rechazo sin motivo entendible nunca llega en inglés: se explica en español.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("No se pudo guardar la comisión. Intenta de nuevo."));
+    expect(screen.queryByRole("dialog", { name: "Comisión del punto" })).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
+    await screen.findByText(/Comisión del punto actualizada/i);
+    expect(mocks.updatePointCommission).toHaveBeenCalledTimes(3);
+  });
+
+  it("cancelar no toca el punto", async () => {
+    withPointAndPastCorte();
+    mount();
+    const dialog = abrirComision();
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "10" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancelar" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Comisión del punto" })).toBeNull());
+    expect(mocks.updatePointCommission).not.toHaveBeenCalled();
+    // Al reabrir arranca de la sugerencia guardada, no de lo que se abandonó.
+    expect(within(abrirComision()).getByLabelText("Comisión sugerida (%)")).toHaveValue("20");
+  });
+
+  it("mientras guarda, el diálogo no se cierra ni se envía dos veces", async () => {
+    withPointAndPastCorte();
+    let release: (value: undefined) => void = () => {};
+    mocks.updatePointCommission.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    mount();
+    const dialog = abrirComision();
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "10" } });
+    const guardar = within(dialog).getByRole("button", { name: "Guardar" });
+    fireEvent.click(guardar);
+
+    expect(guardar).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Cancelar" })).toBeDisabled();
+    expect(within(dialog).getByLabelText("Comisión sugerida (%)")).toBeDisabled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(guardar);
+    expect(screen.getByRole("dialog", { name: "Comisión del punto" })).toBeInTheDocument();
+    expect(mocks.updatePointCommission).toHaveBeenCalledTimes(1);
+
+    release(undefined);
+    await screen.findByText(/Comisión del punto actualizada/i);
+    expect(mocks.updatePointCommission).toHaveBeenCalledTimes(1);
+  });
+
+  it("el diálogo abierto no viaja a la ficha de otro punto por el historial", async () => {
+    withPointAndPastCorte();
+    state.points.push({ id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina plaza", active: true, commissionRate: 0.1, createdAt: NOW, updatedAt: NOW });
+    mount();
+    const dialog = abrirComision();
+    fireEvent.change(within(dialog).getByLabelText("Comisión sugerida (%)"), { target: { value: "33" } });
+
+    window.history.back();
+    fireEvent.click(await screen.findByRole("button", { name: /Vitrina plaza/ }));
+    await screen.findByRole("button", { name: "Volver a puntos" });
+    // La ficha nueva no hereda el diálogo ni lo capturado para el otro punto.
+    expect(screen.queryByRole("dialog", { name: "Comisión del punto" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Comisión del punto" }));
+    expect(within(screen.getByRole("dialog", { name: "Comisión del punto" })).getByLabelText("Comisión sugerida (%)")).toHaveValue("10");
+    expect(mocks.updatePointCommission).not.toHaveBeenCalled();
+  });
+});
+
+// #599 — la comisión EFECTIVA se confirma en cada corte: el campo «Comisión
+// (%)» arranca sugiriendo la del punto y la operadora puede cambiarla sólo
+// para ese corte. Lo que viaja es la fracción y su texto decimal exacto.
+describe("#599 comisión efectiva del corte: se confirma en cada captura", () => {
+  function withStock() {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.pointEntries = [
+      { id: "pe1", storeId: "store_olivia", pointId: "store_olivia__mostrador", productId: "p1",
+        productName: "Reloj Citizen", entryDate: "2026-11-01", quantity: 10, consumedQty: 0,
+        markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW, updatedAt: NOW } as PointEntry,
+    ];
+    state.pointOperations = [];
+  }
+
+  // La captura de #597/#598: la selección del inventario (1 pieza) abre el diálogo «Registrar corte».
+  function abrirCaptura() {
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Seleccionar Reloj Citizen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    return within(screen.getByRole("dialog", { name: "Registrar corte" }));
+  }
+  const resumen = (dialog: ReturnType<typeof within>, texto: RegExp | string) => dialog.getByText(texto).closest("div")?.textContent;
+
+  it("sin capturar nada se usa la sugerencia del punto; una tasa distinta cambia el resumen y viaja exacta", async () => {
+    withStock();
+    const dialogo = abrirCaptura();
+    // Una pieza de $100 al 20% sugerido.
+    expect(resumen(dialogo, "Comisión (20%)")).toContain("$20.00");
+    expect(dialogo.getByLabelText("Comisión (%)")).toHaveAttribute("placeholder", "20");
+
+    fireEvent.change(dialogo.getByLabelText("Comisión (%)"), { target: { value: "58,5" } });
+    expect(resumen(dialogo, "Comisión (58.5%)")).toContain("$58.50");
+    expect(resumen(dialogo, /Neto para /)).toContain("$41.50");
+
+    fireEvent.click(dialogo.getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledWith(expect.objectContaining({
+      commissionRate: 0.585,
+      commissionRateDecimal: "0.585",
+      lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
+    }));
+  });
+
+  it("cero es una comisión efectiva válida: el neto es la venta completa", async () => {
+    withStock();
+    const dialogo = abrirCaptura();
+    fireEvent.change(dialogo.getByLabelText("Comisión (%)"), { target: { value: "0" } });
+    expect(resumen(dialogo, "Comisión (0%)")).toContain("$0.00");
+    expect(resumen(dialogo, /Neto para /)).toContain("$100.00");
+    expect(dialogo.queryByRole("alert")).toBeNull();
+
+    fireEvent.click(dialogo.getByRole("button", { name: "Confirmar corte" }));
+    await screen.findByText(/Corte registrado/i);
+    expect(mocks.registerPointCut).toHaveBeenCalledWith(expect.objectContaining({ commissionRate: 0, commissionRateDecimal: "0.00" }));
+  });
+
+  it("una comisión efectiva que no está entre 0 y 100 se explica junto al campo y no se registra", () => {
+    withStock();
+    const dialogo = abrirCaptura();
+    for (const invalido of ["120", "abc", "-5", "58."]) {
+      fireEvent.change(dialogo.getByLabelText("Comisión (%)"), { target: { value: invalido } });
+      expect(dialogo.getByRole("alert")).toHaveTextContent("Escribe un porcentaje entre 0 y 100");
+      expect(dialogo.getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
+    }
+    // #598: what depends on the rate is never painted with another one.
+    expect(dialogo.getByText("Comisión (revisa el porcentaje)")).toBeInTheDocument();
+    expect(dialogo.queryByText(/^Comisión \(\d/)).toBeNull();
+    expect(mocks.registerPointCut).not.toHaveBeenCalled();
+    // Al corregir el porcentaje, el resumen y el botón vuelven.
+    fireEvent.change(dialogo.getByLabelText("Comisión (%)"), { target: { value: "10" } });
+    expect(dialogo.queryByRole("alert")).toBeNull();
+    expect(resumen(dialogo, "Comisión (10%)")).toContain("$10.00");
+    expect(dialogo.getByRole("button", { name: "Confirmar corte" })).toBeEnabled();
+  });
+});
+
+// #599 — historial por periodo con anulados y reemplazados ocultos por
+// defecto, y el detalle de un corte por pieza y por lote: bruto, comisión,
+// neto, costo y cobros, todo leído de lo que guardaron los callables.
+describe("#599 historial por periodo y detalle del corte", () => {
+  const PUNTO = { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW };
+  const entrada = (id: string, extra: Partial<PointEntry> = {}): PointEntry =>
+    ({ id, storeId: "store_olivia", pointId: PUNTO.id, productId: "p2", variantId: "v-cafe", productName: "Cartera de piel", variantColor: "Café",
+      entryDate: "2026-11-12", quantity: 5, consumedQty: 0, markedPriceCents: 68000, unitCostCents: 30000, createdAt: NOW, updatedAt: NOW, ...extra } as PointEntry);
+  const CORTE_DETALLE = {
+    id: "corte_detalle", storeId: "store_olivia", pointId: PUNTO.id, kind: "corte" as const,
+    status: "cobrado" as const, effectiveDate: "2026-11-26", commissionRate: 0.2, commissionRateDecimal: "0.20",
+    observations: "Revisión de exhibidor",
+    confirmedBy: "u1", confirmedAt: "2026-11-26T12:00:00.000Z",
+    lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 3 }],
+    writeOffs: [{ productId: "p2", variantId: "v-negra", markedPriceCents: 68000, qty: 1, reason: "Rayada en mostrador" }],
+    saleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-cafe-1", quantity: 2 }, { entryId: "pe-cafe-2", quantity: 1 }] }],
+    writeOffAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-negra", quantity: 1 }] }],
+    totals: { grossSaleCents: 204000, commissionCents: 40800, netCents: 163200, soldCostCents: 92000, pendingCostUnits: 0, writeOffCostCents: 30000, writeOffPendingUnits: 0, resultCents: 41200, remainingUnits: 10 },
+  };
+  const COBRO = { id: "cobro_1", storeId: "store_olivia", pointId: PUNTO.id, kind: "cobro" as const, corteId: "corte_detalle",
+    amountCents: 163200, method: "cash" as const, date: "2026-12-03", confirmedBy: "u1", confirmedAt: "2026-12-03T12:00:00.000Z" };
+
+  function withDetalle() {
+    state.points = [PUNTO];
+    state.pointEntries = [
+      entrada("pe-cafe-1"),
+      entrada("pe-cafe-2", { entryDate: "2026-11-20", unitCostCents: 32000 }),
+      entrada("pe-negra", { variantId: "v-negra", variantColor: "Negra", quantity: 4 }),
+    ];
+    state.pointOperations = [COBRO, CORTE_DETALLE];
+  }
+
+  function abrirCortes() {
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    while (screen.queryByRole("button", { name: /Cargar más/ })) {
+      fireEvent.click(screen.getByRole("button", { name: /Cargar más/ }));
+    }
+  }
+  const filas = () => screen.queryAllByRole("button", { name: "Ver detalle del corte" }).length;
+  const cifra = (scope: HTMLElement, etiqueta: string) => within(scope).getByText(etiqueta).closest("div")?.textContent ?? "";
+
+  it("detalle por pieza y por lote: bruto, comisión, neto, costo, bajas y los cobros guardados", () => {
+    withDetalle();
+    abrirCortes();
+    // La fila ya resume piezas, venta y comisión antes de abrir el detalle.
+    const fila = document.getElementById("cut-row-corte_detalle") as HTMLElement;
+    expect(within(fila).getByText("3 piezas + 1 de baja")).toBeInTheDocument();
+    const rowCells = within(fila).getAllByRole("cell").map((celda) => celda.textContent ?? "");
+    expect(rowCells).toHaveLength(7);
+    expect(rowCells[0]).toContain("26 nov 2026");
+    expect(rowCells[1]).toBe("cobrado");
+    expect(rowCells[2]).toContain("3 piezas + 1 de baja");
+    expect(rowCells[3]).toBe("Venta $2,040.00");
+    expect(rowCells[4]).toBe("Comisión $408.00");
+    expect(rowCells[5]).toBe("neto $1,632.00");
+    expect(rowCells[6]).toBe("Ver detalle del corte");
+    fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
+
+    const detalle = screen.getByRole("dialog", { name: "Detalle del corte" });
+    expect(within(detalle).getByText(/26 nov\.?\s*2026 · cobrado/)).toBeInTheDocument();
+    expect(within(detalle).getByText(/Observaciones:/)).toBeInTheDocument();
+    expect(within(detalle).getByText("Revisión de exhibidor")).toBeInTheDocument();
+    expect(within(detalle).getByText("Cartera de piel · Café")).toBeInTheDocument();
+    expect(within(detalle).getByText("3 piezas × $680.00 = $2,040.00")).toBeInTheDocument();
+    // Cada lote (entrega) con su fecha y su costo por pieza.
+    expect(within(detalle).getByText(/^2 de la entrega del 12 nov\.?\s*2026 · \$300\.00 por pieza$/)).toBeInTheDocument();
+    expect(within(detalle).getByText(/^1 de la entrega del 20 nov\.?\s*2026 · \$320\.00 por pieza$/)).toBeInTheDocument();
+    expect(within(detalle).getByText("Baja · Cartera de piel · Negra · 1 pieza · Rayada en mostrador")).toBeInTheDocument();
+    expect(within(detalle).getByText(/^1 de la entrega del 12 nov\.?\s*2026 · \$300\.00 por pieza$/)).toBeInTheDocument();
+    // Los importes guardados: el neto se explica desde el bruto, la comisión y el costo.
+    expect(cifra(detalle, "Venta bruta")).toContain("$2,040.00");
+    expect(cifra(detalle, "Comisión (20%)")).toContain("$408.00");
+    expect(cifra(detalle, "Neto para Olivia")).toContain("$1,632.00");
+    expect(cifra(detalle, "Costo de mercancía vendida")).toContain("$920.00");
+    expect(cifra(detalle, "Ganancia después de comisión")).toContain("$712.00");
+    expect(cifra(detalle, "Costo de las bajas")).toContain("$300.00");
+    expect(cifra(detalle, "Resultado después de bajas")).toContain("$412.00");
+    // Los cobros guardados del corte.
+    expect(within(detalle).getByText("Cobros registrados")).toBeInTheDocument();
+    expect(within(detalle).getByText(/^3 dic\.?\s*2026 · Efectivo · \$1,632\.00$/)).toBeInTheDocument();
+    // La comisión se lee con la tasa histórica del corte, no con la sugerencia del punto.
+    expect(within(detalle).queryByText(/Sin cobros registrados/)).toBeNull();
+  });
+
+  it("un corte archivado conserva visible la observación de su registro original", () => {
+    withDetalle();
+    state.pointOperations = [{ ...CORTE_DETALLE, status: "anulado" }];
+    abrirCortes();
+    fireEvent.click(screen.getByLabelText("Mostrar anulados y reemplazados"));
+    fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
+    const detalle = screen.getByRole("dialog", { name: "Detalle del corte" });
+    expect(within(detalle).getByText("Revisión de exhibidor")).toBeInTheDocument();
+  });
+
+  it("sin cobros lo dice; un costo pendiente se nombra y nunca se inventa", () => {
+    withDetalle();
+    state.pointOperations = [{
+      ...CORTE_DETALLE, id: "corte_pendiente", status: "pendiente_de_cobro", commissionRate: 0.58, commissionRateDecimal: "0.58",
+      writeOffs: [], writeOffAllocations: [],
+      totals: { ...CORTE_DETALLE.totals, commissionCents: 118320, netCents: 85680, soldCostCents: null, pendingCostUnits: 1, writeOffCostCents: 0, resultCents: null },
+    }];
+    state.pointEntries[1] = entrada("pe-cafe-2", { entryDate: "2026-11-20", unitCostCents: undefined });
+    abrirCortes();
+    fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
+    const detalle = screen.getByRole("dialog", { name: "Detalle del corte" });
+    expect(within(detalle).getByText(/^1 de la entrega del 20 nov\.?\s*2026 · Costo pendiente$/)).toBeInTheDocument();
+    // El lote sin costo, la mercancía vendida y la ganancia lo dicen; nada se inventa.
+    expect(within(detalle).getAllByText("Costo pendiente")).toHaveLength(2);
+    expect(cifra(detalle, "Costo de mercancía vendida")).toBe("Costo de mercancía vendidaCosto pendiente");
+    expect(cifra(detalle, "Ganancia después de comisión")).toBe("Ganancia después de comisiónCosto pendiente");
+    expect(cifra(detalle, "Comisión (58%)")).toContain("$1,183.20");
+    expect(cifra(detalle, "Neto para Olivia")).toContain("$856.80");
+    expect(within(detalle).getByText("Sin cobros registrados.")).toBeInTheDocument();
+    // Sin bajas, su costo y su resultado no ocupan lugar.
+    expect(within(detalle).queryByText("Costo de las bajas")).toBeNull();
+    expect(within(detalle).queryByText("Resultado después de bajas")).toBeNull();
+  });
+
+  it("anulados y reemplazados quedan ocultos por defecto; «Mostrar anulados y reemplazados» los trae", () => {
+    withDetalle();
+    state.pointOperations = [
+      COBRO, CORTE_DETALLE,
+      { ...CORTE_DETALLE, id: "corte_anulado", status: "anulado", effectiveDate: "2026-11-20", confirmedAt: "2026-11-20T12:00:00.000Z", lines: [], writeOffs: [], saleAllocations: [], writeOffAllocations: [] },
+      { ...CORTE_DETALLE, id: "corte_reemplazado", status: "anulado", replacedByCorteId: "corte_nuevo", effectiveDate: "2026-11-27", confirmedAt: "2026-11-27T12:00:00.000Z" },
+      { ...CORTE_DETALLE, id: "corte_nuevo", replacesCorteId: "corte_reemplazado", status: "pendiente_de_cobro", effectiveDate: "2026-11-27", confirmedAt: "2026-11-28T12:00:00.000Z" },
+    ];
+    abrirCortes();
+    expect(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" })).not.toBeChecked();
+    expect(filas()).toBe(2);
+    expect(screen.queryByText("anulado")).toBeNull();
+    expect(screen.queryByText("corregido")).toBeNull();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" }));
+    expect(filas()).toBe(4);
+    expect(screen.getByText("anulado")).toBeInTheDocument();
+    expect(screen.getByText("corregido")).toBeInTheDocument();
+    // Un corte anulado conserva consultable el motivo de su corrección.
+    expect(screen.getAllByText(/Este corte ya está anulado\./)).toHaveLength(2);
+  });
+
+  it("el filtro de anulados no viaja a otra ficha por el historial", async () => {
+    withDetalle();
+    state.points.push({ id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina plaza", active: true, createdAt: NOW, updatedAt: NOW });
+    state.pointOperations.push({ ...CORTE_DETALLE, id: "corte_anulado", status: "anulado", lines: [], writeOffs: [], saleAllocations: [], writeOffAllocations: [] });
+    abrirCortes();
+    expect(filas()).toBe(1);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" }));
+    expect(filas()).toBe(2);
+
+    window.history.back();
+    fireEvent.click(await screen.findByRole("button", { name: /Vitrina plaza/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    // La otra ficha, sin cortes, no hereda el filtro.
+    expect(screen.getByText("Todavía no hay cortes")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Mostrar anulados y reemplazados" })).toBeNull();
+    // Al volver, los anulados vuelven a estar ocultos.
+    window.history.back();
+    fireEvent.click(await screen.findByRole("button", { name: /Mostrador centro/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    while (screen.queryByRole("button", { name: /Cargar más/ })) fireEvent.click(screen.getByRole("button", { name: /Cargar más/ }));
+    expect(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" })).not.toBeChecked();
+    expect(filas()).toBe(1);
+  });
+
+  it("historial por periodo: el selector acota y nombra el mes; sin cortes a la vista lo dice", () => {
+    withDetalle();
+    state.pointOperations = [
+      { ...CORTE_DETALLE, id: "corte_oct", status: "cobrado", effectiveDate: "2026-10-30", confirmedAt: "2026-10-30T12:00:00.000Z" },
+      { ...CORTE_DETALLE, id: "corte_nov", status: "anulado", effectiveDate: "2026-11-26", confirmedAt: "2026-11-26T12:00:00.000Z" },
+      { ...CORTE_DETALLE, id: "corte_dic", status: "pendiente_de_cobro", effectiveDate: "2026-12-05", confirmedAt: "2026-12-05T12:00:00.000Z" },
+    ];
+    abrirCortes();
+    const selector = screen.getByLabelText("Periodo");
+    expect(selector).toHaveValue("");
+    expect(within(selector).getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Todos los periodos", "diciembre 2026", "noviembre 2026", "octubre 2026",
+    ]);
+    // Sin filtro: octubre y diciembre (noviembre sólo tiene un anulado, oculto).
+    expect(filas()).toBe(2);
+
+    fireEvent.change(selector, { target: { value: "2026-10" } });
+    expect(filas()).toBe(1);
+    const octubre = document.getElementById("cut-row-corte_oct") as HTMLElement;
+    expect(within(octubre).getByText(/30 oct\.?\s*2026/)).toBeInTheDocument();
+    expect(within(octubre).getByText("cobrado")).toBeInTheDocument();
+    expect(screen.queryByText(/5 dic\.?\s*2026/)).toBeNull();
+
+    // Un periodo cuyos cortes están ocultos dice por qué no hay nada.
+    fireEvent.change(selector, { target: { value: "2026-11" } });
+    expect(filas()).toBe(0);
+    expect(screen.getByText("No hay cortes con este filtro.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" }));
+    expect(screen.queryByText("No hay cortes con este filtro.")).toBeNull();
+    expect(filas()).toBe(1);
+    fireEvent.change(selector, { target: { value: "" } });
+    expect(filas()).toBe(3);
+  });
+});
+
+// #599 — UX-01 (revisión UX con volumen): la tarea frecuente es «cobrar lo que
+// sigue pendiente». Con 36 cortes en un mes y cuatro por cobrar, la operadora
+// tenía que recorrer el historial entero y leer 32 veces la misma explicación.
+// Una fila = un solo DOM que se recompone por CSS (la medición a 390 y 1280 px
+// vive en el recorrido real con volumen; aquí se fija el comportamiento).
+describe("#599 UX-01: llegar a los cortes por cobrar sin recorrer el historial", () => {
+  const PUNTO = { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW };
+  const PENDING_DAYS = ["01", "08", "16", "26"];
+  const corte = (id: string, month: string, day: string, status: "cobrado" | "pendiente_de_cobro" | "anulado", at = "12:00:00.000Z") => ({
+    id, storeId: "store_olivia", pointId: PUNTO.id, kind: "corte" as const, status, effectiveDate: `2026-${month}-${day}`,
+    commissionRate: 0.58, commissionRateDecimal: "0.58", confirmedBy: "u1", confirmedAt: `2026-${month}-${day}T${at}`,
+    lines: [{ productId: "p1", markedPriceCents: 2500, soldQty: 1 }], writeOffs: [], saleAllocations: [], writeOffAllocations: [],
+    totals: { grossSaleCents: 2500, commissionCents: 1450, netCents: 1050, soldCostCents: 1000, pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 50, remainingUnits: 0 },
+  });
+
+  /** Noviembre 2026: 36 cortes (32 cobrados, 4 por cobrar) y un anulado oculto.
+   *  Octubre: uno cobrado y uno por cobrar. Diciembre: uno cobrado. */
+  function conVolumen() {
+    state.points = [PUNTO];
+    state.pointEntries = [
+      { id: "pe1", storeId: "store_olivia", pointId: PUNTO.id, productId: "p1", productName: "Anillo de latón", entryDate: "2026-10-01",
+        quantity: 40, consumedQty: 40, markedPriceCents: 2500, unitCostCents: 1000, createdAt: NOW, updatedAt: NOW } as PointEntry,
+    ];
+    const dias = Array.from({ length: 28 }, (_, index) => String(index + 1).padStart(2, "0"));
+    state.pointOperations = [
+      ...dias.map((day) => corte(`corte_${day}`, "11", day, PENDING_DAYS.includes(day) ? "pendiente_de_cobro" : "cobrado")),
+      ...dias.slice(0, 8).map((day) => corte(`corte_tarde_${day}`, "11", day, "cobrado", "18:00:00.000Z")),
+      corte("corte_anulado", "11", "20", "anulado"),
+      corte("corte_octubre", "10", "30", "cobrado"),
+      corte("corte_octubre_pendiente", "10", "31", "pendiente_de_cobro"),
+      corte("corte_diciembre", "12", "01", "cobrado"),
+    ];
+  }
+
+  function abrirCortes() {
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    while (screen.queryByRole("button", { name: /Cargar más/ })) fireEvent.click(screen.getByRole("button", { name: /Cargar más/ }));
+  }
+  const filas = () => screen.queryAllByRole("button", { name: "Ver detalle del corte" }).length;
+  const cobros = () => screen.queryAllByRole("button", { name: "Registrar cobro" });
+  const porCobrar = () => screen.getByRole("button", { name: /^Por cobrar/ });
+  const periodo = () => screen.getByLabelText("Periodo");
+  const idsVisibles = () => [...document.querySelectorAll("tbody tr[id^='cut-row-']")].map((row) => row.id.replace(/^cut-row-/, ""));
+  const elegirPeriodo = (value: string) => {
+    fireEvent.change(periodo(), { target: { value } });
+    while (screen.queryByRole("button", { name: /Cargar más/ })) fireEvent.click(screen.getByRole("button", { name: /Cargar más/ }));
+  };
+
+  it("«Por cobrar» deja sólo los pendientes, dice cuántos son y conserva el periodo elegido", () => {
+    conVolumen();
+    abrirCortes();
+    // Todos los periodos: 36 de noviembre + 2 de octubre + 1 de diciembre (el anulado, oculto).
+    expect(filas()).toBe(39);
+    expect(porCobrar()).toHaveTextContent("Por cobrar (5)");
+    expect(porCobrar()).toHaveAttribute("aria-pressed", "false");
+    expect(cobros()).toHaveLength(5);
+
+    elegirPeriodo("2026-11");
+    expect(filas()).toBe(36);
+    expect(cobros()).toHaveLength(4);
+    // La cuenta sigue al periodo: en noviembre quedan cuatro.
+    expect(porCobrar()).toHaveTextContent("Por cobrar (4)");
+
+    fireEvent.click(porCobrar());
+    expect(filas()).toBe(4);
+    expect(cobros()).toHaveLength(4);
+    // El periodo elegido se conserva.
+    expect(periodo()).toHaveValue("2026-11");
+    expect(porCobrar()).toHaveAttribute("aria-pressed", "true");
+    expect(idsVisibles()).toEqual(["corte_26", "corte_16", "corte_08", "corte_01"]);
+
+    // Otra pulsación vuelve a todos los del periodo.
+    fireEvent.click(porCobrar());
+    expect(filas()).toBe(36);
+    expect(porCobrar()).toHaveAttribute("aria-pressed", "false");
+    expect(periodo()).toHaveValue("2026-11");
+
+    // El pendiente de otro mes aparece cuando el periodo lo incluye.
+    elegirPeriodo("2026-10");
+    expect(filas()).toBe(2);
+    expect(porCobrar()).toHaveTextContent("Por cobrar (1)");
+    fireEvent.click(porCobrar());
+    expect(idsVisibles()).toEqual(["corte_octubre_pendiente"]);
+  });
+
+  it("anulados y reemplazados siguen ocultos con «Por cobrar», también con la casilla de anulados", () => {
+    conVolumen();
+    abrirCortes();
+    elegirPeriodo("2026-11");
+    fireEvent.click(porCobrar());
+    expect(idsVisibles()).toEqual(["corte_26", "corte_16", "corte_08", "corte_01"]);
+    expect(screen.queryByText("anulado")).toBeNull();
+    expect(screen.queryByText("corregido")).toBeNull();
+    expect(screen.queryByText(/Este corte ya está anulado/)).toBeNull();
+    // La casilla de anulados no fabrica pendientes ni cuela el anulado.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" }));
+    expect(idsVisibles()).toEqual(["corte_26", "corte_16", "corte_08", "corte_01"]);
+    expect(screen.queryByText(/Este corte ya está anulado/)).toBeNull();
+  });
+
+  it("un periodo sin nada por cobrar lo dice; al quitar «Por cobrar» vuelve su historial", () => {
+    conVolumen();
+    abrirCortes();
+    elegirPeriodo("2026-12");
+    expect(filas()).toBe(1);
+    expect(porCobrar()).toHaveTextContent("Por cobrar (0)");
+    fireEvent.click(porCobrar());
+    expect(filas()).toBe(0);
+    expect(screen.getByText("No hay cortes por cobrar en este periodo.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" }));
+    expect(screen.getByText("No hay cortes por cobrar en este periodo.")).toBeInTheDocument();
+    fireEvent.click(porCobrar());
+    expect(filas()).toBe(1);
+    expect(screen.queryByText(/No hay cortes por cobrar/)).toBeNull();
+    // «Todos los periodos» con «Por cobrar»: los cinco pendientes del punto.
+    elegirPeriodo("");
+    fireEvent.click(porCobrar());
+    expect(filas()).toBe(5);
+  });
+
+  it("volver del detalle conserva «Por cobrar», el periodo y la misma lista (cerrar y Escape)", async () => {
+    conVolumen();
+    abrirCortes();
+    elegirPeriodo("2026-11");
+    fireEvent.click(porCobrar());
+    const antes = idsVisibles();
+    expect(antes).toEqual(["corte_26", "corte_16", "corte_08", "corte_01"]);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Ver detalle del corte" })[3]);
+    const detalle = screen.getByRole("dialog", { name: "Detalle del corte" });
+    expect(within(detalle).getByText(/1 nov\.?\s*2026 · por cobrar/)).toBeInTheDocument();
+    fireEvent.click(within(detalle).getByRole("button", { name: "Cerrar" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(porCobrar()).toHaveAttribute("aria-pressed", "true");
+    expect(periodo()).toHaveValue("2026-11");
+    expect(idsVisibles()).toEqual(antes);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Ver detalle del corte" })[0]);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(porCobrar()).toHaveAttribute("aria-pressed", "true");
+    expect(periodo()).toHaveValue("2026-11");
+    expect(idsVisibles()).toEqual(antes);
+    expect(filas()).toBe(4);
+  });
+
+  it("las filas cobradas no repiten «ya tiene su cobro registrado»: lo dice su estado y no ofrecen cobrar", () => {
+    conVolumen();
+    abrirCortes();
+    elegirPeriodo("2026-11");
+    expect(filas()).toBe(36);
+    // 32 filas cobradas: ni una sola explicación repetida.
+    expect(screen.queryByText(/cobro registrado/i)).toBeNull();
+    expect(screen.getAllByText("cobrado")).toHaveLength(32);
+    // Sólo las cuatro pendientes ofrecen el cobro, y son justamente esas.
+    expect(cobros()).toHaveLength(4);
+    for (const boton of cobros()) {
+      const fila = boton.closest("tr");
+      expect(fila?.textContent).toContain("por cobrar");
+      expect(fila?.textContent).not.toContain("cobrado");
+    }
+    for (const fila of screen.getAllByText("cobrado")) {
+      const row = fila.closest("tr") as HTMLElement;
+      expect(within(row).queryByRole("button", { name: "Registrar cobro" })).toBeNull();
+      expect(row.textContent).not.toMatch(/cobro registrado/i);
+      // Ni corregir ni anular: un corte cobrado no se reescribe, y no hace falta decirlo en cada fila.
+      expect(within(row).queryByRole("button", { name: "Corregir corte" })).toBeNull();
+    }
+  });
+
+  it("una fila: fecha, estado, piezas, venta, comisión, neto y acciones en celdas propias, bajo encabezados de columna", () => {
+    conVolumen();
+    abrirCortes();
+    elegirPeriodo("2026-11");
+    const tabla = screen.getByRole("table", { name: "Cortes del punto" });
+    expect(within(tabla).getAllByRole("columnheader").map((celda) => celda.textContent)).toEqual([
+      "Fecha", "Estado", "Piezas", "Venta", "Comisión", "Neto", "Acciones",
+    ]);
+    const pendiente = within(document.getElementById("cut-row-corte_26") as HTMLElement);
+    expect(pendiente.getAllByRole("cell").map((celda) => celda.textContent)).toEqual([
+      expect.stringContaining("26 nov 2026"), "por cobrar", "1 pieza · 1 Perfume Chanel Chance 100 ml", "Venta $25.00", "Comisión $14.50", "neto $10.50",
+      "Registrar cobroVer detalle del corteCorregir corte (sólo reducir)Anular corte",
+    ]);
+    const cobrada = within(document.getElementById("cut-row-corte_27") as HTMLElement);
+    expect(cobrada.getAllByRole("cell").map((celda) => celda.textContent)).toEqual([
+      expect.stringContaining("27 nov 2026"), "cobrado", "1 pieza · 1 Perfume Chanel Chance 100 ml", "Venta $25.00", "Comisión $14.50", "neto $10.50", "Ver detalle del corte",
+    ]);
+  });
+
+  it("el motivo de un corte anulado sí queda consultable cuando se pide ver los anulados", () => {
+    conVolumen();
+    state.pointOperations.push({
+      id: "corr_anulado", storeId: "store_olivia", pointId: PUNTO.id, kind: "correccion", intentionId: "i", corteId: "corte_anulado",
+      newCorteId: "corte_otro", motive: "Estaba duplicado", confirmedBy: "u1", confirmedAt: "2026-11-20T13:00:00.000Z",
+    } as PointOperation);
+    abrirCortes();
+    elegirPeriodo("2026-11");
+    expect(screen.queryByText(/Este corte ya está anulado/)).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mostrar anulados y reemplazados" }));
+    expect(screen.getByText("Este corte ya está anulado. Motivo: Estaba duplicado")).toBeInTheDocument();
+  });
+
+  it("un corte por cobrar de un mes con cierre autorizado conserva su cobro y explica una vez por qué no se corrige", async () => {
+    conVolumen();
+    mocks.closes = [{ period: "2026-10" }];
+    abrirCortes();
+    elegirPeriodo("2026-10");
+    expect(filas()).toBe(2);
+    // Octubre cerrado: no se corrige ni se anula, pero sí se cobra.
+    await screen.findByText(/cierre autorizado/i);
+    expect(screen.queryByRole("button", { name: "Corregir corte" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Anular corte" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeInTheDocument();
+    // La explicación del cierre va una sola vez, en la fila por cobrar; la cobrada no la repite.
+    expect(screen.getAllByText(/cierre autorizado/i)).toHaveLength(1);
+    expect(screen.queryByText(/cobro registrado/i)).toBeNull();
+    fireEvent.click(porCobrar());
+    expect(idsVisibles()).toEqual(["corte_octubre_pendiente"]);
+    // Noviembre sigue abierto: sus pendientes sí se corrigen y se anulan.
+    elegirPeriodo("2026-11");
+    expect(screen.getAllByRole("button", { name: "Anular corte" })).toHaveLength(4);
+  });
+
+  it("«Por cobrar» no viaja a otra ficha por el historial", async () => {
+    conVolumen();
+    state.points.push({ id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina plaza", active: true, createdAt: NOW, updatedAt: NOW });
+    abrirCortes();
+    elegirPeriodo("2026-11");
+    fireEvent.click(porCobrar());
+    expect(filas()).toBe(4);
+
+    window.history.back();
+    fireEvent.click(await screen.findByRole("button", { name: /Vitrina plaza/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    expect(screen.getByText("Todavía no hay cortes")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Por cobrar/ })).toBeNull();
+
+    window.history.back();
+    fireEvent.click(await screen.findByRole("button", { name: /Mostrador centro/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    while (screen.queryByRole("button", { name: /Cargar más/ })) fireEvent.click(screen.getByRole("button", { name: /Cargar más/ }));
+    // La otra ficha no hereda el filtro: al volver, todos los cortes.
+    expect(porCobrar()).toHaveAttribute("aria-pressed", "false");
+    expect(periodo()).toHaveValue("");
+    expect(filas()).toBe(39);
+  });
+});
+
 it("separa el inventario, los cortes y los exhibidores en la ficha", () => {
   state.points = [{ id: "store_olivia__centro", storeId: "store_olivia", name: "Centro", active: true, createdAt: NOW, updatedAt: NOW }];
   mount();
@@ -3253,7 +4285,6 @@ describe("#597/#598: la selección del inventario es la única captura", () => {
     repintar();
     expect(within(dialog).getByRole("alert")).toHaveTextContent("La asignación que revisaste ya no está disponible");
     expect(within(dialog).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
-    expect(mocks.registerPointCut).not.toHaveBeenCalled();
     expect(mocks.registerPointCut).not.toHaveBeenCalled();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Revisar inventario actual" }));
@@ -3993,9 +5024,14 @@ describe("#597: «Vendidas» marca en Cortes cada corte que vendió esa variedad
       status: "pendiente_de_cobro", lines, totals: { netCents: 8000 * lines.reduce((sum, line) => sum + line.soldQty, 0) }, ...extra,
     };
   }
-  const cutRow = (id: string) => document.getElementById(`cut-row-${id}`)!;
-  const caption = (id: string) => within(cutRow(id)).queryByText(/^Vendió \d+ de /);
-  const marked = (id: string) => cutRow(id).classList.contains("ring-terracotta");
+  // #599: the history is a table; a marked cut reads its caption in the row right above it.
+  // (An annulled cut is hidden by default in the history: no row, no mark.)
+  const cutRow = (id: string) => document.getElementById(`cut-row-${id}`);
+  const caption = (id: string) => {
+    const above = cutRow(id)?.previousElementSibling;
+    return above && /^Vendió \d+ de /.test(above.textContent ?? "") ? above : null;
+  };
+  const marked = (id: string) => !!cutRow(id)?.classList.contains("bg-terracotta-soft");
 
   beforeEach(() => {
     state.points = [point];
@@ -4018,7 +5054,7 @@ describe("#597: «Vendidas» marca en Cortes cada corte que vendió esa variedad
     fireEvent.click(screen.getByText("Centro"));
     fireEvent.change(screen.getByLabelText("Ver"), { target: { value: "vendidas" } });
     fireEvent.click(screen.getAllByRole("button", { name: "4 vendidas" })[0]);
-    await waitFor(() => expect(cutRow("corte_reciente")).toHaveFocus());
+    await waitFor(() => expect(cutRow("corte_reciente")!).toHaveFocus());
   }
 
   it("llega con el foco en el último corte y TODOS los que vendieron esa variedad marcados, cada uno con lo que vendió", async () => {
@@ -4039,13 +5075,13 @@ describe("#597: «Vendidas» marca en Cortes cada corte que vendió esa variedad
     expect(marked("corte_anulado")).toBe(false);
     expect(caption("corte_anulado")).toBeNull();
     // The focus stays where it was: the most recent cut that sold the variety.
-    expect(cutRow("corte_reciente")).toHaveFocus();
+    expect(cutRow("corte_reciente")!).toHaveFocus();
   });
 
   it("actuar sobre un corte retira SU marca; salir de la pestaña retira las demás", async () => {
     await seguirElVinculo();
 
-    fireEvent.click(within(cutRow("corte_mixto")).getByRole("button", { name: /Corregir corte/ }));
+    fireEvent.click(within(cutRow("corte_mixto")!).getByRole("button", { name: /Corregir corte/ }));
     expect(marked("corte_mixto")).toBe(false);
     expect(caption("corte_mixto")).toBeNull();
     expect(marked("corte_viejo")).toBe(true);
@@ -4070,7 +5106,7 @@ describe("#597: «Vendidas» marca en Cortes cada corte que vendió esa variedad
 
     fireEvent.click(screen.getByRole("tab", { name: "Inventario" }));
     fireEvent.click(screen.getAllByRole("button", { name: "2 vendidas" })[0]);
-    await waitFor(() => expect(cutRow("corte_otra")).toHaveFocus());
+    await waitFor(() => expect(cutRow("corte_otra")!).toHaveFocus());
     expect(marked("corte_otra")).toBe(true);
     expect(caption("corte_otra")).toHaveTextContent(`Vendió 1 de ${ROSA}`);
     expect(marked("corte_mixto")).toBe(true);
@@ -4082,12 +5118,40 @@ describe("#597: «Vendidas» marca en Cortes cada corte que vendió esa variedad
     }
   });
 
+  it("con «Por cobrar» o un periodo elegidos, el vínculo limpia el filtro y deja visibles los cortes que vendieron la variedad", async () => {
+    // The newest cut that sold Ámbar is paid and the oldest is from another month:
+    // a filter left on (#599) would hide the very cuts the link comes to show.
+    state.pointOperations = [
+      corte("corte_viejo", "2026-10-10", [ambar(2)]),
+      corte("corte_mixto", "2026-11-14", [ambar(1), rosa(1)]),
+      corte("corte_otra", "2026-11-16", [rosa(1)]),
+      corte("corte_reciente", "2026-11-20", [ambar(1)], { status: "cobrado" }),
+    ] as never;
+    mount();
+    fireEvent.click(screen.getByText("Centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    await waitFor(() => expect(cutRow("corte_reciente")!).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /^Por cobrar \(\d+\)$/ }));
+    await waitFor(() => expect(cutRow("corte_reciente")).toBeNull());
+    fireEvent.change(screen.getByLabelText("Periodo"), { target: { value: "2026-11" } });
+    await waitFor(() => expect(cutRow("corte_viejo")).toBeNull());
+
+    fireEvent.click(screen.getByRole("tab", { name: "Inventario" }));
+    fireEvent.change(screen.getByLabelText("Ver"), { target: { value: "vendidas" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "4 vendidas" })[0]);
+    // Every cut that sold the variety is back on screen, marked, with the focus on the newest.
+    await waitFor(() => expect(cutRow("corte_reciente")!).toHaveFocus());
+    for (const id of ["corte_viejo", "corte_mixto", "corte_reciente"]) expect(marked(id)).toBe(true);
+    expect(screen.getByRole("button", { name: /^Por cobrar/ })).toHaveAttribute("aria-pressed", "false");
+    expect((screen.getByLabelText("Periodo") as HTMLSelectElement).value).toBe("");
+  });
+
   it("entrar a Cortes por la pestaña no marca ningún corte", async () => {
     mount();
     fireEvent.click(screen.getByText("Centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(await screen.findByRole("tab", { name: "Cortes", selected: true })).toBeInTheDocument();
-    await waitFor(() => expect(cutRow("corte_reciente")).toBeInTheDocument());
+    await waitFor(() => expect(cutRow("corte_reciente")!).toBeInTheDocument());
     for (const id of ["corte_viejo", "corte_mixto", "corte_otra", "corte_anulado", "corte_reciente"]) {
       expect(marked(id)).toBe(false);
       expect(caption(id)).toBeNull();
@@ -4375,6 +5439,20 @@ describe("#620 r2 — cortes navegables: orden por fecha efectiva, búsqueda y c
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
   }
 
+  it("conserva el total de la colección al mostrar y buscar cortes", () => {
+    withCortes(Array.from({ length: 60 }, (_, index) => corte(
+      `c_count_${index}`,
+      index < 4 ? "2026-11-29" : "2026-11-28",
+      `2026-11-${index < 4 ? "30" : "29"}T${String(index % 24).padStart(2, "0")}:00:00.000Z`,
+    )));
+    mount();
+    openCortes();
+
+    expect(screen.getByText("60 cortes")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Buscar por fecha, pieza o estado"), { target: { value: "29 nov 2026" } });
+    expect(screen.getByText("4 de 60 cortes")).toBeInTheDocument();
+  });
+
   it("la lista ordena por la fecha EFECTIVA que lee la operadora (la más reciente primero), no por la de confirmación", () => {
     // Confirmó PRIMERO el corte efectivo 20-sep y DESPUÉS el del 26-sep: la
     // operadora lee las fechas efectivas y lo reciente va arriba (repro de la
@@ -4385,13 +5463,8 @@ describe("#620 r2 — cortes navegables: orden por fecha efectiva, búsqueda y c
     ]);
     mount();
     openCortes();
-    const rows = screen.getAllByText(/neto/);
-    const text = rows.map((row) => row.textContent ?? "").join("|");
-    const at26 = text.indexOf("26");
-    const at20 = text.indexOf("20 sep");
-    expect(at26).toBeGreaterThanOrEqual(0);
-    expect(at20).toBeGreaterThanOrEqual(0);
-    expect(at26).toBeLessThan(at20);
+    const ids = [...document.querySelectorAll("tbody tr[id^='cut-row-']")].map((row) => row.id);
+    expect(ids).toEqual(["cut-row-c_26", "cut-row-c_20"]);
   });
 
   it("búsqueda por pieza y filtro por estado llevan al corte sin recorrer la lista", () => {

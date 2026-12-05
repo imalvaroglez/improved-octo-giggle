@@ -57,6 +57,7 @@ import { reconcileIncidentMoney, restitutionReleasedCents } from "../../features
 import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOfSale, PointExhibitor, PointOperation } from "../../types";
 import { formatMoneyExact, publicPrice } from "../../lib/money";
 import { tiersForStore, defaultTier } from "../../lib/pricing";
+import { sameCommissionRate, storedCommissionRate, type CommissionFraction } from "../../lib/pointCutCommission";
 
 /** Private writes may succeed before this public projection is denied/fails. */
 import { emptySnapshotFromCacheIsFailure, STARTUP_LOAD_ERROR } from "./startupOutage";
@@ -633,6 +634,50 @@ function pointCloseConflict(): Error {
   const error = new Error("Cambió un corte o cobro de este periodo. Revisa los importes antes de confirmar el cierre.");
   error.name = "PointCloseConflict";
   return error;
+}
+
+
+/** #599: the adapter's own refusal of a commission save — Spanish and
+ * actionable. Anything else that escapes is a Firestore/network failure the
+ * dialog explains with its generic text (their messages arrive in English). */
+export class PointCommissionRefusal extends Error {}
+
+/**
+ * #599: edit the point's SUGGESTED commission. PROSPECTIVE ONLY — the write
+ * touches this one `points` doc; no corte, cobro nor movement is rewritten
+ * (each corte keeps the rate it was registered with). Optimistic on the
+ * commission the operator saw when the dialog opened: if another session
+ * changed it meanwhile, the save is refused instead of overwriting it.
+ * Firestore rules allow a store member to update a point's configuration.
+ * Resolves with the point as saved, so the caller applies it at once.
+ */
+export async function updatePointCommission(
+  point: Pick<PointOfSale, "id" | "storeId" | "commissionRate" | "commissionRateDecimal">,
+  commission: CommissionFraction
+): Promise<PointOfSale> {
+  const { db } = getFirebase();
+  const ref = doc(db, "points", point.id);
+  return runTransaction(db, async (tx) => {
+    const current = await tx.get(ref);
+    if (!current.exists() || current.get("storeId") !== point.storeId) {
+      throw new PointCommissionRefusal("No se encontró este punto. Vuelve a abrirlo para revisar su comisión.");
+    }
+    // #599 (Moderado): the optimistic check compares the EXACT decimal through
+    // the one helper (sameCommissionRate) — "0.580" stored is not a change for
+    // a dialog that opened on "0.58"; another decimal that differs in cents is.
+    if (!sameCommissionRate(
+      storedCommissionRate({ commissionRate: current.get("commissionRate"), commissionRateDecimal: current.get("commissionRateDecimal") }),
+      storedCommissionRate(point))) {
+      throw new PointCommissionRefusal("La comisión del punto cambió. Vuelve a abrir la configuración para revisarla.");
+    }
+    const updatedAt = new Date().toISOString();
+    tx.update(ref, {
+      commissionRate: commission.rate,
+      commissionRateDecimal: commission.decimal,
+      updatedAt,
+    });
+    return { ...(current.data() as Omit<PointOfSale, "id">), id: point.id, commissionRate: commission.rate, commissionRateDecimal: commission.decimal, updatedAt };
+  });
 }
 
 /** #458: authorize the official close — IDEMPOTENT by deterministic doc id:
