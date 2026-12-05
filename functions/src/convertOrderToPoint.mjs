@@ -275,11 +275,39 @@ export const convertOrderToFirstSurtido = onCall(
           if (!variant) {
             throw new HttpsError("failed-precondition", `La línea «${item.productName}» no indica un color existente del diseño.`);
           }
-          if (typeof variant.quantityOnHand === "number" && variant.quantityOnHand < 0) {
+          // #461: a line with a talla must find its EXACT combination — a
+          // deleted talla (or a color that no longer sells by talla) stops
+          // the whole conversion BEFORE any piece moves, naming what to fix.
+          if (item.variantSizeId) {
+            const sizes = Array.isArray(variant.sizes) ? variant.sizes : [];
+            const combination = sizes.find((s) => s?.id === item.variantSizeId);
+            if (!combination) {
+              throw new HttpsError(
+                "failed-precondition",
+                `La línea «${item.productName}» pide la talla ${item.variantSize ?? item.variantSizeId} que ya no existe en este diseño; corrige el pedido antes de convertir.`
+              );
+            }
+            if (typeof combination.quantityOnHand === "number" && combination.quantityOnHand < 0) {
+              throw new HttpsError(
+                "failed-precondition",
+                `La talla ${combination.size} del color ${variant.color} tiene existencias negativas; revisa el inventario antes de convertir.`
+              );
+            }
+          } else if (typeof variant.quantityOnHand === "number" && variant.quantityOnHand < 0) {
             throw new HttpsError("failed-precondition", `El color ${variant.color} tiene existencias negativas; revisa el inventario antes de convertir.`);
           }
         } else if (typeof product.quantityOnHand === "number" && product.quantityOnHand < 0) {
           throw new HttpsError("failed-precondition", `«${item.productName}» tiene existencias negativas; revisa el inventario antes de convertir.`);
+        }
+        // #461 code review: a talla without a color (malformed legacy line on
+        // a plain product) must fail closed here too — the client preview
+        // skips it, so accepting it would diverge entryCount/units from what
+        // the operator approved.
+        if (item.variantSizeId && (variants.length === 0 || !item.variantId)) {
+          throw new HttpsError(
+            "failed-precondition",
+            `La línea «${item.productName}» indica una talla sin un color del diseño; corrige el pedido antes de convertir.`
+          );
         }
       }
 
@@ -307,7 +335,9 @@ export const convertOrderToFirstSurtido = onCall(
         if (quantity <= 0) continue;
         const markedPriceCents = orderAmountCents(Math.max(0, Number(item.unitPrice ?? 0)), 1);
         const rawCost = item.cost === undefined || item.cost === null ? undefined : orderAmountCents(Math.max(0, Number(item.cost)), 1);
-        const key = [item.productId, item.variantId ?? "", markedPriceCents, rawCost ?? "-"].join("|");
+        // #461: the talla travels with the line's exact identity; two
+        // tallas of one color never merge even at the same price.
+        const key = [item.productId, item.variantId ?? "", item.variantSizeId ?? "", markedPriceCents, rawCost ?? "-"].join("|");
         const existing = grouped.get(key);
         if (existing) existing.quantity += quantity;
         else {
@@ -315,8 +345,11 @@ export const convertOrderToFirstSurtido = onCall(
           grouped.set(key, {
             productId: item.productId,
             ...(item.variantId ? { variantId: item.variantId } : {}),
+            ...(item.variantSizeId ? { variantSizeId: item.variantSizeId } : {}),
             productName,
             ...(item.variantColor ? { variantColor: item.variantColor } : {}),
+            ...(item.variantSize ? { variantSize: item.variantSize } : {}),
+            ...(item.variantSizeSku ? { variantSizeSku: item.variantSizeSku } : {}),
             quantity,
             markedPriceCents,
             ...(rawCost !== undefined ? { unitCostCents: rawCost } : {}),

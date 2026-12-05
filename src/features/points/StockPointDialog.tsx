@@ -13,6 +13,7 @@ import { uid } from "../../lib/ids";
 import { formatMoneyExact, parseAmount, sanitizeIntegerInput } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
 import { variantEffectivePrice } from "../../lib/variantPrice";
+import { variantHasSizes } from "../../lib/variants";
 import type { PointOfSale, Product } from "../../types";
 
 /** Cents → pesos for display helpers (whole-peso rounding, cents kept exact). */
@@ -23,8 +24,11 @@ type StockRow = {
   key: string;
   productId: string;
   variantId?: string;
+  /** #461: the exact talla this row moves, when the color sells by talla. */
+  variantSizeId?: string;
   productName: string;
   variantColor?: string;
+  variantSize?: string;
   available: number;
   /** Level price in pesos; undefined = this level has NO price for the row. */
   suggestedPrice?: number;
@@ -42,7 +46,16 @@ type StockLine = {
 };
 
 function rowName(row: StockRow): string {
-  return row.variantColor ? `${row.productName} · ${row.variantColor}` : row.productName;
+  const color = row.variantColor ? ` · ${row.variantColor}` : "";
+  const talla = row.variantSize ? ` · talla ${row.variantSize}` : "";
+  return `${row.productName}${color}${talla}`;
+}
+
+/** In-group row title: color (or product) plus the talla that tells two
+ * rows of the same color apart (#461). */
+function rowTitle(row: StockRow): string {
+  const base = row.variantColor ?? row.productName;
+  return row.variantSize ? `${base} · talla ${row.variantSize}` : base;
 }
 
 // #579 — one line per row, on every row: fixed capture tracks keep Cantidad,
@@ -58,16 +71,60 @@ const ROW_NAME_CELL = "min-w-0 col-span-3 sm:col-span-1";
 function rowsForProduct(product: Product, tierId: string): StockRow[] {
   const variants = product.variants ?? [];
   if (variants.length > 0) {
-    return variants.map((variant) => ({
-      key: `${product.id}|${variant.id}`,
-      productId: product.id,
-      variantId: variant.id,
-      productName: product.name,
-      variantColor: variant.color,
-      available: variant.quantityOnHand ?? 0,
-      suggestedPrice: variantEffectivePrice(variant, tierId, product),
-      costCents: typeof variant.cost === "number" ? Math.round(variant.cost * 100) : undefined,
-    }));
+    // #461: a color that sells by talla offers EACH combination as its own
+    // row (the shelf lives per combination), plus its «sin talla» pieces
+    // when it still has them — never the per-talla sum as one row, which
+    // could move pieces of the wrong talla. Price #467: the color's own map
+    // decides — a color with prices of its own but WITHOUT this level has NO
+    // suggested price (never the design's).
+    const rows: StockRow[] = [];
+    for (const variant of variants) {
+      const suggestedPrice = variantEffectivePrice(variant, tierId, product);
+      const variantCostCents = typeof variant.cost === "number" ? Math.round(variant.cost * 100) : undefined;
+      if (variantHasSizes(variant)) {
+        for (const size of variant.sizes ?? []) {
+          const available = typeof size.quantityOnHand === "number" ? size.quantityOnHand : 0;
+          rows.push({
+            key: `${product.id}|${variant.id}|${size.id}`,
+            productId: product.id,
+            variantId: variant.id,
+            variantSizeId: size.id,
+            productName: product.name,
+            variantColor: variant.color,
+            variantSize: size.size,
+            available,
+            suggestedPrice,
+            costCents: size.cost !== undefined ? Math.round(size.cost * 100) : variantCostCents,
+          });
+        }
+        const loose = variant.quantityOnHand ?? 0;
+        if (loose > 0) {
+          rows.push({
+            key: `${product.id}|${variant.id}|`,
+            productId: product.id,
+            variantId: variant.id,
+            productName: product.name,
+            variantColor: variant.color,
+            variantSize: "suelta (sin talla)",
+            available: loose,
+            suggestedPrice,
+            costCents: variantCostCents,
+          });
+        }
+      } else {
+        rows.push({
+          key: `${product.id}|${variant.id}|`,
+          productId: product.id,
+          variantId: variant.id,
+          productName: product.name,
+          variantColor: variant.color,
+          available: variant.quantityOnHand ?? 0,
+          suggestedPrice,
+          costCents: variantCostCents,
+        });
+      }
+    }
+    return rows;
   }
   const suggested = product.prices?.[tierId];
   return [
@@ -234,7 +291,7 @@ export function StockPointDialog({
     // Validate the WHOLE batch first: one bad row holds the confirmation and
     // the callable receives zero calls — never a partial surtido.
     const errors: Record<string, string> = {};
-    const payload: Array<{ productId: string; variantId?: string; qty: number; markedPriceCents: number }> = [];
+    const payload: Array<{ productId: string; variantId?: string; variantSizeId?: string; qty: number; markedPriceCents: number }> = [];
     for (const line of lines) {
       const qty = qtyNumberOf(line.qty);
       const cents = priceCentsOf(line.price);
@@ -254,6 +311,7 @@ export function StockPointDialog({
       payload.push({
         productId: line.row.productId,
         ...(line.row.variantId ? { variantId: line.row.variantId } : {}),
+        ...(line.row.variantSizeId ? { variantSizeId: line.row.variantSizeId } : {}),
         qty,
         markedPriceCents: cents,
       });
@@ -341,7 +399,7 @@ export function StockPointDialog({
                         <div key={row.key} className={`${ROW_GRID} border-b border-rule pb-2 last:border-0`}>
                           <div className={ROW_NAME_CELL}>
                             <p className="text-sm font-medium text-on-surface">
-                              {row.variantColor ?? row.productName}
+                              {rowTitle(row)}
                             </p>
                             <p className="text-xs text-on-surface-soft">
                               {out ? "Sin existencias" : `${row.available} en almacén`} ·{" "}

@@ -27,7 +27,11 @@ const STOCK_LEGENDS: Record<PublicStockSignal, string | null> = {
 const ESTIMATE_NOTICE =
   "Los precios son estimados. Por WhatsApp confirmamos tu beneficio, disponibilidad, total y entrega. Envío no incluido. Tu selección no reserva las piezas.";
 
-type PublicPricedProduct = { price?: number; prices?: Record<string, number> };
+type PublicPricedProduct = {
+  price?: number;
+  prices?: Record<string, number>;
+  variants?: { prices?: Record<string, number> }[];
+};
 
 function tierRequirement(tier: PublicPriceTier): string | null {
   const parts: string[] = [];
@@ -91,22 +95,27 @@ export function PublicTierPrices({
   product: PublicPricedProduct;
   mode?: "card" | "detail" | "summary";
 }) {
+  const priceMaps = product.variants?.length
+    ? product.variants.map((variant) => variant.prices ?? product.prices)
+    : [product.prices];
   const tiers = [...(store.priceTiers ?? [])]
     .sort((a, b) => a.order - b.order)
-    .filter((tier) => typeof product.prices?.[tier.id] === "number" && Number.isFinite(product.prices[tier.id]));
+    .filter((tier) => priceMaps.some((prices) => typeof prices?.[tier.id] === "number" && Number.isFinite(prices[tier.id])));
 
   // The grid shows one informative price; qualification remains in the detail/bag.
   if (mode === "summary") {
-    const amounts = tiers.map((tier) => product.prices?.[tier.id]).filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+    const amounts = priceMaps.flatMap((prices) => tiers.map((tier) => prices?.[tier.id]))
+      .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
     const amount = amounts.length > 0 ? Math.min(...amounts) : publicPrice(product, store.defaultTierId ?? undefined);
     if (amount == null || !Number.isFinite(amount)) return <p className="olv-product-price">Consultar precio</p>;
-    const unrestricted = tiers.some((tier) => product.prices?.[tier.id] === amount && !tierRequirement(tier));
+    const unrestricted = tiers.some((tier) => priceMaps.some((prices) => prices?.[tier.id] === amount) && !tierRequirement(tier));
     const varies = amounts.some((value) => value !== amount) || (amounts.length > 0 && !unrestricted);
     return <p className="olv-product-price">{varies ? "Desde " : ""}{formatMoney(amount)}</p>;
   }
 
   if (tiers.length === 0 || (tiers.length === 1 && mode === "card")) {
-    const amount = publicPrice(product, store.defaultTierId ?? undefined);
+    const amount = priceMaps.map((prices) => prices?.[store.defaultTierId ?? ""])
+      .find((value): value is number => typeof value === "number") ?? publicPrice(product, store.defaultTierId ?? undefined);
     return (
       <p className={`olv-price-single ${mode === "detail" ? "text-2xl" : "text-xl"} font-semibold text-(--olv-accent,var(--terracotta)) mt-2`}>
         {amount == null || !Number.isFinite(amount) ? "Consultar precio" : formatMoney(amount)}
@@ -116,8 +125,8 @@ export function PublicTierPrices({
 
   const base = tiers[0];
   const aspirational = tiers[tiers.length - 1];
-  const basePrice = product.prices?.[base.id];
-  const aspirationalPrice = product.prices?.[aspirational.id];
+  const basePrice = priceMaps.map((prices) => prices?.[base.id]).find((value): value is number => typeof value === "number");
+  const aspirationalPrice = priceMaps.map((prices) => prices?.[aspirational.id]).find((value): value is number => typeof value === "number");
   const savings = typeof basePrice === "number" && typeof aspirationalPrice === "number" && basePrice > aspirationalPrice
     ? basePrice - aspirationalPrice
     : null;
@@ -291,13 +300,19 @@ export function CartDrawer({
   const shown = visibleSlugs ? pruneCartLines(lines, visibleSlugs) : lines;
   const [customerName, setCustomerName] = useState(() => loadCartName(store.slug));
 
+  // #461: a retired exact selection (color or combination) cannot be ordered —
+  // it stays visible with a "choose again" note, out of the estimate and the
+  // WhatsApp message. No silent substitution, no silent drop.
+  const orderable = shown.filter((l) => !l.missingOption);
+  const breakdownBySlug = new Map(orderable.map((l, index) => [l.productSlug, index]));
+
   const tiers: PublicPriceTier[] = store.priceTiers ?? [];
-  const qtyLines: CartQtyLine[] = shown.map((l) => ({ qty: l.qty, unitPrices: l.unitPrices ?? {} }));
+  const qtyLines: CartQtyLine[] = orderable.map((l) => ({ qty: l.qty, unitPrices: l.unitPrices ?? {} }));
   // One estimate drives the drawer lines, summary and WhatsApp message.
   const request = cartRequestSummary(tiers, qtyLines);
   const pricing = calculateOrderPricing(tiers, qtyLines);
 
-  const orderLines: CartOrderLine[] = shown.map((l) => ({
+  const orderLines: CartOrderLine[] = orderable.map((l) => ({
     name: l.name,
     qty: l.qty,
     inquire: l.inquire || signalBySlug?.[l.productSlug] === "agotado",
@@ -314,11 +329,27 @@ export function CartDrawer({
       ) : (
         <div className="olv-cart-layout grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_minmax(20rem,0.85fr)] md:items-start">
           <ul className="min-w-0 divide-y divide-(--olv-rule,var(--rule)) md:pr-2">
-            {shown.map((l, index) => {
+            {shown.map((l) => {
+              if (l.missingOption) {
+                return (
+                  <li key={l.productSlug} className="olv-cart-line flex gap-3 py-3">
+                    <ProductImage src={l.image} alt={l.name} size="thumb" natural />
+                    <div className="flex-1 min-w-0">
+                      <p className="font-semibold text-(--olv-ink,var(--ink)) wrap-break-word">{l.name}</p>
+                      <p className="text-xs text-(--olv-ink-soft,var(--ink-soft)) mt-1">
+                        Esta combinación ya no está disponible. Vuelve a elegirla en el catálogo para pedirla.
+                      </p>
+                      <Button size="sm" variant="secondary" className="mt-2" onClick={() => onSetQty(l.productSlug, 0)}>
+                        Quitar
+                      </Button>
+                    </div>
+                  </li>
+                );
+              }
               const signal = signalBySlug?.[l.productSlug];
               const legend = signal ? STOCK_LEGENDS[signal] : null;
               // Lines and the summary share one active price derivation.
-              const linePricing = request?.lineBreakdown[index];
+              const linePricing = request?.lineBreakdown[breakdownBySlug.get(l.productSlug) ?? -1];
               const unitPrice = linePricing?.unitPrice ?? l.unitPrice;
               const lineSubtotal = linePricing?.subtotal ?? (typeof unitPrice === "number" ? unitPrice * l.qty : undefined);
               return (
@@ -446,15 +477,18 @@ export function CartDrawer({
             />
             {/* 1.13.1: ONE semantic control — a single link styled as the
                 primary action. No nested button inside the anchor (invalid
-                HTML, two Tab stops for one action). */}
-            <a
-              href={buildCartOrderUrl(store, store.slug, orderLines, undefined, customerName, request)}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex w-full items-center justify-center rounded-xl px-5 py-3.5 text-base font-semibold tracking-tight shadow-xs transition-all active:translate-y-px active:scale-[0.98] bg-(--olv-accent,var(--terracotta)) text-on-accent hover:opacity-90"
-            >
-              Enviar solicitud por WhatsApp
-            </a>
+                HTML, two Tab stops for one action). #461: nothing to send
+                while every line is a retired selection asking to re-choose. */}
+            {orderable.length > 0 && (
+              <a
+                href={buildCartOrderUrl(store, store.slug, orderLines, undefined, customerName, request)}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex w-full items-center justify-center rounded-xl px-5 py-3.5 text-base font-semibold tracking-tight shadow-xs transition-all active:translate-y-px active:scale-[0.98] bg-(--olv-accent,var(--terracotta)) text-on-accent hover:opacity-90"
+              >
+                Enviar solicitud por WhatsApp
+              </a>
+            )}
           </div>
         </div>
       )}

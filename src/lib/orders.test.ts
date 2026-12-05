@@ -213,6 +213,21 @@ describe("migrateOrder conserva la evidencia de entregas (#333)", () => {
     });
     expect(migrated.deliveries).toBeUndefined();
   });
+
+  it("conserva la ficha de origen del renglón de reserva encaminado", () => {
+    const migrated = migrateOrder({
+      id: "converted-order", storeId: "s1", customerId: "c1",
+      items: [{ lineId: "l1", productId: "unified", convertedFromProductId: "old-product", productName: "Pieza", quantity: 2, unitPrice: 100, subtotal: 200 }],
+      deposit: 0, orderStatus: "confirmed", paymentStatus: "unpaid",
+      deliveries: [{
+        id: "delivery-1", orderId: "converted-order", storeId: "s1", deliveredAt: "2026-11-10", recordedAt: "2026-11-10T12:00:00Z", by: "u1",
+        lines: [{ productId: "old-product", variantId: "v1", variantSizeId: "z1", quantity: 1 }],
+      }],
+    });
+
+    expect(migrated.items[0].convertedFromProductId).toBe("old-product");
+    expect(migrated.deliveries?.[0].lines[0]).toMatchObject({ productId: "old-product", variantId: "v1", variantSizeId: "z1" });
+  });
 });
 
 describe("legacyCollectDeposit (#362: Home/card one-tap collect)", () => {

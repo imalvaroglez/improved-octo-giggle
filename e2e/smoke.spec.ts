@@ -619,3 +619,88 @@ test("choose the exact color when adding a line to an existing order (#394)", as
   await expect(page.getByRole("combobox", { name: /^Color\b/ })).toHaveValue("silver");
   await expect(page.getByLabel("Producto", { exact: true }).first()).toHaveValue(baseProduct.name);
 });
+
+test("an order line requires a configured size from its selected color (#695)", async ({ sharedPage: page }, testInfo) => {
+  await page.setViewportSize(testInfo.project.use.viewport ?? { width: 1280, height: 800 });
+  const now = new Date().toISOString();
+  const product = {
+    storeId: "store_santi", name: "Anillo talla #695", sku: "ANILLO-695", category: "jewelry",
+    price: 300, quantityOnHand: 6, status: "published", createdAt: now, updatedAt: now,
+    variants: [
+      {
+        id: "v_gold", color: "Dorado", sku: "ANILLO-D", cost: 100,
+        sizes: [
+          { id: "gold-6", size: "6", sku: "ANILLO-D-6", cost: 100, quantityOnHand: 2, createdAt: now, updatedAt: now },
+          { id: "gold-5", size: "5", sku: "ANILLO-D-5", cost: 100, quantityOnHand: 0, createdAt: now, updatedAt: now },
+        ],
+      },
+      {
+        id: "v_silver", color: "Plateado", sku: "ANILLO-P", cost: 100,
+        sizes: [
+          { id: "silver-8", size: "8", sku: "ANILLO-P-8", cost: 100, quantityOnHand: 3, createdAt: now, updatedAt: now },
+          { id: "silver-6", size: "6", sku: "ANILLO-P-6", cost: 100, quantityOnHand: 1, createdAt: now, updatedAt: now },
+        ],
+      },
+    ],
+  };
+  await writeEmulatorDoc("products", "ring_sizes695", product);
+  const orderId = "order_sizes695_e2e";
+  await writeEmulatorDoc("orders", orderId, {
+    storeId: "store_santi", customerId: "cust_santi_1",
+    items: [{ lineId: "existing", productName: "Pieza anterior", quantity: 1, unitPrice: 50, subtotal: 50 }],
+    deposit: 0, orderStatus: "confirmed", paymentStatus: "unpaid", schemaVersion: 2, createdAt: now, updatedAt: now,
+  });
+
+  await gotoSantiHome(page);
+  await gotoClean(page, `/pedidos/${orderId}`);
+  await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "+ Agregar línea" }).click();
+  const productField = page.getByRole("combobox", { name: "Producto", exact: true }).first();
+  await productField.fill(product.name);
+  const design = page.getByRole("option", { name: /Anillo talla #695.*Dorado.*Plateado/ });
+  await expect(design).toBeVisible();
+  if (testInfo.project.name === "desktop") {
+    if (await design.getAttribute("aria-selected") !== "true") await productField.press("ArrowDown");
+    await expect(design).toHaveAttribute("aria-selected", "true");
+    await productField.press("Enter");
+  } else {
+    await design.click();
+  }
+
+  const color = page.getByRole("combobox", { name: /^Color\b/ }).last();
+  const save = page.getByRole("button", { name: "Guardar pedido", exact: true });
+  await save.focus();
+  await save.press("Enter");
+  await expect(page.getByText(/Elige el color del artículo/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
+
+  await color.selectOption("v_gold");
+  const size = page.getByRole("combobox", { name: /^Talla\b/ }).last();
+  await expect(size.locator("option")).toHaveText([
+    "Elige la talla de este producto", "6 (existencia 2)", "5 — agotada",
+  ]);
+  await color.selectOption("v_silver");
+  await expect(size).toHaveValue("");
+  await expect(size.locator("option")).toHaveText([
+    "Elige la talla de este producto", "8 (existencia 3)", "6 (existencia 1)",
+  ]);
+  await color.selectOption("v_gold");
+  await expect(size).toHaveValue("");
+
+  await save.focus();
+  await save.press("Enter");
+  await expect(page.getByText(/Elige la talla del artículo/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
+
+  await size.selectOption("gold-6");
+  await expect(size).toHaveValue("gold-6");
+  await page.getByRole("button", { name: "Revisar por categoría" }).click();
+  await expect(page.getByText(/Anillo talla #695 · Dorado · 6/)).toBeVisible();
+  await expect(page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).resolves.toBe(true);
+  await save.click();
+  await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
+
+  await gotoClean(page, `/pedidos/${orderId}`);
+  await expect(page.getByRole("combobox", { name: /^Color\b/ }).last()).toHaveValue("v_gold");
+  await expect(page.getByRole("combobox", { name: /^Talla\b/ }).last()).toHaveValue("gold-6");
+});

@@ -2,7 +2,7 @@ import type { Order, PointEntry, Product } from "../types";
 import { orderAmountCents } from "./orderMoney";
 import { orderItems } from "./orders";
 import { pendingDeliveryPieces } from "./deliveries";
-import { isVariantProduct } from "./variants";
+import { findCombination, isVariantProduct } from "./variants";
 
 // #524 — physical points of sale. Pure model + rules for the FIRST surtido
 // (the "Usar como surtido inicial" conversion of a confirmed order and the
@@ -154,7 +154,27 @@ export function orderConversionImpediments(
         lineIssues.push({ lineId: item.lineId, productName, reason: "La línea no indica un color existente del diseño." });
         continue;
       }
-      if (typeof variant.quantityOnHand === "number" && variant.quantityOnHand < 0) {
+      // #461: a line with a talla must find its EXACT combination — a talla
+      // deleted (or a color that no longer sells by talla) is an impediment
+      // naming what to fix, never a silent fusion with another dimension.
+      if (item.variantSizeId) {
+        const combination = findCombination(product, item.variantId!, item.variantSizeId);
+        if (!combination) {
+          lineIssues.push({
+            lineId: item.lineId,
+            productName,
+            reason: `La línea pide la talla ${item.variantSize ?? item.variantSizeId} que ya no existe en este diseño; corrige el pedido antes de convertir.`,
+          });
+          continue;
+        }
+        if (typeof combination.quantityOnHand === "number" && combination.quantityOnHand < 0) {
+          lineIssues.push({
+            lineId: item.lineId,
+            productName,
+            reason: `La talla ${combination.size} del color ${variant.color} tiene existencias negativas; revisa el inventario antes de convertir.`,
+          });
+        }
+      } else if (typeof variant.quantityOnHand === "number" && variant.quantityOnHand < 0) {
         lineIssues.push({
           lineId: item.lineId,
           productName,
@@ -174,10 +194,13 @@ export type FirstSurtidoEntry = Omit<PointEntry, "id" | "storeId" | "pointId" | 
 
 /**
  * Build the point entries a converted order contributes (#524): one entry per
- * product + color + marked price (+ known cost), quantities merged across
- * identical lines. The marked price and the historical cost come from the
- * order line (pesos, order precision) converted to exact cents — nothing is
- * recaptured. A missing line cost stays undefined = pending valuation.
+ * product + color + talla + marked price (+ known cost), quantities merged
+ * across identical lines. The marked price and the historical cost come from
+ * the order line (pesos, order precision) converted to exact cents — nothing
+ * is recaptured. A missing line cost stays undefined = pending valuation.
+ * #461: lines that carry a talla keep its exact identity; two tallas of the
+ * same color NEVER merge, and a talla that no longer exists is skipped here
+ * only because orderConversionImpediments already stopped the conversion.
  */
 export function buildFirstSurtidoFromOrder(order: Order, products: Product[], physicalDate: string): FirstSurtidoEntry[] {
   const byId = new Map(products.map((p) => [p.id, p]));
@@ -187,9 +210,10 @@ export function buildFirstSurtidoFromOrder(order: Order, products: Product[], ph
     const product = byId.get(item.productId);
     if (!product) continue;
     if (isVariantProduct(product) && !product.variants!.some((v) => v.id === item.variantId)) continue;
+    if (item.variantSizeId && !findCombination(product, item.variantId!, item.variantSizeId)) continue;
     const markedPriceCents = orderAmountCents(item.unitPrice, 1);
     const unitCostCents = typeof item.cost === "number" ? orderAmountCents(item.cost, 1) : undefined;
-    const key = [item.productId, item.variantId ?? "", markedPriceCents, unitCostCents ?? "-"].join("|");
+    const key = [item.productId, item.variantId ?? "", item.variantSizeId ?? "", markedPriceCents, unitCostCents ?? "-"].join("|");
     const existing = entries.get(key);
     if (existing) {
       existing.quantity += item.quantity;
@@ -198,8 +222,11 @@ export function buildFirstSurtidoFromOrder(order: Order, products: Product[], ph
     entries.set(key, {
       productId: item.productId,
       ...(item.variantId ? { variantId: item.variantId } : {}),
+      ...(item.variantSizeId ? { variantSizeId: item.variantSizeId } : {}),
       productName: item.productName || product.name,
       ...(item.variantColor ? { variantColor: item.variantColor } : {}),
+      ...(item.variantSize ? { variantSize: item.variantSize } : {}),
+      ...(item.variantSizeSku ? { variantSizeSku: item.variantSizeSku } : {}),
       entryDate: physicalDate,
       quantity: item.quantity,
       consumedQty: 0,
@@ -404,6 +431,11 @@ export function corteUndoImpediments(
 export type CorteLineInput = {
   productId: string;
   variantId?: string;
+  /** #461: the exact color×talla combination the sale reports. Consumption
+   * only touches entries of THAT combination — two tallas of one color at the
+   * same price never merge, and a line without talla never touches sized
+   * entries (they are different stock dimensions). */
+  variantSizeId?: string;
   /** When several marked prices coexist, the operator chooses which price
    * the sold pieces carry (#524); consumption targets entries at that price. */
   markedPriceCents: number;
@@ -413,6 +445,8 @@ export type CorteLineInput = {
 export type CorteWriteOffInput = {
   productId: string;
   variantId?: string;
+  /** #461: the exact combination being written off — its own talla's shelf. */
+  variantSizeId?: string;
   markedPriceCents: number;
   qty: number;
   reason: string;
@@ -457,7 +491,7 @@ export type CortePlan = {
  * allocations; the caller does not write anything on errors.
  */
 export function planCorte(
-  entries: Array<Pick<PointEntry, "id" | "entryDate" | "productId" | "quantity" | "consumedQty" | "markedPriceCents" | "unitCostCents"> & { variantId?: string; createdAt?: string }>,
+  entries: Array<Pick<PointEntry, "id" | "entryDate" | "productId" | "quantity" | "consumedQty" | "markedPriceCents" | "unitCostCents"> & { variantId?: string; variantSizeId?: string; variantColor?: string; variantSize?: string; productName?: string; createdAt?: string }>,
   lines: CorteLineInput[],
   writeOffs: CorteWriteOffInput[],
   commissionRate: number,
@@ -478,15 +512,31 @@ export function planCorte(
   const fifoSorted = entries.filter((entry) => !effectiveDate || entry.entryDate <= effectiveDate).sort(
     (a, b) => [a.entryDate, a.createdAt ?? "", a.id].join("|").localeCompare([b.entryDate, b.createdAt ?? "", b.id].join("|"))
   );
-  const dimension = (productId: string, variantId: string | undefined, entry: { productId: string; variantId?: string }) =>
-    entry.productId === productId && (entry.variantId ?? "") === (variantId ?? "");
+  // #461: the stock dimension is product + color + talla — an entry with a
+  // talla never answers for its color's «sin talla» pieces nor a sibling talla.
+  const dimension = (
+    productId: string,
+    variantId: string | undefined,
+    variantSizeId: string | undefined,
+    entry: { productId: string; variantId?: string; variantSizeId?: string }
+  ) =>
+    entry.productId === productId &&
+    (entry.variantId ?? "") === (variantId ?? "") &&
+    (entry.variantSizeId ?? "") === (variantSizeId ?? "");
+  // Operator-facing name of a dimension (for shortfall errors): built from the
+  // FIRST fifo entry of that dimension — snapshots, no invented labels.
+  const dimensionLabel = (productId: string, variantId: string | undefined, variantSizeId: string | undefined): string | null => {
+    const entry = fifoSorted.find((candidate) => dimension(productId, variantId, variantSizeId, candidate));
+    if (!entry) return null;
+    return `${entry.productName ?? ""}${entry.variantColor ? ` · ${entry.variantColor}` : ""}${entry.variantSize ? ` · talla ${entry.variantSize}` : ""}`;
+  };
 
-  function consume(productId: string, variantId: string | undefined, priceCents: number | undefined, qty: number) {
+  function consume(productId: string, variantId: string | undefined, variantSizeId: string | undefined, priceCents: number | undefined, qty: number) {
     const allocations: CorteAllocation[] = [];
     let need = qty;
     for (const entry of fifoSorted) {
       if (need <= 0) break;
-      if (!dimension(productId, variantId, entry)) continue;
+      if (!dimension(productId, variantId, variantSizeId, entry)) continue;
       if (priceCents !== undefined && entry.markedPriceCents !== priceCents) continue;
       const cell = state.get(entry.id)!;
       if (cell.left <= 0) continue;
@@ -501,9 +551,12 @@ export function planCorte(
   const saleAllocations: CorteLineAllocation[] = [];
   lines.forEach((line, index) => {
     if (line.soldQty <= 0) return;
-    const { allocations, short } = consume(line.productId, line.variantId, line.markedPriceCents, line.soldQty);
+    const { allocations, short } = consume(line.productId, line.variantId, line.variantSizeId, line.markedPriceCents, line.soldQty);
     if (short > 0) {
-      errors.push(`No hay suficientes piezas a ese precio para vender ${line.soldQty}: faltan ${short}.`);
+      const label = dimensionLabel(line.productId, line.variantId, line.variantSizeId);
+      errors.push(
+        `${label ? `${label}: ` : ""}No hay suficientes piezas a ese precio para vender ${line.soldQty}: faltan ${short}.`
+      );
       return;
     }
     saleAllocations.push({ lineIndex: index, allocations });
@@ -514,9 +567,10 @@ export function planCorte(
     if (writeOff.qty <= 0) return;
     // A write-off consumes the OLDEST remaining pieces of the dimension at
     // ANY price (loss = cost), after sales already took theirs.
-    const { allocations, short } = consume(writeOff.productId, writeOff.variantId, undefined, writeOff.qty);
+    const { allocations, short } = consume(writeOff.productId, writeOff.variantId, writeOff.variantSizeId, undefined, writeOff.qty);
     if (short > 0) {
-      errors.push(`No hay suficientes piezas para dar de baja ${writeOff.qty}: faltan ${short}.`);
+      const label = dimensionLabel(writeOff.productId, writeOff.variantId, writeOff.variantSizeId);
+      errors.push(`${label ? `${label}: ` : ""}No hay suficientes piezas para dar de baja ${writeOff.qty}: faltan ${short}.`);
       return;
     }
     writeOffAllocations.push({ lineIndex: index, allocations });

@@ -63,6 +63,11 @@ function validateLines(lines, writeOffs) {
     if (typeof line?.productId !== "string" || !line.productId) {
       throw new HttpsError("invalid-argument", "Cada línea de venta necesita su producto.");
     }
+    // #461: the talla is optional but, when present, must be an id — the
+    // plan consumes entries of THAT exact combination only.
+    if (line.variantSizeId !== undefined && typeof line.variantSizeId !== "string") {
+      throw new HttpsError("invalid-argument", "La talla de la línea de venta no es válida.");
+    }
     if (!Number.isSafeInteger(line.markedPriceCents) || line.markedPriceCents <= 0) {
       throw new HttpsError("invalid-argument", "Cada línea de venta necesita el precio marcado de las piezas vendidas.");
     }
@@ -73,6 +78,9 @@ function validateLines(lines, writeOffs) {
   for (const writeOff of writeOffs ?? []) {
     if (typeof writeOff?.productId !== "string" || !writeOff.productId) {
       throw new HttpsError("invalid-argument", "Cada baja necesita su producto.");
+    }
+    if (writeOff.variantSizeId !== undefined && typeof writeOff.variantSizeId !== "string") {
+      throw new HttpsError("invalid-argument", "La talla de la baja no es válida.");
     }
     if (!Number.isSafeInteger(writeOff.qty) || writeOff.qty <= 0) {
       throw new HttpsError("invalid-argument", "Cada baja necesita una cantidad mayor a cero.");
@@ -318,6 +326,7 @@ function readCutAllocations(corte, entries, storeId, pointId, otherMovements) {
         const entry = byId.get(entryId);
         if (!entry || entry.storeId !== storeId || entry.pointId !== pointId ||
           entry.productId !== line.productId || (entry.variantId ?? "") !== (line.variantId ?? "") ||
+          (entry.variantSizeId ?? "") !== (line.variantSizeId ?? "") ||
           (requiresPrice && entry.markedPriceCents !== line.markedPriceCents) ||
           !Number.isSafeInteger(quantity) || quantity < 1) {
           throw new HttpsError("failed-precondition", `No se pudo comprobar la entrada ${entryId} de este corte.`);
@@ -377,11 +386,11 @@ function retainAllocations(originalLines, groups, replacementLines, keyFor, quan
 }
 
 function cutSaleKey(line) {
-  return JSON.stringify([line.productId, line.variantId ?? "", line.markedPriceCents]);
+  return JSON.stringify([line.productId, line.variantId ?? "", line.markedPriceCents, ...(line.variantSizeId ? [line.variantSizeId] : [])]);
 }
 
 function cutLossKey(line) {
-  return JSON.stringify([line.productId, line.variantId ?? "", line.reason.trim()]);
+  return JSON.stringify([line.productId, line.variantId ?? "", line.reason.trim(), ...(line.variantSizeId ? [line.variantSizeId] : [])]);
 }
 
 // #617: the idempotent answer must match store, point AND payload — a
@@ -399,8 +408,8 @@ function annulIntentPayload(corteId, motive) {
 function correctionIntentPayload(corteId, lines, writeOffs, motive) {
   return JSON.stringify({
     corteId,
-    lines: lines.map((line) => [line.productId, line.variantId ?? "", line.markedPriceCents, line.soldQty]),
-    writeOffs: writeOffs.map((line) => [line.productId, line.variantId ?? "", line.qty, line.reason]),
+    lines: lines.map((line) => [line.productId, line.variantId ?? "", line.markedPriceCents, line.soldQty, ...(line.variantSizeId ? [line.variantSizeId] : [])]),
+    writeOffs: writeOffs.map((line) => [line.productId, line.variantId ?? "", line.qty, line.reason, ...(line.variantSizeId ? [line.variantSizeId] : [])]),
     motive: motive.trim(),
   });
 }
