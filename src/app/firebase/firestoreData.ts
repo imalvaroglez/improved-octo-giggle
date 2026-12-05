@@ -25,7 +25,9 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
+import { httpsCallable } from "firebase/functions";
 import { getFirebase } from "./config";
+import { functionsInstance } from "./functions";
 import { refundCancelledOrderTrusted } from "./cancelledRefund";
 import { reservationDeltasForOrderChange, variantReservationDeltasForOrderChange } from "../../lib/inventory";
 import { applyVariantDelta, isVariantProduct, totalStock } from "../../lib/variants";
@@ -1080,6 +1082,12 @@ export async function saveOrderWithStockTx(
       creditAppliedCents: typeof docData?.creditAppliedCents === "number" ? docData.creditAppliedCents : undefined,
       creditConsumedCents: typeof docData?.creditConsumedCents === "number" ? docData.creditConsumedCents : undefined,
       creditLedger: Array.isArray(docData?.creditLedger) ? (docData.creditLedger as Order["creditLedger"]) : undefined,
+      incidentRefundCommittedCents: typeof docData?.incidentRefundCommittedCents === "number"
+        ? docData.incidentRefundCommittedCents : undefined,
+      incidentRefundCommitments: docData?.incidentRefundCommitments
+        && typeof docData.incidentRefundCommitments === "object"
+        && !Array.isArray(docData.incidentRefundCommitments)
+        ? docData.incidentRefundCommitments as Order["incidentRefundCommitments"] : undefined,
       // #203: same verbatim discipline — incidents (append-only evidence on
       // this order) belong to the incident transactions, never to a form save.
       incidents: Array.isArray(docData?.incidents) ? (docData.incidents as Order["incidents"]) : undefined,
@@ -2641,6 +2649,17 @@ export async function rebuildPublicCatalog(
  * `opened` event) atomically. No inventory effect yet: the piece is still
  * with the clienta. Idempotent by incident id.
  */
+async function ensureIncidentCommitmentSnapshot(orderRef: ReturnType<typeof doc>, storeId: string): Promise<void> {
+  const snapshot = await getDocFromServer(orderRef);
+  if (!snapshot.exists()) throw new Error("No se encontró el pedido.");
+  const saved = snapshot.data();
+  if (Object.prototype.hasOwnProperty.call(saved, "incidentRefundCommittedCents")) return;
+  await httpsCallable(functionsInstance(), "ensureOrderIncidentCommitmentSnapshot")({
+    orderId: snapshot.id,
+    storeId,
+  });
+}
+
 export async function openIncidentTx(params: {
   orderId: string;
   storeId: string;
@@ -2649,6 +2668,7 @@ export async function openIncidentTx(params: {
   const { db } = getFirebase();
   const { orderId, storeId, incident } = params;
   const orderRef = doc(db, "orders", orderId);
+  await ensureIncidentCommitmentSnapshot(orderRef, storeId);
   return runTransaction(db, async (tx) => {
     const snap = await tx.get(orderRef);
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
@@ -2693,6 +2713,15 @@ export async function applyIncidentEventTx(params: {
   const { db } = getFirebase();
   const { orderId, storeId, incidentId, event, resolution, replacement } = params;
   const orderRef = doc(db, "orders", orderId);
+  if (event.kind === "resolution_agreed" || event.kind === "closed_no_change") {
+    await httpsCallable(functionsInstance(), "applyOrderIncidentFinancialEvent")({
+      orderId, storeId, incidentId, event, resolution, replacement,
+    });
+    const saved = await getDocFromServer(orderRef);
+    if (!saved.exists()) throw new Error("No se encontró el pedido.");
+    return { order: migrateOrder({ ...saved.data(), id: orderId }), changedProductIds: [] };
+  }
+  await ensureIncidentCommitmentSnapshot(orderRef, storeId);
   const result = await runTransaction(db, async (tx) => {
     const snap = await tx.get(orderRef);
     if (!snap.exists()) throw new Error("No se encontró el pedido.");

@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc } from "firebase/firestore";
+import { initializeApp } from "firebase/app";
+import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
+import { connectFirestoreEmulator, doc, getDoc, initializeFirestore, setDoc } from "firebase/firestore";
 import { readFileSync } from "node:fs";
 import type { OrderIncident, OrderIncidentEvent } from "../../types";
 
-const holder = vi.hoisted(() => ({ db: null as any }));
-vi.mock("./config", () => ({ getFirebase: () => ({ db: holder.db }) }));
+const holder = vi.hoisted(() => ({ app: null as any, db: null as any }));
+vi.mock("./config", () => ({ getFirebase: () => ({ app: holder.app, db: holder.db }), FIREBASE_EMULATOR_ENABLED: true }));
 import { openIncidentTx, applyIncidentEventTx } from "./firestoreData";
 
 let env: RulesTestEnvironment;
@@ -27,9 +29,16 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("after-sales incident tran
       projectId: "store-os-dev",
       firestore: { rules: readFileSync("firestore.rules", "utf8") },
     });
+    const app = initializeApp({ projectId: "store-os-dev", apiKey: "demo-api-key", authDomain: "store-os-dev.firebaseapp.com" }, `incidents-${Date.now()}`);
+    const auth = getAuth(app);
+    connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? "127.0.0.1:9099"}`, { disableWarnings: true });
+    const operator = await createUserWithEmailAndPassword(auth, `incident-${Date.now()}@example.test`, "password123");
+    const db = initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+    const [fsHost, fsPort] = (process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080").split(":");
+    connectFirestoreEmulator(db, fsHost, Number(fsPort));
     await env.withSecurityRulesDisabled(async (ctx) => {
-      await setDoc(doc(ctx.firestore(), "users/inc-user"), { role: "member" });
-      await setDoc(doc(ctx.firestore(), "adminStores/inc-store"), { ownerUid: "inc-user", memberUids: ["inc-user"] });
+      await setDoc(doc(ctx.firestore(), `users/${operator.user.uid}`), { role: "member" });
+      await setDoc(doc(ctx.firestore(), "adminStores/inc-store"), { ownerUid: operator.user.uid, memberUids: [operator.user.uid] });
       await setDoc(doc(ctx.firestore(), "adminStores/inc-foreign"), { ownerUid: "someone", memberUids: ["someone"] });
       await setDoc(doc(ctx.firestore(), "products/inc-product"), {
         storeId: "inc-store", name: "Anillo QA", sku: "QA-INC", category: "jewelry",
@@ -67,7 +76,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("after-sales incident tran
         createdAt: "2026-11-05T10:00:00Z", updatedAt: "2026-11-05T10:00:00Z",
       });
     });
-    holder.db = env.authenticatedContext("inc-user").firestore();
+    holder.app = app;
+    holder.db = db;
   });
   afterAll(async () => {
     await env?.cleanup();

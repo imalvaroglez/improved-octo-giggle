@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { connectFirestoreEmulator, doc, getDoc, initializeFirestore, setDoc, writeBatch, type Firestore } from "firebase/firestore";
+import { connectFirestoreEmulator, doc, getDoc, initializeFirestore, setDoc, updateDoc, writeBatch, type Firestore } from "firebase/firestore";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth, signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { httpsCallable } from "firebase/functions";
@@ -13,7 +13,7 @@ vi.mock("./config", () => ({
   isFirebaseConfigured: () => true,
   FIREBASE_EMULATOR_ENABLED: true,
 }));
-import { materializeInheritedDepositTx, registerOrderPayment } from "./firestoreData";
+import { applyIncidentEventTx, materializeInheritedDepositTx, openIncidentTx, registerOrderPayment } from "./firestoreData";
 import { functionsInstance } from "./functions";
 
 let env: RulesTestEnvironment;
@@ -283,5 +283,254 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
       const callError = error as { code?: string; message?: string };
       expect(callError.code, callError.message).toBe("functions/permission-denied");
     }
+  });
+
+  it("keeps the server-owned incident reserve after SDK edits to incidents", async () => {
+    const orderId = `incident-reserve-tamper-${Date.now()}`;
+    const orderRef = doc(owner.db, `orders/${orderId}`);
+    const receiptRef = doc(owner.db, `orders/${orderId}/payments/over-refund`);
+    await signOut(getAuth(owner.app));
+    await signInWithEmailAndPassword(getAuth(owner.app), owner.email, "password123");
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `orders/${orderId}`), {
+        storeId: "refund-store",
+        orderStatus: "cancelled",
+        items: [],
+        deposit: 0,
+        inheritedDepositMaterialized: true,
+        paymentsReceivedCents: 10000,
+        creditConsumedCents: 0,
+        paymentsRevision: 0,
+        incidentRefundCommittedCents: 5000,
+        incidents: [{
+          id: "incident-reserve-50",
+          quantity: 1,
+          resolution: { kind: "refund", refundOwedCents: 5000, refundUnitPriceCents: 5000 },
+          events: [{ id: "refund-reserved", kind: "confirmed", detail: { refundExecutedCents: 0 } }],
+        }],
+        createdAt: "2026-11-01T10:00:00.000Z",
+        updatedAt: "2026-11-01T10:00:00.000Z",
+      });
+    });
+
+    // The SDK may edit ordinary incident history. The financial commitment
+    // has its own server-owned field and cannot be reduced by that edit.
+    await updateDoc(orderRef, { incidents: [] });
+    let reserveWriteAllowed = false;
+    try {
+      await updateDoc(orderRef, { incidentRefundCommittedCents: 0 });
+      reserveWriteAllowed = true;
+    } catch {
+      // Only trusted Functions may change the reserve.
+    }
+    let ledgerWriteAllowed = false;
+    try {
+      await updateDoc(orderRef, { incidentRefundCommitments: {} });
+      ledgerWriteAllowed = true;
+    } catch {
+      // The per-incident ledger is protected with the aggregate reserve.
+    }
+
+    let refundAccepted = false;
+    try {
+      await callRefund({
+        storeId: "refund-store",
+        orderId,
+        paymentId: "over-refund",
+        amountCents: 10000,
+        method: "cash",
+        date: todayInMexico(),
+        note: "Intento que excede la reserva de la incidencia",
+      });
+      refundAccepted = true;
+    } catch {
+      // The full amount must remain unavailable while the $50 reserve exists.
+    }
+
+    expect({ reserveWriteAllowed, ledgerWriteAllowed, refundAccepted }).toEqual({
+      reserveWriteAllowed: false,
+      ledgerWriteAllowed: false,
+      refundAccepted: false,
+    });
+    expect((await getDoc(orderRef)).data()).toMatchObject({
+      paymentsReceivedCents: 10000,
+      paymentsRevision: 0,
+      incidentRefundCommittedCents: 5000,
+      incidents: [],
+    });
+    expect((await getDoc(receiptRef)).exists()).toBe(false);
+
+    const atomicOrderId = `${orderId}-atomic`;
+    const atomicOrderRef = doc(owner.db, `orders/${atomicOrderId}`);
+    const atomicReceiptRef = doc(owner.db, `orders/${atomicOrderId}/payments/atomic-over-refund`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `orders/${atomicOrderId}`), {
+        storeId: "refund-store", orderStatus: "cancelled", items: [], deposit: 0,
+        inheritedDepositMaterialized: true, paymentsReceivedCents: 10000,
+        creditConsumedCents: 0, paymentsRevision: 0, incidentRefundCommittedCents: 5000,
+        incidents: [{ id: "atomic-incident", resolution: { kind: "refund", refundOwedCents: 5000 }, events: [] }],
+      });
+    });
+    const maliciousBatch = writeBatch(owner.db);
+    maliciousBatch.update(atomicOrderRef, { incidents: [], paymentsReceivedCents: 0, paymentsRevision: 1, lastPaymentId: "atomic-over-refund" });
+    maliciousBatch.set(atomicReceiptRef, {
+      id: "atomic-over-refund", orderId: atomicOrderId, storeId: "refund-store", createdBy: owner.uid,
+      kind: "adjustment", amount: -100, amountCents: -10000, method: "cash", date: todayInMexico(),
+      createdAt: new Date().toISOString(), note: "Intento atómico de liberar el compromiso",
+    });
+    await expect(maliciousBatch.commit()).rejects.toThrow();
+    expect((await getDoc(atomicOrderRef)).data()).toMatchObject({
+      paymentsReceivedCents: 10000, paymentsRevision: 0, incidentRefundCommittedCents: 5000,
+      incidents: [{ id: "atomic-incident" }],
+    });
+    expect((await getDoc(atomicReceiptRef)).exists()).toBe(false);
+  });
+
+  it("freezes legacy cancelled incident evidence until a trusted refund snapshots the reserve", async () => {
+    const orderId = `legacy-incident-reserve-${Date.now()}`;
+    const orderRef = doc(owner.db, `orders/${orderId}`);
+    const fullRefundRef = doc(owner.db, `orders/${orderId}/payments/legacy-over-refund`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `orders/${orderId}`), {
+        storeId: "refund-store",
+        orderStatus: "cancelled",
+        items: [],
+        deposit: 0,
+        inheritedDepositMaterialized: true,
+        paymentsReceivedCents: 10000,
+        creditConsumedCents: 0,
+        paymentsRevision: 0,
+        incidents: [{
+          id: "legacy-reserve-50",
+          quantity: 1,
+          resolution: { kind: "refund", refundOwedCents: 5000, refundUnitPriceCents: 5000 },
+          events: [{ id: "legacy-reserve-agreed", kind: "confirmed" }],
+        }],
+        createdAt: "2026-11-01T10:00:00.000Z",
+        updatedAt: "2026-11-01T10:00:00.000Z",
+      });
+    });
+
+    await signOut(getAuth(owner.app));
+    await signInWithEmailAndPassword(getAuth(owner.app), member.email, "password123");
+    await expect(updateDoc(orderRef, { incidents: [] })).rejects.toThrow();
+    await signOut(getAuth(owner.app));
+    await signInWithEmailAndPassword(getAuth(owner.app), owner.email, "password123");
+    const overRefund = callRefund({
+      storeId: "refund-store", orderId, paymentId: "legacy-over-refund", amountCents: 10000,
+      method: "cash", date: todayInMexico(), note: "Intento mayor al compromiso heredado",
+    });
+    await expect(overRefund).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect((await getDoc(orderRef)).data()).toMatchObject({ paymentsReceivedCents: 10000, paymentsRevision: 0 });
+    expect((await getDoc(fullRefundRef)).exists()).toBe(false);
+
+    await callRefund({
+      storeId: "refund-store", orderId, paymentId: "legacy-refund-50", amountCents: 5000,
+      method: "cash", date: todayInMexico(), note: "Devolución dentro del saldo libre",
+    });
+    expect((await getDoc(orderRef)).data()).toMatchObject({
+      paymentsReceivedCents: 5000,
+      paymentsRevision: 1,
+      incidentRefundCommittedCents: 5000,
+      incidentRefundCommitments: { "legacy-reserve-50": 5000 },
+    });
+
+    await signOut(getAuth(owner.app));
+    await signInWithEmailAndPassword(getAuth(owner.app), member.email, "password123");
+    await updateDoc(orderRef, { incidents: [] });
+    await signOut(getAuth(owner.app));
+    await signInWithEmailAndPassword(getAuth(owner.app), owner.email, "password123");
+    await expect(callRefund({
+      storeId: "refund-store", orderId, paymentId: "legacy-refund-again", amountCents: 5000,
+      method: "cash", date: todayInMexico(), note: "Intento de liberar la reserva restante",
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect((await getDoc(orderRef)).data()).toMatchObject({ paymentsReceivedCents: 5000, paymentsRevision: 1, incidentRefundCommittedCents: 5000 });
+    expect((await getDoc(doc(owner.db, `orders/${orderId}/payments/legacy-refund-again`))).exists()).toBe(false);
+
+    const activeLegacyId = `${orderId}-active`;
+    const activeLegacyRef = doc(owner.db, `orders/${activeLegacyId}`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `orders/${activeLegacyId}`), {
+        storeId: "refund-store", orderStatus: "confirmed", items: [], deposit: 0,
+        paymentsReceivedCents: 10000, creditConsumedCents: 0, paymentsRevision: 0,
+        incidents: [{ id: "active-legacy-reserve", resolution: { kind: "refund", refundOwedCents: 5000 }, events: [] }],
+      });
+    });
+    await signOut(getAuth(owner.app));
+    await signInWithEmailAndPassword(getAuth(owner.app), member.email, "password123");
+    await expect(updateDoc(activeLegacyRef, { incidents: [] })).rejects.toThrow();
+    expect((await getDoc(activeLegacyRef)).data()?.incidents).toHaveLength(1);
+  });
+
+  it("records an incident reserve through the trusted transaction before cancellation", async () => {
+    const orderId = `trusted-incident-reserve-${Date.now()}`;
+    const incidentId = `incident-${Date.now()}`;
+    const orderRef = doc(owner.db, `orders/${orderId}`);
+    const receiptRef = doc(owner.db, `orders/${orderId}/payments/over-refund`);
+    await signOut(getAuth(owner.app));
+    await signInWithEmailAndPassword(getAuth(owner.app), owner.email, "password123");
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `orders/${orderId}`), {
+        storeId: "refund-store",
+        orderStatus: "confirmed",
+        items: [{ lineId: "reserve-line", productName: "Collar QA", quantity: 1, unitPrice: 100, subtotal: 100 }],
+        deposit: 0,
+        inheritedDepositMaterialized: true,
+        paymentsReceivedCents: 10000,
+        creditConsumedCents: 0,
+        paymentsRevision: 0,
+        createdAt: "2026-11-01T10:00:00.000Z",
+        updatedAt: "2026-11-01T10:00:00.000Z",
+      });
+    });
+
+    await openIncidentTx({
+      orderId,
+      storeId: "refund-store",
+      incident: {
+        id: incidentId,
+        productName: "Collar QA",
+        quantity: 1,
+        reason: "Pieza dañada",
+        originalUnitPriceCents: 5000,
+        events: [{ id: `${incidentId}-open`, at: new Date().toISOString(), by: owner.uid, kind: "opened" }],
+      },
+    });
+    await applyIncidentEventTx({
+      orderId,
+      storeId: "refund-store",
+      incidentId,
+      event: { id: `${incidentId}-agreed`, at: new Date().toISOString(), by: owner.uid, kind: "resolution_agreed" },
+      resolution: { kind: "refund", destination: "refund_pending" },
+    });
+    expect((await getDoc(orderRef)).data()).toMatchObject({
+      incidentRefundCommittedCents: 5000,
+      incidentRefundCommitments: { [incidentId]: 5000 },
+    });
+
+    await updateDoc(orderRef, { orderStatus: "cancelled" });
+    await signOut(getAuth(owner.app));
+    await signInWithEmailAndPassword(getAuth(owner.app), member.email, "password123");
+    await updateDoc(orderRef, { incidents: [] });
+
+    await signOut(getAuth(owner.app));
+    await signInWithEmailAndPassword(getAuth(owner.app), owner.email, "password123");
+    await expect(callRefund({
+      storeId: "refund-store",
+      orderId,
+      paymentId: "over-refund",
+      amountCents: 10000,
+      method: "cash",
+      date: todayInMexico(),
+      note: "Intento que excede la reserva confiable",
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+
+    expect((await getDoc(orderRef)).data()).toMatchObject({
+      paymentsReceivedCents: 10000,
+      paymentsRevision: 0,
+      incidentRefundCommittedCents: 5000,
+      incidents: [],
+    });
+    expect((await getDoc(receiptRef)).exists()).toBe(false);
   });
 });

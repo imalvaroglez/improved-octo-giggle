@@ -432,6 +432,12 @@ export type Order = {
    * derived money effects flow through customerCredit — never a second
    * balance). Absent = no incidents. */
   incidents?: OrderIncident[];
+  /** Server-owned, order-wide cash obligation reserved by agreed incidents.
+   * Client saves carry it verbatim; only trusted incident/refund transactions
+   * may create, increase, release, or reconcile it. */
+  incidentRefundCommittedCents?: number;
+  /** Server-owned per-incident reserve ledger used to reconcile closures. */
+  incidentRefundCommitments?: Record<string, number>;
   /** #184: direct sale-side charges on this order (loose expenses assigned
    * here and supply consumptions). Append-only evidence; reduces the order's
    * profit, never its sale total or the clienta's balance. */

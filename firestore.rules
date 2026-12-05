@@ -7,7 +7,8 @@ service cloud.firestore {
     function userRole(uid) { return get(/databases/$(database)/documents/users/$(uid)).data.role; }
     function isSuperAdmin() {
       return isSignedIn()
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        // A missing profile makes userRole() fail closed. Avoid a separate
+        // exists() read/evaluation before the same document get.
         && userRole(request.auth.uid) == 'super_admin';
     }
     // Canonical control-plane document. adminStores/{storeId} remains the source
@@ -18,12 +19,13 @@ service cloud.firestore {
     }
     function isMember(storeId) {
       return isSignedIn()
-        && exists(/databases/$(database)/documents/adminStores/$(storeId))
+        // A missing adminStores doc makes this field access fail closed; the
+        // separate exists() check repeated the same read throughout atomic
+        // order/product edits and exhausted the rules expression budget.
         && adminStore(storeId).memberUids.hasAny([request.auth.uid]);
     }
     function isOwner(storeId) {
       return isSignedIn()
-        && exists(/databases/$(database)/documents/adminStores/$(storeId))
         && adminStore(storeId).ownerUid == request.auth.uid;
     }
     function canOperateStore(storeId) {
@@ -195,7 +197,6 @@ service cloud.firestore {
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId);
       allow update: if canOperateStore(resource.data.storeId)
-        && canOperateStore(request.resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId;
       allow delete: if canOperateStore(resource.data.storeId);
     }
@@ -705,6 +706,28 @@ service cloud.firestore {
           && ('deliveredWithBalanceConfirmedAt' in after) == ('deliveredWithBalanceConfirmedAt' in before)
           && ('deliveredWithBalanceConfirmedBy' in after) == ('deliveredWithBalanceConfirmedBy' in before));
     }
+
+    function orderClientFieldsAllowed(before, after) {
+      let changed = after.diff(before).affectedKeys();
+      return !changed.hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger', 'incidentRefundCommittedCents', 'incidentRefundCommitments'])
+        && (!changed.hasAny(['incidents'])
+          || 'incidentRefundCommittedCents' in before)
+        && (!changed.hasAny(['deliveredWithBalanceCents', 'deliveredWithBalanceConfirmedAt', 'deliveredWithBalanceConfirmedBy'])
+          || validDeliveredBalanceSeal(before, after));
+    }
+    function orderFinancialEvidenceUnchanged(before, after) {
+      let changed = after.diff(before).affectedKeys();
+      return !changed.hasAny([
+          'creditAppliedCents', 'creditConsumedCents', 'creditLedger',
+          'incidentRefundCommittedCents', 'incidentRefundCommitments',
+          'paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision',
+          'deposit', 'depositCorrections', 'deliveries',
+          'deliveredWithBalanceCents', 'deliveredWithBalanceConfirmedAt', 'deliveredWithBalanceConfirmedBy',
+          'installmentsReservedAt'
+        ])
+        && (!changed.hasAny(['incidents'])
+          || 'incidentRefundCommittedCents' in before);
+    }
     match /orders/{id} {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
@@ -713,18 +736,21 @@ service cloud.firestore {
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.
-        && !request.resource.data.keys().hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger']);
+        && !request.resource.data.keys().hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger', 'incidentRefundCommittedCents', 'incidentRefundCommitments']);
       allow update: if canOperateStore(resource.data.storeId)
-        && canOperateStore(request.resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId
+        && (orderFinancialEvidenceUnchanged(resource.data, request.resource.data)
+        || (
         // #380 prototype: saldo a favor moves ONLY through the trusted
         // applyCredit/releaseCredit callables. The Admin SDK bypasses rules
         // (IAM), so the FINAL protection is this total client-side lock:
         // any CHANGE to the credit fields from a client SDK is denied.
         // Verbatim carries (unchanged keys) are unaffected — ordinary
         // saves keep working.
-        && !request.resource.data.diff(resource.data).affectedKeys()
-          .hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger'])
+        // Legacy cancelled orders have no Admin-owned commitment snapshot yet.
+        // Freeze their incident evidence until a trusted refund/incident
+        // transition snapshots it; newer records keep the reserve separately.
+        orderClientFieldsAllowed(resource.data, request.resource.data)
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision'])
             || validMoneyUpdate(id, resource.data, request.resource.data))
         // #218: legacy deposit cannot rise after receipts, and is frozen once
@@ -756,12 +782,6 @@ service cloud.firestore {
             || request.resource.data.get('deliveries', [])
                 == resource.data.get('deliveries', [])
             || validDeliveryAppend(id, resource.data, request.resource.data))
-        // #383: the delivered-with-balance seal only moves with the
-        // legitimate transition (see validDeliveredBalanceSeal); the diff
-        // short-circuit keeps ordinary edits cheap.
-        && (!request.resource.data.diff(resource.data).affectedKeys()
-            .hasAny(['deliveredWithBalanceCents', 'deliveredWithBalanceConfirmedAt', 'deliveredWithBalanceConfirmedBy'])
-            || validDeliveredBalanceSeal(resource.data, request.resource.data))
         // #478: the installment reservation marker never changes once
         // present, and may only be BORN on money it can point to: a doc
         // that ALREADY carries received money (the legitimate edit path
@@ -802,8 +822,7 @@ service cloud.firestore {
                   // verdict.
                   || request.resource.data.diff(resource.data).affectedKeys()
                     .hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision']))))
-        && (resource.data.get('inheritedDepositMaterialized', false) != true
-            || request.resource.data.get('inheritedDepositMaterialized', false) == true);
+        ));
       // Preserve the parent of immutable money evidence, including net-zero
       // corrections, any stock still held by an installment reservation, and
       // #333's delivery evidence (pieces handed to the clienta).

@@ -69,7 +69,7 @@ const FAMILIES: Array<{ label: string; call: string; data: Record<string, unknow
   {
     label: "refundCancelledOrder",
     call: "refundCancelledOrder",
-    data: { storeId: STORE, orderId: "refund-order-610", paymentId: "refund-610", amountCents: 100, method: "cash", date: new Date().toISOString().slice(0, 10), note: "Prueba de autorización" },
+    data: { storeId: STORE, orderId: "refund-order-610", paymentId: "refund-610", amountCents: 100, method: "cash", date: "2026-11-01", note: "Prueba de autorización" },
   },
 ];
 

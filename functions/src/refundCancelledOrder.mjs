@@ -56,6 +56,14 @@ function committedIncidentRefundCents(incidents) {
   return total;
 }
 
+function incidentCommitments(incidents) {
+  if (!Array.isArray(incidents)) return {};
+  return Object.fromEntries(incidents.map((incident) => [
+    incident?.id,
+    committedIncidentRefundCents([incident]),
+  ]).filter(([id]) => typeof id === "string" && id.length > 0));
+}
+
 function todayInMexico() {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Mexico_City",
@@ -110,9 +118,14 @@ export const refundCancelledOrder = onCall(
     minInstances: 0,
   },
   async (req) => {
-    const input = validateRequest(req.data);
     const uid = req.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
+    const platformEmail = normalizePlatformEmail(req.auth?.token?.email);
+    const claimsPlatformAdmin = PLATFORM_ADMIN_EMAILS.has(platformEmail);
+    if (claimsPlatformAdmin && req.auth?.token?.email_verified !== true) {
+      throw new HttpsError("permission-denied", "Verifica el correo de la plataforma.");
+    }
+    const input = validateRequest(req.data);
     const platformAdmin = isPlatformAdmin(req.auth);
     const db = getFirestore();
     const orderRef = db.collection("orders").doc(input.orderId);
@@ -144,6 +157,13 @@ export const refundCancelledOrder = onCall(
           || (saved.note ?? "") !== input.note) {
           throw new HttpsError("already-exists", "Este intento ya tiene otros datos guardados. Revisa los cobros antes de continuar.");
         }
+        if (!Object.hasOwn(order, "incidentRefundCommittedCents")) {
+          const commitments = incidentCommitments(order.incidents);
+          tx.update(orderRef, {
+            incidentRefundCommitments: commitments,
+            incidentRefundCommittedCents: committedIncidentRefundCents(order.incidents),
+          });
+        }
         return { paymentId: input.paymentId, alreadyRegistered: true };
       }
 
@@ -153,7 +173,12 @@ export const refundCancelledOrder = onCall(
         || !Number.isSafeInteger(consumedCents) || consumedCents < 0) {
         throw new HttpsError("failed-precondition", "Los cobros del pedido no tienen una precisión válida. Revisa el pedido antes de continuar.");
       }
-      const committedCents = committedIncidentRefundCents(order.incidents);
+      const committedCents = Object.hasOwn(order, "incidentRefundCommittedCents")
+        ? order.incidentRefundCommittedCents
+        : committedIncidentRefundCents(order.incidents);
+      if (!Number.isSafeInteger(committedCents) || committedCents < 0) {
+        throw new HttpsError("failed-precondition", "El compromiso de devolución por incidencias no tiene una precisión válida.");
+      }
       const availableCents = Math.max(0, receivedCents - committedCents - consumedCents);
       if (input.amountCents > availableCents) {
         throw new HttpsError(
@@ -186,6 +211,10 @@ export const refundCancelledOrder = onCall(
         lastPaymentId: input.paymentId,
         paymentsRevision: FieldValue.increment(1),
         updatedAt: createdAt,
+        ...(!Object.hasOwn(order, "incidentRefundCommittedCents") ? {
+          incidentRefundCommitments: incidentCommitments(order.incidents),
+          incidentRefundCommittedCents: committedCents,
+        } : {}),
       });
       return { paymentId: input.paymentId, alreadyRegistered: false };
     });
