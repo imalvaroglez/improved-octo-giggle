@@ -149,6 +149,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("assisted conversion of se
       await setDoc(doc(db, "stores/conv-store"), { id: STORE, name: "Conversión", slug: "conv", type: "inventory_tiered", ownerUid: "conv-user", memberUids: ["conv-user"], pendingInvites: [] });
       await setDoc(doc(db, "slugs/conv"), { storeId: STORE });
       await deleteDoc(doc(db, "orders", "ord-conv-hold")).catch(() => undefined); // blocker test's holding order
+      await deleteDoc(doc(db, "orders", "ord-conv-stale")).catch(() => undefined);
       await setDoc(doc(db, "products/p-conv-main"), seedBase.main);
       await setDoc(doc(db, "products/p-conv-o1"), seedBase.o1);
       await setDoc(doc(db, "products/p-conv-o2"), seedBase.o2);
@@ -196,6 +197,31 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("assisted conversion of se
     expect(o2.mergedInto.productId).toBe("p-conv-main");
     // identidad conservada para el historial
     expect(o1.sku).toBe("SOL-X-7");
+  });
+
+  it("rechaza una captura obsoleta del origen archivado sin guardar el pedido ni crear inventario negativo", async () => {
+    await seed();
+    const { convertProductVariantsTx } = await import("./firestoreData");
+    // Fer opened this draft while the origin was still published. It has not
+    // been saved, so the conversion cannot see it among active reservations.
+    const staleDraft = {
+      id: "ord-conv-stale", storeId: STORE, customerId: "c1",
+      items: [{ lineId: "stale-line", productId: seedBase.o1.id, productName: seedBase.o1.name, quantity: 1, unitPrice: 1400, subtotal: 1400 }],
+      deposit: 0, orderStatus: "confirmed", paymentStatus: "unpaid",
+      createdAt: "2026-11-22T00:00:00.000Z", updatedAt: "2026-11-22T00:00:00.000Z",
+    } as unknown as Order;
+
+    await convertProductVariantsTx({
+      storeId: STORE, mainId: "p-conv-main", allStoreProducts: [seedBase.main, seedBase.o1, seedBase.o2] as never[],
+      mappings: [{ productId: "p-conv-o1", color: "Dorado", size: "7" }],
+      expected: { "p-conv-o1": { physical: 3, quarantine: 0 } },
+    });
+
+    await expect(saveOrderWithStockTx({ uid: "conv-user" } as never, staleDraft, null, "mut-conv-stale"))
+      .rejects.toThrow(/archivada.*actualiza el pedido/i);
+    expect((await getDoc(doc(holder.db, "orders/ord-conv-stale"))).exists()).toBe(false);
+    expect((await readProduct("p-conv-o1")).quantityOnHand).toBe(0);
+    expect((await doradoShelf()).s7).toMatchObject({ size: "7", quantityOnHand: 3 });
   });
 
   it("encamina una reserva y entrega parcial a la combinación, conservando el ID de origen", async () => {
@@ -420,6 +446,24 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("pedido, entrega y cancela
     await seed();
     await saveOrderWithStockTx({ uid: "qa461-user" } as never, orderOf([line("d6", 1, "l1")]), null, "mut-qa461-a");
     expect(await shelves()).toEqual({ d6: 3, d5: 3, colorLevel: undefined, designLevel: undefined });
+  });
+
+  it("una talla existente agotada admite un encargo en esa combinación y deja visible el faltante", async () => {
+    await seed();
+    await seedProductWithSizes(0);
+    await envQa.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "products/" + PRODUCT), {
+        variants: [{ id: "v_gold", color: "Dorado", skuSuffix: "D", sku: "SOL-D", cost: 100, createdAt: "", updatedAt: "",
+          sizes: [
+            { id: "d6", size: "6", sku: "SOL-D-6", cost: 100, quantityOnHand: 3, createdAt: "", updatedAt: "" },
+            { id: "d5", size: "5", sku: "SOL-D-5", cost: 100, quantityOnHand: 0, createdAt: "", updatedAt: "" },
+          ] }],
+      }, { merge: true });
+    });
+    await saveOrderWithStockTx({ uid: "qa461-user" } as never, orderOf([line("d5", 1, "l1")]), null, "mut-qa461-backorder");
+    expect(await shelves()).toEqual({ d6: 3, d5: -1, colorLevel: undefined, designLevel: undefined });
+    const saved = await freshOrder();
+    expect(saved.items[0]).toMatchObject({ variantId: "v_gold", variantSizeId: "d5", variantSize: "5" });
   });
 
   it("crítico 1 (falla cerrado) — una línea del color SIN talla no aparta nada y dice qué elegir", async () => {

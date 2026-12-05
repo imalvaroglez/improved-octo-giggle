@@ -1457,6 +1457,19 @@ describe("OrderForm #461 — venta por color y talla exactos", () => {
     expect(screen.queryByLabelText("Talla")).toBeNull();
   });
 
+  it("permite capturar una talla existente agotada como encargo y conserva la combinación", async () => {
+    render(<ToastProvider><OrderForm order={newOrder()} isNew onDone={() => {}} /></ToastProvider>);
+    pickDesign();
+    fireEvent.change(await screen.findByLabelText("Color"), { target: { value: "v_gold" } });
+    fireEvent.change(await screen.findByLabelText("Talla"), { target: { value: "d5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
+    const saved = mockUpsertOrder.mock.calls[0][0] as { items: Array<Record<string, unknown>> };
+    expect(saved.items[0]).toMatchObject({
+      productId: "design_sizes", variantId: "v_gold", variantSizeId: "d5", variantSize: "5", variantSizeSku: "SOL-D-5",
+    });
+  });
+
   it("con talla guarda la combinación exacta: talla, su clave y SU costo (180, no el 150 del color)", async () => {
     render(<ToastProvider><OrderForm order={newOrder()} isNew onDone={() => {}} /></ToastProvider>);
     pickDesign();
