@@ -7,7 +7,8 @@ service cloud.firestore {
     function userRole(uid) { return get(/databases/$(database)/documents/users/$(uid)).data.role; }
     function isSuperAdmin() {
       return isSignedIn()
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        // A missing profile makes userRole() fail closed. Avoid a separate
+        // exists() read/evaluation before the same document get.
         && userRole(request.auth.uid) == 'super_admin';
     }
     // Canonical control-plane document. adminStores/{storeId} remains the source
@@ -18,12 +19,13 @@ service cloud.firestore {
     }
     function isMember(storeId) {
       return isSignedIn()
-        && exists(/databases/$(database)/documents/adminStores/$(storeId))
+        // A missing adminStores doc makes this field access fail closed; the
+        // separate exists() check repeated the same read throughout atomic
+        // order/product edits and exhausted the rules expression budget.
         && adminStore(storeId).memberUids.hasAny([request.auth.uid]);
     }
     function isOwner(storeId) {
       return isSignedIn()
-        && exists(/databases/$(database)/documents/adminStores/$(storeId))
         && adminStore(storeId).ownerUid == request.auth.uid;
     }
     function canOperateStore(storeId) {
@@ -195,7 +197,6 @@ service cloud.firestore {
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId);
       allow update: if canOperateStore(resource.data.storeId)
-        && canOperateStore(request.resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId;
       allow delete: if canOperateStore(resource.data.storeId);
     }
@@ -483,17 +484,25 @@ service cloud.firestore {
       let magnitude = int(prefix) + (next >= '5' ? 1 : 0);
       return amount < 0 ? -magnitude : magnitude;
     }
-    /** #474 (QA 18-nov): on a CANCELLED order, a refund (negative adjustment)
-     * is the owner's call alone (super_admin may too, by platform policy).
-     * Anything else — positive adjustments, non-cancelled orders — is
-     * unaffected. Single let-bound get: the CEL expression budget is tight. */
-    function ownerOnlyRefundOk(orderId, data) {
-      let order = get(/databases/$(database)/documents/orders/$(orderId)).data;
+    /** Cancelled-order refunds use the trusted callable: rules cannot sum
+     * incident commitments or credit already spent by other orders. Reject
+     * every client write for this one shape; Admin SDK writes bypass rules. */
+    function cancelledRefundUsesTrustedPath(orderId, data) {
+      let path = /databases/$(database)/documents/orders/$(orderId);
+      let before = get(path).data;
+      let after = getAfter(path).data;
       return data.kind != 'adjustment'
-        || data.amount > 0
-        || order.get('orderStatus', order.get('status', '')) != 'cancelled'
-        || isOwner(order.storeId)
-        || isSuperAdmin();
+        || data.amount >= 0
+        || (before.get('orderStatus', before.get('status', '')) != 'cancelled'
+          && after.get('orderStatus', after.get('status', '')) != 'cancelled');
+    }
+    function inheritedDateNotFuture(dateText) {
+      let parts = dateText.split('-');
+      let receivedDate = timestamp.date(int(parts[0]), int(parts[1]), int(parts[2]));
+      // Mexico City is UTC-6 year round; compare with the business date,
+      // not UTC's date, so late-evening local receipts remain valid.
+      let mexicoToday = (request.time - duration.value(6, 'h')).date();
+      return receivedDate <= mexicoToday;
     }
         function validReceipt(data, orderId, paymentId) {
       return data.id == paymentId && data.orderId == orderId
@@ -515,15 +524,18 @@ service cloud.firestore {
         && data.kind in ['payment', 'adjustment']
         && (data.kind == 'adjustment' || data.amount > 0)
         && (data.kind != 'adjustment' || (data.note is string && data.note.trim().size() > 0))
-        // #474 (QA 18-nov): a refund (negative adjustment) on a CANCELLED
-        // order is the OWNER's call alone — members never register the exit.
-        // One let-bound parent read keeps this far under the CEL budget.
-        && ownerOnlyRefundOk(orderId, data)
+        // Cancelled refunds are written only by the trusted callable, which
+        // checks the owner and the full incident/credit ceiling atomically.
+        && cancelledRefundUsesTrustedPath(orderId, data)
         && ((paymentId == 'inherited_deposit' && data.kind == 'payment'
               && data.method in ['cash', 'transfer']
-              && data.date is string && data.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}'))
+              && data.date is string && data.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+              && inheritedDateNotFuture(data.date))
             || (paymentId != 'inherited_deposit'
-              && ((data.kind == 'adjustment' && data.method in ['cash', 'transfer', 'unknown'])
+              && ((data.kind == 'adjustment' && data.amount > 0 && data.method in ['cash', 'transfer', 'unknown'])
+                || (data.kind == 'adjustment' && data.amount < 0
+                  && data.method in ['cash', 'transfer']
+                  && data.date is string && data.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}'))
                 || (data.kind == 'payment' && data.method in ['cash', 'transfer']
                   && data.date is string && data.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')))));
     }
@@ -541,21 +553,26 @@ service cloud.firestore {
       let path = /databases/$(database)/documents/orders/$(orderId)/payments/$(paymentId);
       let receipt = getAfter(path).data;
       let inheritedChanged = before.get('inheritedDepositMaterialized', false) != after.get('inheritedDepositMaterialized', false);
-      // #455 r5: DATING-ONLY materialization of the legacy deposit — the
-      // TOTAL anticipo captured at creation has no new cobro to ride, so the
-      // inherited receipt itself is the movement's evidence: no receipt id in
-      // lastPaymentId, no cobro. Narrow by construction: only an order with
-      // NO accumulator yet, deposit untouched, lastPaymentId untouched, the
-      // accumulator born EXACTLY from the inherited receipt's amount, one
-      // revision bump. Anything else keeps demanding a real cobro.
+      // #455 r5 / #689: materialize the legacy deposit without a new cobro.
+      // Existing cobros remain in the accumulator; add only this pending
+      // deposit and keep the deposit plus lastPaymentId untouched.
       let inheritedOnly = inheritedChanged
         && before.get('inheritedDepositMaterialized', false) == false
-        && !('paymentsReceivedCents' in before)
+        // A cancelled order cannot receive another cobro. Let its operator
+        // document the already-received legacy deposit separately while
+        // preserving the accumulator and last payment link.
+        && (before.get('paymentsReceivedCents', 0) == 0
+          || before.get('orderStatus', before.get('status', '')) == 'cancelled')
         && after.get('lastPaymentId', '') == before.get('lastPaymentId', '')
         && after.get('deposit', 0) == before.get('deposit', 0)
         && validInheritedReceipt(orderId, before, after)
+        && before.get('paymentsReceivedCents', 0) is int
+        && before.get('paymentsReceivedCents', 0) >= 0
+        && before.get('paymentsReceivedCents', 0) <= 9007199254740991
         && after.paymentsReceivedCents is int
-        && after.paymentsReceivedCents == getAfter(/databases/$(database)/documents/orders/$(orderId)/payments/inherited_deposit).data.amountCents
+        && after.paymentsReceivedCents <= 9007199254740991
+        && after.paymentsReceivedCents == before.get('paymentsReceivedCents', 0)
+          + getAfter(/databases/$(database)/documents/orders/$(orderId)/payments/inherited_deposit).data.amountCents
         && after.get('paymentsRevision', 0) is int
         && after.get('paymentsRevision', 0) == before.get('paymentsRevision', 0) + 1;
       return inheritedOnly
@@ -689,6 +706,28 @@ service cloud.firestore {
           && ('deliveredWithBalanceConfirmedAt' in after) == ('deliveredWithBalanceConfirmedAt' in before)
           && ('deliveredWithBalanceConfirmedBy' in after) == ('deliveredWithBalanceConfirmedBy' in before));
     }
+
+    function orderClientFieldsAllowed(before, after) {
+      let changed = after.diff(before).affectedKeys();
+      return !changed.hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger', 'incidentRefundCommittedCents', 'incidentRefundCommitments'])
+        && (!changed.hasAny(['incidents'])
+          || 'incidentRefundCommittedCents' in before)
+        && (!changed.hasAny(['deliveredWithBalanceCents', 'deliveredWithBalanceConfirmedAt', 'deliveredWithBalanceConfirmedBy'])
+          || validDeliveredBalanceSeal(before, after));
+    }
+    function orderFinancialEvidenceUnchanged(before, after) {
+      let changed = after.diff(before).affectedKeys();
+      return !changed.hasAny([
+          'creditAppliedCents', 'creditConsumedCents', 'creditLedger',
+          'incidentRefundCommittedCents', 'incidentRefundCommitments',
+          'paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision',
+          'deposit', 'depositCorrections', 'deliveries',
+          'deliveredWithBalanceCents', 'deliveredWithBalanceConfirmedAt', 'deliveredWithBalanceConfirmedBy',
+          'installmentsReservedAt'
+        ])
+        && (!changed.hasAny(['incidents'])
+          || 'incidentRefundCommittedCents' in before);
+    }
     match /orders/{id} {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
@@ -697,18 +736,21 @@ service cloud.firestore {
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.
-        && !request.resource.data.keys().hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger']);
+        && !request.resource.data.keys().hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger', 'incidentRefundCommittedCents', 'incidentRefundCommitments']);
       allow update: if canOperateStore(resource.data.storeId)
-        && canOperateStore(request.resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId
+        && (orderFinancialEvidenceUnchanged(resource.data, request.resource.data)
+        || (
         // #380 prototype: saldo a favor moves ONLY through the trusted
         // applyCredit/releaseCredit callables. The Admin SDK bypasses rules
         // (IAM), so the FINAL protection is this total client-side lock:
         // any CHANGE to the credit fields from a client SDK is denied.
         // Verbatim carries (unchanged keys) are unaffected — ordinary
         // saves keep working.
-        && !request.resource.data.diff(resource.data).affectedKeys()
-          .hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger'])
+        // Legacy cancelled orders have no Admin-owned commitment snapshot yet.
+        // Freeze their incident evidence until a trusted refund/incident
+        // transition snapshots it; newer records keep the reserve separately.
+        orderClientFieldsAllowed(resource.data, request.resource.data)
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision'])
             || validMoneyUpdate(id, resource.data, request.resource.data))
         // #218: legacy deposit cannot rise after receipts, and is frozen once
@@ -740,12 +782,6 @@ service cloud.firestore {
             || request.resource.data.get('deliveries', [])
                 == resource.data.get('deliveries', [])
             || validDeliveryAppend(id, resource.data, request.resource.data))
-        // #383: the delivered-with-balance seal only moves with the
-        // legitimate transition (see validDeliveredBalanceSeal); the diff
-        // short-circuit keeps ordinary edits cheap.
-        && (!request.resource.data.diff(resource.data).affectedKeys()
-            .hasAny(['deliveredWithBalanceCents', 'deliveredWithBalanceConfirmedAt', 'deliveredWithBalanceConfirmedBy'])
-            || validDeliveredBalanceSeal(resource.data, request.resource.data))
         // #478: the installment reservation marker never changes once
         // present, and may only be BORN on money it can point to: a doc
         // that ALREADY carries received money (the legitimate edit path
@@ -786,8 +822,7 @@ service cloud.firestore {
                   // verdict.
                   || request.resource.data.diff(resource.data).affectedKeys()
                     .hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision']))))
-        && (resource.data.get('inheritedDepositMaterialized', false) != true
-            || request.resource.data.get('inheritedDepositMaterialized', false) == true);
+        ));
       // Preserve the parent of immutable money evidence, including net-zero
       // corrections, any stock still held by an installment reservation, and
       // #333's delivery evidence (pieces handed to the clienta).

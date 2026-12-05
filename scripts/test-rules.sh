@@ -14,7 +14,6 @@ FIRESTORE_FILES=(
   src/app/firebase/creditEditInvariants.emulator.test.ts
   src/app/firebase/creditCustomerChange.emulator.test.ts
   src/app/firebase/deliveredBalanceSeal.emulator.test.ts
-  src/app/firebase/incidents.emulator.test.ts
   src/app/firebase/expenses.emulator.test.ts
   src/app/firebase/installments.emulator.test.ts
   src/app/firebase/customerPricing.emulator.test.ts
@@ -37,6 +36,8 @@ FIRESTORE_FILES=(
 # the FUNCTIONS emulator plus AUTH — the callables authenticate a real
 # emulator user before moving a clienta's credit.
 CALLABLE_FILES=(
+  src/app/firebase/cancelledRefund.emulator.test.ts
+  src/app/firebase/incidents.emulator.test.ts
   src/app/firebase/customerCredit.emulator.test.ts
   src/app/firebase/deleteCredit.emulator.test.ts
   src/app/firebase/deleteStoreRetention.emulator.test.ts

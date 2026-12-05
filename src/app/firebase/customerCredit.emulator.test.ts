@@ -33,7 +33,7 @@ vi.mock("./config", () => ({
   isFirebaseConfigured: () => true,
   FIREBASE_EMULATOR_ENABLED: true,
 }));
-import { applyCustomerCreditTx, applyIncidentEventTx, releaseCustomerCreditTx, saveOrderWithStockTx } from "./firestoreData";
+import { applyCustomerCreditTx, applyIncidentEventTx, openIncidentTx, releaseCustomerCreditTx, saveOrderWithStockTx } from "./firestoreData";
 
 let env: RulesTestEnvironment;
 
@@ -318,9 +318,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("customer credit through t
       }));
     });
     await applyCustomerCreditTx({ entry: entry("ic1", 10000, "ic-origin"), orderId: "ic-dest", storeId: "credit-store" });
-    // The refund is agreed AFTER the compensation landed (a plain incidents
-    // update — the rules keep every credit key locked).
-    await updateDoc(doc(holder.db, "orders/ic-dest"), { incidents: [agreedRefund("inc-1")] });
+    // Open and agree the refund through the trusted incident transitions;
+    // the SDK cannot forge the protected incident reserve.
+    await openIncidentTx({
+      orderId: "ic-dest", storeId: "credit-store",
+      incident: { ...incidentDoc("inc-1"), lineId: "ic_L0" },
+    });
+    await applyIncidentEventTx({
+      orderId: "ic-dest", storeId: "credit-store", incidentId: "inc-1",
+      event: event("inc-1-agree", "resolution_agreed"),
+      resolution: { kind: "refund", destination: "credit_accepted" },
+    });
 
     const result = await applyIncidentEventTx({
       orderId: "ic-dest", storeId: "credit-store", incidentId: "inc-1", event: event("ic-conf-1", "confirmed"),

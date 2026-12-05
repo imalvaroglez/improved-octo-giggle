@@ -469,11 +469,12 @@ test("recorded payments survive reload and an adjustment updates card and histor
   await gotoClean(page, "/pedidos"); // #454: hoja dentro del área Ventas — ruta estable
   const card = page.getByRole("heading", { name: /^#SANTI1 ·/ }).locator("../../..");
   await card.getByRole("button", { name: "Cobros", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "Cobros del pedido" });
+  const sheet = page.getByRole("dialog", { name: /^Cobros del pedido/ });
   await expect(sheet.getByRole("button", { name: "Registrar cobro", exact: true })).toBeEnabled();
   await expect(sheet.getByText("$1,000.00", { exact: true }).first()).toBeVisible();
   // PO 2026-11-03: the pending inherited deposit demands its (estimated)
   // date/method with the first cobro — the block sits above the payment form.
+  await sheet.getByRole("combobox", { name: "Método del anticipo", exact: true }).selectOption("cash");
   await sheet.getByLabel("Fecha del anticipo", { exact: true }).fill("2026-10-31");
   await sheet.getByLabel("Monto", { exact: true }).fill("400");
   await sheet.getByRole("button", { name: "Registrar cobro", exact: true }).click();
@@ -490,13 +491,144 @@ test("recorded payments survive reload and an adjustment updates card and histor
   await sheet.getByRole("combobox", { name: /^Dirección/ }).selectOption("subtract");
   await sheet.getByLabel("Monto del ajuste", { exact: true }).fill("150");
   await sheet.getByLabel("Motivo (obligatorio)", { exact: true }).fill("Corrección de prueba");
+  await sheet.getByRole("combobox", { name: "Método de devolución" }).selectOption("transfer");
+  await sheet.getByLabel("Fecha de devolución", { exact: true }).fill("2026-10-30");
   // #474: money leaving needs the explicit two-tap confirmation.
   await sheet.getByRole("button", { name: "Guardar ajuste", exact: true }).click();
   await sheet.getByRole("button", { name: /Confirmar devolución de \$150\.00/, exact: true }).click();
+  await expect(page.getByText("Devolución registrada", { exact: true })).toBeVisible();
+  const adjustment = sheet.getByRole("list", { name: "Cobros registrados" }).getByRole("listitem").filter({ hasText: "Corrección de prueba" });
+  const expectedDate = await page.evaluate(() => new Date("2026-10-30T00:00:00").toLocaleDateString("es-MX"));
+  await expect(adjustment).toContainText(expectedDate);
+  await expect(adjustment).toContainText(/Transferencia\s*Devolución/);
   await expect(sheet.getByText("$1,250.00", { exact: true })).toBeVisible();
   await expect(sheet.getByText("$950.00", { exact: true })).toBeVisible();
   await sheet.getByRole("button", { name: "Cerrar", exact: true }).click();
   await expect(card.getByText("$1,250.00", { exact: true })).toBeVisible();
+});
+
+test("cancelled orders show money to return separately from five prior debts", async ({ sharedPage: page }) => {
+  const now = new Date().toISOString();
+  const customerId = "customer_refund_689";
+  const cancelledId = "CXL689";
+  const order = (id: string, productName: string, total: number, orderStatus: "confirmed" | "cancelled") => ({
+    id,
+    storeId: "store_santi",
+    customerId,
+    customerName: "Clienta prueba 689",
+    items: [{ lineId: `${id}_L0`, productName, quantity: 1, unitPrice: total, subtotal: total }],
+    deposit: 0,
+    orderStatus,
+    paymentStatus: orderStatus === "cancelled" ? "partial" : "unpaid",
+    paymentsReceivedCents: orderStatus === "cancelled" ? 10000 : 0,
+    ...(orderStatus === "cancelled" ? { incidents: [{
+      id: "incident_refund_689",
+      lineId: `${id}_L0`,
+      productName,
+      quantity: 1,
+      reason: "Devolución previa de incidencia sintética",
+      originalUnitPriceCents: 2500,
+      resolution: { kind: "refund", saleAdjustmentUnitCents: 2500, refundOwedCents: 2500, destination: "refund_pending" },
+      events: [{ id: "incident_refund_executed_689", kind: "confirmed", at: "2026-11-01T10:00:00.000Z", by: "synthetic-e2e", detail: { refundExecutedCents: 2500 } }],
+    }] } : {}),
+    inheritedDepositMaterialized: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+  for (let index = 1; index <= 5; index += 1) {
+    const id = `PRE6890${index}`;
+    await writeEmulatorDocAsOwner("orders", id, order(id, `Pedido anterior 689 ${index}`, 40, "confirmed"));
+  }
+  await writeEmulatorDocAsOwner("orders", cancelledId, order(cancelledId, "Pedido cancelado 689", 150, "cancelled"));
+  await writeEmulatorDocAsOwner(`orders/${cancelledId}/payments`, "receipt_689", {
+    id: "receipt_689",
+    orderId: cancelledId,
+    storeId: "store_santi",
+    date: "2026-11-01",
+    method: "cash",
+    kind: "payment",
+    amount: 100,
+    createdAt: "2026-11-01T10:00:00.000Z",
+    createdBy: "synthetic-e2e",
+  });
+
+  await gotoSantiHome(page);
+  await gotoClean(page, "/pedidos");
+  const card = page.getByRole("heading", { name: /^#CXL689 ·/ }).locator("../../..");
+  await card.getByRole("button", { name: "Cobros", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: /^Cobros del pedido/ });
+  await expect(sheet.getByRole("heading", { name: "Cobros del pedido #CXL689", exact: true })).toBeVisible();
+  await expect(sheet.getByText("Cliente: Clienta prueba 689", { exact: true })).toBeVisible();
+  const refund = sheet.getByText("Por devolver", { exact: true });
+  await expect(refund).toBeVisible();
+  await expect(refund.locator("..")).toContainText("$75.00");
+  await expect(sheet.getByText("Total recibido", { exact: true }).locator("..")).toContainText("$100.00");
+  await expect(sheet.getByText("Devuelto", { exact: true }).locator("..")).toContainText("$25.00");
+  const priorDebts = sheet.getByRole("group", { name: "Adeudos anteriores de la clienta" });
+  await expect(priorDebts).toContainText("Por cobrar en total");
+  await expect(priorDebts).toContainText("$200.00");
+  await expect(priorDebts).not.toContainText("$250.00");
+
+  const list = priorDebts.locator("ul");
+  await expect(list.getByRole("listitem")).toHaveCount(5);
+  const listBox = await list.boundingBox();
+  const fifthRowBox = await list.getByRole("listitem").nth(4).boundingBox();
+  expect(listBox && fifthRowBox).toBeTruthy();
+  expect(fifthRowBox!.y + fifthRowBox!.height).toBeLessThanOrEqual(listBox!.y + listBox!.height + 1);
+
+  await sheet.getByRole("button", { name: "Registrar ajuste o devolución", exact: true }).click();
+  await sheet.getByLabel("Monto del ajuste", { exact: true }).fill("76");
+  await sheet.getByLabel("Motivo (obligatorio)", { exact: true }).fill("Intento de devolución superior a lo disponible");
+  await sheet.getByRole("combobox", { name: "Método de devolución" }).selectOption("transfer");
+  const refundDate = new Date();
+  refundDate.setDate(refundDate.getDate() - 1);
+  const effectiveDate = refundDate.toISOString().slice(0, 10);
+  await sheet.getByLabel("Fecha de devolución", { exact: true }).fill(effectiveDate);
+  await sheet.getByRole("button", { name: "Guardar ajuste", exact: true }).click();
+  await expect(page.getByText(/El importe supera lo disponible para devolver/i)).toBeVisible();
+  await expect(sheet.getByRole("button", { name: /Confirmar devolución/, exact: true })).toHaveCount(0);
+
+  await sheet.getByLabel("Monto del ajuste", { exact: true }).fill("25");
+  await sheet.getByLabel("Motivo (obligatorio)", { exact: true }).fill("Devolución de prueba");
+  await sheet.getByRole("button", { name: "Guardar ajuste", exact: true }).click();
+  await sheet.getByRole("button", { name: /Confirmar devolución de \$25\.00/, exact: true }).click();
+  await expect(page.getByText("Devolución registrada", { exact: true })).toBeVisible();
+  const adjustment = sheet.getByRole("list", { name: "Cobros registrados" }).getByRole("listitem").filter({ hasText: "Devolución de prueba" });
+  const visibleDate = await page.evaluate((isoDate) => new Date(`${isoDate}T00:00:00`).toLocaleDateString("es-MX"), effectiveDate);
+  await expect(adjustment).toContainText(visibleDate);
+  await expect(adjustment).toContainText(/Transferencia\s*Devolución/);
+  await expect(refund.locator("..")).toContainText("$50.00");
+  await expect(sheet.getByText("Total recibido", { exact: true }).locator("..")).toContainText("$100.00");
+  await expect(sheet.getByText("Devuelto", { exact: true }).locator("..")).toContainText("$50.00");
+  await expect(priorDebts).toContainText("$200.00");
+  await sheet.getByRole("button", { name: "Cerrar", exact: true }).click();
+  await expect(card.getByText("Por devolver", { exact: true })).toBeVisible();
+  await expect(card.getByText("$50.00", { exact: true })).toBeVisible();
+  await expect(card.getByText("Saldo", { exact: true })).toHaveCount(0);
+  await card.getByRole("button", { name: "Cobros", exact: true }).click();
+
+  await page.reload();
+  await gotoClean(page, "/pedidos");
+  await card.getByRole("button", { name: "Cobros", exact: true }).click();
+  await expect(sheet.getByText("Por devolver", { exact: true }).locator("..")).toContainText("$50.00");
+  await expect(sheet.getByText("Devuelto", { exact: true }).locator("..")).toContainText("$50.00");
+
+  await sheet.getByRole("button", { name: "Registrar ajuste o devolución", exact: true }).click();
+  await sheet.getByLabel("Monto del ajuste", { exact: true }).fill("50");
+  await sheet.getByLabel("Motivo (obligatorio)", { exact: true }).fill("Devolución final de prueba");
+  await sheet.getByRole("combobox", { name: "Método de devolución" }).selectOption("cash");
+  await sheet.getByLabel("Fecha de devolución", { exact: true }).fill(effectiveDate);
+  await sheet.getByRole("button", { name: "Guardar ajuste", exact: true }).click();
+  await sheet.getByRole("button", { name: /Confirmar devolución de \$50\.00/, exact: true }).click();
+  await expect(page.getByText("Devolución registrada", { exact: true })).toBeVisible();
+  await expect(sheet.getByText("Total recibido", { exact: true }).locator("..")).toContainText("$100.00");
+  await expect(sheet.getByText("Devuelto", { exact: true }).locator("..")).toContainText("$100.00");
+  await expect(sheet.getByText("Por devolver", { exact: true }).locator("..")).toContainText("$0.00");
+  await expect(priorDebts).toContainText("$200.00");
+  await sheet.getByRole("button", { name: "Cerrar", exact: true }).click();
+  await expect(card.getByText("Por devolver", { exact: true })).toBeVisible();
+  await expect(card.getByText("$0.00", { exact: true })).toBeVisible();
+  await expect(card.getByText("Saldo", { exact: true })).toHaveCount(0);
 });
 
 test("canonical money in the order editor survives a notes save and reload (#225)", async ({ sharedPage: page }, testInfo) => {
@@ -513,7 +645,7 @@ test("canonical money in the order editor survives a notes save and reload (#225
   await gotoClean(page, "/pedidos"); // #454: hoja dentro del área Ventas — ruta estable
   const card = page.getByRole("heading", { name: /^#TOR225 ·/ }).locator("../../..");
   await card.getByRole("button", { name: "Cobros", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "Cobros del pedido" });
+  const sheet = page.getByRole("dialog", { name: /^Cobros del pedido/ });
   await sheet.getByLabel("Monto", { exact: true }).fill("590");
   await sheet.getByRole("button", { name: "Registrar cobro", exact: true }).click();
   await expect(sheet.getByText("$590.00", { exact: true }).first()).toBeVisible();

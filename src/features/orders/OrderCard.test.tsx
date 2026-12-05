@@ -190,7 +190,7 @@ it("opens receipt capture instead of declaring a legacy deposit collection succe
   const edit = vi.fn();
   render(<ToastProvider><OrderCard order={{ ...order, items: [{ productName: "Pieza", quantity: 1, unitPrice: 1000, subtotal: 1000 }], paymentsReceivedCents: 40000 }} onEdit={edit} /></ToastProvider>);
   fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
-  expect(screen.getByRole("dialog", { name: "Cobros del pedido" })).toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: /^Cobros del pedido/ })).toBeInTheDocument();
   await waitFor(() => expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeEnabled());
   expect(holder.upsertOrder).not.toHaveBeenCalled();
   expect(edit).not.toHaveBeenCalled();
@@ -238,6 +238,45 @@ describe("estimated profit on the order card", () => {
     expect(screen.queryByText(/Ganancia estimada/)).toBeNull();
   });
 
+  it("shows a cancelled order's outstanding refund without presenting it as customer debt", () => {
+    const cancelled: Order = {
+      ...order,
+      items: [{ productName: "Anillo", quantity: 1, unitPrice: 150, subtotal: 150 }],
+      orderStatus: "cancelled",
+      paymentStatus: "partial",
+      paymentsReceivedCents: 7500,
+    };
+    render(<ToastProvider><OrderCard order={cancelled} onEdit={() => {}} /></ToastProvider>);
+
+    expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$75.00");
+    expect(screen.queryByText("Recibido")).toBeNull();
+    expect(screen.queryByText("Saldo")).toBeNull();
+  });
+
+  it("subtracts money already returned through an incident from a cancelled order's card obligation", () => {
+    const cancelled: Order = {
+      ...order,
+      items: [{ productName: "Anillo", quantity: 1, unitPrice: 150, subtotal: 150 }],
+      orderStatus: "cancelled",
+      paymentStatus: "partial",
+      paymentsReceivedCents: 10000,
+      creditConsumedCents: 1000,
+      incidents: [{
+        id: "incident-refund-25",
+        productName: "Anillo",
+        quantity: 1,
+        reason: "Pieza dañada",
+        originalUnitPriceCents: 2500,
+        resolution: { kind: "refund", saleAdjustmentUnitCents: 2500, refundOwedCents: 2500, destination: "refund_pending" },
+        events: [{ id: "incident-confirmed", at: "2026-11-02T12:00:00.000Z", by: "owner-1", kind: "confirmed", detail: { refundExecutedCents: 2500 } }],
+      }],
+    };
+    render(<ToastProvider><OrderCard order={cancelled} onEdit={() => {}} /></ToastProvider>);
+
+    expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$65.00");
+    expect(screen.queryByText("Saldo")).toBeNull();
+  });
+
   // #369: a cancelled order admits NO new cobros — the money has no way out.
   // The Cobros sheet stays reachable (evidence), the charge buttons do not.
   it("#369 no muestra Cobrar/Abonar en un pedido cancelado con saldo; Cobros queda como consulta", () => {
@@ -270,7 +309,7 @@ describe("one-tap collection reconciliation (#218, contrato r4)", () => {
     holder.registerOrderPayment.mockReset();
     render(<ToastProvider><OrderCard order={withRecords} onEdit={() => {}} /></ToastProvider>);
     fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
-    expect(await screen.findByRole("dialog", { name: "Cobros del pedido" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: /^Cobros del pedido/ })).toBeInTheDocument();
     expect(holder.registerOrderPayment).not.toHaveBeenCalled();
   });
 

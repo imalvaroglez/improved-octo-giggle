@@ -6,7 +6,7 @@ import {
   incidentsRefundPendingCents,
   incidentsSaleAdjustmentCents,
 } from "./incidents";
-import { incidentsRefundCommittedCents } from "../../lib/orderMoney";
+import { incidentsRefundCommittedCents, incidentsRefundExecutedCents } from "../../lib/orderMoney";
 import type { OrderIncident } from "../../types";
 
 const ev = (kind: OrderIncident["events"][number]["kind"], id: string, detail?: Record<string, string | number>) => ({
@@ -115,6 +115,22 @@ describe("efectos de dinero derivados (#203 sin segundo saldo)", () => {
       events: [ev("opened", "e1"), ev("resolution_agreed", "e2"), ev("confirmed", "e33", { refundExecutedCents: cents(12000) })],
     });
     expect(incidentsRefundPendingCents([inc])).toBe(0);
+    expect(incidentsRefundExecutedCents([inc])).toBe(cents(12000));
+  });
+
+  it("suma solo los reembolsos de incidencia ya ejecutados", () => {
+    const inc = base({
+      resolution: { kind: "refund", saleAdjustmentUnitCents: cents(2500), refundOwedCents: cents(2500), destination: "refund_pending" },
+      events: [
+        ev("opened", "e1"),
+        ev("resolution_agreed", "e2"),
+        ev("confirmed", "e33", { refundExecutedCents: cents(1000) }),
+        ev("refund_executed", "e444", { refundExecutedCents: cents(500) }),
+      ],
+    });
+    expect(incidentsRefundCommittedCents([inc])).toBe(cents(2500));
+    expect(incidentsRefundPendingCents([inc])).toBe(cents(1000));
+    expect(incidentsRefundExecutedCents([inc])).toBe(cents(1500));
   });
 
   it("incidencias sin resolución no mueven dinero", () => {

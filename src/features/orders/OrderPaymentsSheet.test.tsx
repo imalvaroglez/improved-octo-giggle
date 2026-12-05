@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { OrderPaymentsSheet } from "./OrderPaymentsSheet";
 import type { Order, OrderPayment } from "../../types";
@@ -10,10 +10,14 @@ const store = vi.hoisted(() => ({
   loadOrderPayments: vi.fn(),
   registerOrderPayment: vi.fn(),
   materializeInheritedDeposit: vi.fn(),
-  state: { stores: [{ id: "s1", ownerUid: "owner-1" }] },
+  state: { stores: [{ id: "s1", ownerUid: "owner-1" }], orders: [] as Order[] },
   authUser: { uid: "owner-1", role: "member" } as { uid: string; role: string } | null,
 }));
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => store }));
+
+afterEach(() => {
+  store.state.orders = [];
+});
 
 const order: Order = {
   id: "o1",
@@ -50,6 +54,7 @@ function renderSheet(o: Order = order) {
 describe("OrderPaymentsSheet", () => {
   beforeEach(() => {
     store.payments = [];
+    store.state.orders = [];
     store.loadOrderPayments.mockReset().mockResolvedValue(undefined);
     store.registerOrderPayment.mockReset().mockResolvedValue(undefined);
     store.materializeInheritedDeposit.mockReset().mockResolvedValue(undefined);
@@ -102,7 +107,7 @@ describe("OrderPaymentsSheet", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeEnabled());
     fireEvent.change(screen.getByLabelText("Monto"), { target: { value: "150" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
-    await waitFor(() => expect(screen.getByText(/No se pudo registrar/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/No se pudo completar la operación/i)).toBeInTheDocument());
     store.registerOrderPayment.mockResolvedValue(undefined);
     fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
     await waitFor(() => expect(store.registerOrderPayment).toHaveBeenCalledTimes(2));
@@ -129,11 +134,15 @@ describe("OrderPaymentsSheet", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Registrar cobro" })).not.toBeDisabled());
     fireEvent.change(screen.getByLabelText("Monto"), { target: { value: "100" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
+    expect(await screen.findByText(/Selecciona el método del anticipo previo/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Método del anticipo/i), { target: { value: "cash" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
     expect(await screen.findByText(/estímala si no la recuerdas/i)).toBeInTheDocument();
     expect(store.registerOrderPayment).not.toHaveBeenCalled();
 
     // Supplying the estimated date lets the payment through, carrying it.
     fireEvent.change(screen.getByLabelText(/Fecha del anticipo/i), { target: { value: "2026-10-20" } });
+    fireEvent.change(screen.getByLabelText(/Método del anticipo/i), { target: { value: "cash" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
     await waitFor(() => expect(store.registerOrderPayment).toHaveBeenCalledTimes(1));
     expect(store.registerOrderPayment).toHaveBeenCalledWith(
@@ -296,13 +305,20 @@ describe("mobile adjustment direction (#218)", () => {
     expect(amount).toHaveAttribute("inputMode", "decimal");
     fireEvent.change(amount, { target: { value: "150" } });
     fireEvent.change(screen.getByLabelText("Motivo (obligatorio)"), { target: { value: "Corrección" } });
+    if (direction === "subtract") {
+      fireEvent.change(screen.getByLabelText("Método de devolución"), { target: { value: "transfer" } });
+      fireEvent.change(screen.getByLabelText("Fecha de devolución"), { target: { value: "2026-11-02" } });
+    }
     fireEvent.click(screen.getByRole("button", { name: "Guardar ajuste" }));
     if (direction === "subtract") {
       // #474: money leaving needs the explicit second tap.
       const confirm = await screen.findByRole("button", { name: /Confirmar devolución de \$150\.00/ });
       fireEvent.click(confirm);
     }
-    await waitFor(() => expect(store.registerOrderPayment).toHaveBeenCalledWith(withAccumulator, expect.objectContaining({ kind: "adjustment", direction, amountText: "150", note: "Corrección" })));
+    await waitFor(() => expect(store.registerOrderPayment).toHaveBeenCalledWith(withAccumulator, expect.objectContaining({
+      kind: "adjustment", direction, amountText: "150", note: "Corrección",
+      ...(direction === "subtract" ? { method: "transfer", date: "2026-11-02" } : {}),
+    })));
   });
 });
 
@@ -347,15 +363,28 @@ describe("#270 subtract cap: Restar is limited to what this order received", () 
     await openAdjust({ ...order, paymentsReceivedCents: 10000 });
     fireEvent.change(screen.getByLabelText("Monto del ajuste"), { target: { value: "100" } });
     fireEvent.change(screen.getByLabelText("Motivo (obligatorio)"), { target: { value: "Devolución" } });
+    fireEvent.change(screen.getByLabelText("Método de devolución"), { target: { value: "cash" } });
+    fireEvent.change(screen.getByLabelText("Fecha de devolución"), { target: { value: "2026-11-02" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar ajuste" }));
     // #474: the first tap only arms; the second confirms the exact amount.
     fireEvent.click(await screen.findByRole("button", { name: /Confirmar devolución de \$100\.00/ }));
     await waitFor(() =>
       expect(store.registerOrderPayment).toHaveBeenCalledWith(
         expect.objectContaining({ paymentsReceivedCents: 10000 }),
-        expect.objectContaining({ kind: "adjustment", direction: "subtract", amountText: "100", note: "Devolución" })
+        expect.objectContaining({ kind: "adjustment", direction: "subtract", amountText: "100", note: "Devolución", method: "cash", date: "2026-11-02" })
       )
     );
+  });
+
+  it("requires the actual method before arming a refund and retains the capture", async () => {
+    await openAdjust({ ...order, paymentsReceivedCents: 10000 });
+    fireEvent.change(screen.getByLabelText("Monto del ajuste"), { target: { value: "100" } });
+    fireEvent.change(screen.getByLabelText("Motivo (obligatorio)"), { target: { value: "Devolución" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar ajuste" }));
+    expect(await screen.findByText("Selecciona el método de devolución." )).toBeInTheDocument();
+    expect(screen.getByLabelText("Monto del ajuste")).toHaveValue("100");
+    expect(screen.queryByRole("button", { name: /Confirmar devolución de/ })).toBeNull();
+    expect(store.registerOrderPayment).not.toHaveBeenCalled();
   });
 
   it("#288 with a pending legacy anticipo the hint connects Recibido with the cap and names both routes", async () => {
@@ -427,8 +456,9 @@ describe("#455 r4 — anticipo sin doble conteo", () => {
     const partial: Order = { ...inheritedOrder, items: [{ lineId: "l1", productName: "Caja adviento", quantity: 1, unitPrice: 2500, subtotal: 2500 }] };
     store.registerOrderPayment.mockClear();
     renderSheet(partial);
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "Cobros del pedido" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("dialog", { name: /^Cobros del pedido/ })).toBeInTheDocument());
     fireEvent.change(screen.getByLabelText("Fecha del anticipo"), { target: { value: "2026-10-31" } });
+    fireEvent.change(screen.getByLabelText("Método del anticipo"), { target: { value: "cash" } });
     fireEvent.change(screen.getByLabelText("Monto"), { target: { value: "2500" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
     await waitFor(() => expect(screen.getByText(/solo lo que falte/i)).toBeInTheDocument());
@@ -437,7 +467,7 @@ describe("#455 r4 — anticipo sin doble conteo", () => {
 
   it("con el anticipo cubriendo todo, el formulario de cobro desaparece (el caso se cierra solo)", async () => {
     renderSheet(inheritedOrder);
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "Cobros del pedido" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("dialog", { name: /^Cobros del pedido/ })).toBeInTheDocument());
     expect(screen.getByText(/no hay nada nuevo que cobrar/i)).toBeInTheDocument();
     expect(screen.queryByLabelText("Monto")).toBeNull();
   });
@@ -458,6 +488,7 @@ describe("#455 r5 — fechar el anticipo total capturado al crear", () => {
     // Sin fecha capturada no se puede registrar: nunca 'sin fecha' en el cierre.
     expect(button).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Fecha del anticipo"), { target: { value: "2026-11-04" } });
+    fireEvent.change(screen.getByLabelText("Método del anticipo"), { target: { value: "cash" } });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     await waitFor(() =>
@@ -468,12 +499,41 @@ describe("#455 r5 — fechar el anticipo total capturado al crear", () => {
     );
   });
 
+  it("exige elegir el método y rechaza fechas futuras antes de materializar el anticipo", async () => {
+    renderSheet(totalAnticipoOrder);
+    const method = await screen.findByLabelText("Método del anticipo") as HTMLSelectElement;
+    const date = await screen.findByLabelText("Fecha del anticipo") as HTMLInputElement;
+    const button = await screen.findByRole("button", { name: "Registrar fecha y método del anticipo" });
+
+    expect(method.value).toBe("");
+    const tomorrow = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    fireEvent.change(date, { target: { value: tomorrow } });
+    expect(date).toHaveAttribute("max");
+    expect(button).toBeDisabled();
+
+    fireEvent.change(date, { target: { value: "2026-11-04" } });
+    expect(button).toBeDisabled();
+    fireEvent.change(method, { target: { value: "transfer" } });
+    expect(button).toBeEnabled();
+  });
+
   it("un fallo del registro se muestra en español sin fingir éxito", async () => {
     store.materializeInheritedDeposit.mockRejectedValue(new Error("El anticipo ya está registrado."));
     renderSheet(totalAnticipoOrder);
     fireEvent.change(await screen.findByLabelText("Fecha del anticipo"), { target: { value: "2026-11-04" } });
+    fireEvent.change(await screen.findByLabelText("Método del anticipo"), { target: { value: "cash" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar fecha y método del anticipo" }));
     await waitFor(() => expect(screen.getByText("El anticipo ya está registrado.")).toBeTruthy());
+  });
+
+  it("explica que una respuesta perdida pudo dejar guardado el movimiento y cómo comprobarlo", async () => {
+    store.materializeInheritedDeposit.mockRejectedValue(Object.assign(new Error("internal [0]"), { code: "functions/internal" }));
+    renderSheet(totalAnticipoOrder);
+    fireEvent.change(await screen.findByLabelText("Fecha del anticipo"), { target: { value: "2026-11-04" } });
+    fireEvent.change(await screen.findByLabelText("Método del anticipo"), { target: { value: "cash" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar fecha y método del anticipo" }));
+    expect(await screen.findByText(/no pudimos confirmar el resultado.*revisa los cobros guardados antes de reintentar/i)).toBeInTheDocument();
+    expect(screen.queryByText("internal [0]")).toBeNull();
   });
 });
 
@@ -492,12 +552,81 @@ describe("#369 pedido cancelado: Cobros en modo consulta", () => {
         <OrderPaymentsSheet order={cancelled} open onClose={() => {}} />
       </ToastProvider>
     );
-    await screen.findByText("Cobros del pedido");
+    await screen.findByRole("heading", { name: /^Cobros del pedido/ });
     expect(screen.queryByRole("button", { name: "Registrar cobro" })).toBeNull();
     expect(screen.queryByLabelText("Monto")).toBeNull();
     expect(screen.getByText(/pedido cancelado/i)).toBeInTheDocument();
     // La vía de salida con evidencia (ajuste firmado) no es un cobro: queda.
     expect(screen.getByRole("button", { name: /Registrar ajuste o devolución/i })).toBeInTheDocument();
+  });
+});
+
+describe("#689 anticipo previo parcial en pedido cancelado", () => {
+  beforeEach(() => {
+    store.authUser = { uid: "owner-1", role: "member" };
+    store.payments = [];
+    store.loadOrderPayments.mockReset().mockResolvedValue(undefined);
+    store.registerOrderPayment.mockReset().mockResolvedValue(undefined);
+    store.materializeInheritedDeposit.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("registra primero la evidencia del anticipo y después permite devolver hasta lo recibido", async () => {
+    const legacyCancelled: Order = {
+      ...order,
+      items: [{ lineId: "l1", productName: "Caja adviento", quantity: 1, unitPrice: 810, subtotal: 810 }],
+      deposit: 500,
+      orderStatus: "cancelled",
+      paymentStatus: "partial",
+    };
+    const view = renderSheet(legacyCancelled);
+    await screen.findByText("Por devolver");
+    expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$500.00");
+    expect(screen.getByText(/Registra su fecha y método antes de devolverlo/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Registrar ajuste o devolución/i })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Fecha del anticipo"), { target: { value: "2026-11-02" } });
+    fireEvent.change(screen.getByLabelText("Método del anticipo"), { target: { value: "cash" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar fecha y método del anticipo" }));
+    await waitFor(() => expect(store.materializeInheritedDeposit).toHaveBeenCalledWith(
+      legacyCancelled,
+      { method: "cash", date: "2026-11-02" }
+    ));
+
+    const materialized: Order = {
+      ...legacyCancelled,
+      paymentsReceivedCents: 50000,
+      inheritedDepositMaterialized: true,
+      paymentsRevision: 1,
+    };
+    store.payments = [{
+      id: "inherited_deposit",
+      orderId: legacyCancelled.id,
+      storeId: legacyCancelled.storeId,
+      date: "2026-11-02",
+      method: "cash",
+      kind: "payment",
+      amount: 500,
+      createdAt: "2026-11-02T12:00:00.000Z",
+      createdBy: "owner-1",
+    }];
+    view.rerender(
+      <ToastProvider>
+        <OrderPaymentsSheet order={materialized} open onClose={() => {}} />
+      </ToastProvider>
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Registrar ajuste o devolución/i }));
+    expect(screen.getByText(/Puedes restar hasta \$500\.00/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Monto del ajuste"), { target: { value: "500" } });
+    fireEvent.change(screen.getByLabelText("Motivo (obligatorio)"), { target: { value: "Devolución del anticipo" } });
+    fireEvent.change(screen.getByLabelText("Método de devolución"), { target: { value: "transfer" } });
+    fireEvent.change(screen.getByLabelText("Fecha de devolución"), { target: { value: "2026-11-03" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar ajuste" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Confirmar devolución de \$500\.00/i }));
+    await waitFor(() => expect(store.registerOrderPayment).toHaveBeenCalledWith(
+      materialized,
+      expect.objectContaining({ kind: "adjustment", direction: "subtract", amountText: "500", method: "transfer", date: "2026-11-03" })
+    ));
   });
 });
 
@@ -521,6 +650,8 @@ describe("#474 — confirmación explícita de la devolución (dinero sale)", ()
     await openAdjust();
     fireEvent.change(screen.getByLabelText(/Monto del ajuste/i), { target: { value: "150" } });
     fireEvent.change(screen.getByLabelText("Motivo (obligatorio)"), { target: { value: "Devolución en efectivo" } });
+    fireEvent.change(screen.getByLabelText("Método de devolución"), { target: { value: "cash" } });
+    fireEvent.change(screen.getByLabelText("Fecha de devolución"), { target: { value: "2026-11-02" } });
     const saveBtn = screen.getByRole("button", { name: "Guardar ajuste" });
     fireEvent.click(saveBtn);
     // Armed, NOT saved: the button renames with the exact amount.
@@ -537,6 +668,8 @@ describe("#474 — confirmación explícita de la devolución (dinero sale)", ()
     await openAdjust();
     fireEvent.change(screen.getByLabelText(/Monto del ajuste/i), { target: { value: "150" } });
     fireEvent.change(screen.getByLabelText("Motivo (obligatorio)"), { target: { value: "Devolución en efectivo" } });
+    fireEvent.change(screen.getByLabelText("Método de devolución"), { target: { value: "cash" } });
+    fireEvent.change(screen.getByLabelText("Fecha de devolución"), { target: { value: "2026-11-02" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar ajuste" }));
     expect(await screen.findByRole("button", { name: /Confirmar devolución de \$150\.00/i })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Monto del ajuste/i), { target: { value: "200" } });
@@ -588,10 +721,151 @@ describe("#474 QA — devolución en pedido cancelado (hallazgos de la revisora)
     await openAdjust();
     fireEvent.change(screen.getByLabelText("Monto del ajuste"), { target: { value: "150" } });
     fireEvent.change(screen.getByLabelText(/Motivo/), { target: { value: "Devolución en efectivo" } });
+    fireEvent.change(screen.getByLabelText("Método de devolución"), { target: { value: "cash" } });
+    fireEvent.change(screen.getByLabelText("Fecha de devolución"), { target: { value: "2026-11-02" } });
     fireEvent.click(screen.getByRole("button", { name: /Guardar ajuste/i })); // primer toque: arma
     const confirm = await screen.findByRole("button", { name: /Confirmar devolución de \$150\.00/i });
     fireEvent.click(confirm); // segundo toque: registra
     await waitFor(() => expect(store.registerOrderPayment).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Devolución registrada")).toBeInTheDocument();
+  });
+
+  it("reusa el mismo registro de devolución si un reintento ocurre después de un fallo", async () => {
+    store.registerOrderPayment.mockRejectedValueOnce(new Error("Falla temporal de prueba"));
+    store.payments = [transfer(150, "2026-11-01", "p1")];
+    renderSheet(cancelledOrder);
+    await openAdjust();
+    fireEvent.change(screen.getByLabelText("Monto del ajuste"), { target: { value: "50" } });
+    fireEvent.change(screen.getByLabelText(/Motivo/), { target: { value: "Devolución para reintento" } });
+    fireEvent.change(screen.getByLabelText("Método de devolución"), { target: { value: "transfer" } });
+    fireEvent.change(screen.getByLabelText("Fecha de devolución"), { target: { value: "2026-11-02" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Guardar ajuste" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Confirmar devolución de \$50\.00/i }));
+    expect(await screen.findByText("Falla temporal de prueba")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Guardar ajuste" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Confirmar devolución de \$50\.00/i }));
+    await waitFor(() => expect(store.registerOrderPayment).toHaveBeenCalledTimes(2));
+
+    const first = store.registerOrderPayment.mock.calls[0][1];
+    const retry = store.registerOrderPayment.mock.calls[1][1];
+    expect(retry).toMatchObject({ kind: "adjustment", direction: "subtract", method: "transfer", date: "2026-11-02" });
+    expect(first.id).toBe(retry.id);
+  });
+
+  it("shows a cancelled order's refund obligation and excludes it from total collection", async () => {
+    const previousOrder: Order = {
+      ...order,
+      id: "older-order",
+      items: [{ lineId: "old-line", productName: "Aretes", quantity: 1, unitPrice: 40, subtotal: 40 }],
+      orderStatus: "confirmed",
+      paymentStatus: "unpaid",
+      createdAt: "2026-10-01T00:00:00.000Z",
+    };
+    store.state.orders = [previousOrder];
+    store.payments = [transfer(100, "2026-11-01", "p1")];
+    const cancelled: Order = {
+      ...order,
+      customerName: "Clienta de prueba",
+      orderStatus: "cancelled",
+      paymentStatus: "partial",
+      paymentsReceivedCents: 10000,
+    };
+    renderSheet(cancelled);
+
+    const refundSummary = await screen.findByText("Por devolver");
+    expect(screen.getByRole("dialog", { name: "Cobros del pedido #O1" })).toBeInTheDocument();
+    expect(screen.getByText("Cliente: Clienta de prueba")).toBeInTheDocument();
+    expect(refundSummary.parentElement).toHaveTextContent("$100.00");
+    expect(screen.getByText("Total recibido").parentElement).toHaveTextContent("$100.00");
+    expect(screen.getByText("Devuelto").parentElement).toHaveTextContent("$0.00");
+    const priorDebts = screen.getByRole("group", { name: "Adeudos anteriores de la clienta" });
+    expect(priorDebts).toHaveTextContent("Por cobrar en total");
+    expect(priorDebts).toHaveTextContent("$40.00");
+    expect(priorDebts).not.toHaveTextContent("$90.00");
+  });
+
+  it("separa el total recibido, lo ya devuelto y lo que falta tras una devolución parcial", async () => {
+    store.payments = [
+      transfer(100, "2026-11-01", "received"),
+      {
+        id: "refund-partial",
+        orderId: "o1",
+        storeId: "s1",
+        date: "2026-11-02",
+        method: "transfer",
+        kind: "adjustment",
+        amount: -25,
+        note: "Devolución parcial",
+        createdAt: "2026-11-02T12:00:00.000Z",
+        createdBy: "owner-1",
+      },
+    ];
+    renderSheet({
+      ...order,
+      orderStatus: "cancelled",
+      paymentStatus: "partial",
+      paymentsReceivedCents: 7500,
+    });
+
+    expect((await screen.findByText("Total recibido")).parentElement).toHaveTextContent("$100.00");
+    expect(screen.getByText("Devuelto").parentElement).toHaveTextContent("$25.00");
+    expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$75.00");
+  });
+
+  it("includes an already executed incident refund in the cancelled order breakdown", async () => {
+    const incident = {
+      id: "incident-refund-25",
+      lineId: "l1",
+      productName: "Caja adviento",
+      quantity: 1,
+      reason: "Pieza dañada",
+      originalUnitPriceCents: 2500,
+      resolution: { kind: "refund" as const, saleAdjustmentUnitCents: 2500, refundOwedCents: 2500, destination: "refund_pending" as const },
+      events: [{ id: "incident-confirmed", at: "2026-11-02T12:00:00.000Z", by: "owner-1", kind: "confirmed" as const, detail: { refundExecutedCents: 2500 } }],
+    };
+    renderSheet({
+      ...order,
+      orderStatus: "cancelled",
+      paymentStatus: "partial",
+      paymentsReceivedCents: 10000,
+      creditConsumedCents: 1000,
+      incidents: [incident],
+    });
+
+    expect((await screen.findByText("Total recibido")).parentElement).toHaveTextContent("$100.00");
+    expect(screen.getByText("Devuelto").parentElement).toHaveTextContent("$25.00");
+    expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$65.00");
+  });
+
+  it("no presenta como completo el desglose de devoluciones mientras carga su evidencia", async () => {
+    let finishLoading!: () => void;
+    store.loadOrderPayments.mockImplementation(() => new Promise<void>((resolve) => { finishLoading = resolve; }));
+    store.payments = [
+      transfer(100, "2026-11-01", "received"),
+      { id: "refund", orderId: "o1", storeId: "s1", date: "2026-11-02", method: "transfer", kind: "adjustment", amount: -25, note: "Devolución", createdAt: "2026-11-02T12:00:00.000Z", createdBy: "owner-1" },
+    ];
+    renderSheet({ ...order, orderStatus: "cancelled", paymentStatus: "partial", paymentsReceivedCents: 7500 });
+
+    expect((await screen.findByText("Total recibido")).parentElement).toHaveTextContent("Cargando");
+    expect(screen.getByText("Devuelto").parentElement).toHaveTextContent("Cargando");
+    expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$75.00");
+
+    await act(async () => finishLoading());
+    expect(screen.getByText("Total recibido").parentElement).toHaveTextContent("$100.00");
+    expect(screen.getByText("Devuelto").parentElement).toHaveTextContent("$25.00");
+  });
+
+  it("marca el desglose como no disponible si falla la lectura de la evidencia", async () => {
+    store.loadOrderPayments.mockRejectedValue(new Error("sin conexión"));
+    store.payments = [transfer(100, "2026-11-01", "received")];
+    renderSheet({ ...order, orderStatus: "cancelled", paymentStatus: "partial", paymentsReceivedCents: 7500 });
+
+    expect(await screen.findByText(/El total recibido y devuelto no está disponible/i)).toBeInTheDocument();
+    expect(screen.getByText("Total recibido").parentElement).toHaveTextContent("No disponible");
+    expect(screen.getByText("Devuelto").parentElement).toHaveTextContent("No disponible");
+    expect(screen.getByRole("button", { name: "Volver a cargar cobros" })).toBeInTheDocument();
   });
 
   it("MAYOR: «Cancelar» desarma — reabrir el formulario nunca hereda la confirmación", async () => {
@@ -601,6 +875,8 @@ describe("#474 QA — devolución en pedido cancelado (hallazgos de la revisora)
     await openAdjust();
     fireEvent.change(screen.getByLabelText("Monto del ajuste"), { target: { value: "150" } });
     fireEvent.change(screen.getByLabelText(/Motivo/), { target: { value: "Devolución en efectivo" } });
+    fireEvent.change(screen.getByLabelText("Método de devolución"), { target: { value: "cash" } });
+    fireEvent.change(screen.getByLabelText("Fecha de devolución"), { target: { value: "2026-11-02" } });
     fireEvent.click(screen.getByRole("button", { name: /Guardar ajuste/i }));
     await screen.findByRole("button", { name: /Confirmar devolución de \$150\.00/i });
     fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));

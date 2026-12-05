@@ -330,7 +330,7 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
     await screen.findByText("Cobrar");
     fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
     // The cobros sheet opens; NO order write, NO success toast.
-    expect(await screen.findByRole("dialog", { name: "Cobros del pedido" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: /^Cobros del pedido/ })).toBeTruthy();
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
   });
 
@@ -349,7 +349,7 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
 
     await screen.findByText("Cobrar");
     fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
-    const sheet = await screen.findByRole("dialog", { name: "Cobros del pedido" });
+    const sheet = await screen.findByRole("dialog", { name: /^Cobros del pedido/ });
     expect(within(sheet).getByText("$400.00")).toBeTruthy(); // Recibido inicial
 
     // The canonical order updates (an abono landed elsewhere / sync arrived).
@@ -363,7 +363,7 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
     // If the order leaves the current store context, the sheet closes.
     mocks.state = { ...state, orders: [] };
     view.rerender(<Wrapper><HomeScreen /></Wrapper>);
-    expect(screen.queryByRole("dialog", { name: "Cobros del pedido" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: /^Cobros del pedido/ })).toBeNull();
   });
 
   it("Cobrar on a legacy deposit-only order keeps the one-tap collect", async () => {
@@ -381,7 +381,7 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
     // #279 r4: evidence rule everywhere — the sheet opens with the net
     // prefilled; a bare deposit (upsertOrder) never happens from Inicio.
-    expect(await screen.findByRole("dialog", { name: "Cobros del pedido" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: /^Cobros del pedido/ })).toBeInTheDocument();
     const amount = await screen.findByLabelText(/Monto/i);
     expect((amount as HTMLInputElement).value).toBe("500");
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
@@ -406,7 +406,7 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
     await screen.findByText("Cobrar");
     fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
     // #279 r4: NET prefilled ($500, never the gross $1,000) via evidence.
-    expect(await screen.findByRole("dialog", { name: "Cobros del pedido" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: /^Cobros del pedido/ })).toBeInTheDocument();
     const amount = await screen.findByLabelText(/Monto/i);
     expect((amount as HTMLInputElement).value).toBe("500");
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
@@ -425,7 +425,7 @@ it("opens Cobros with honest feedback when a stale home collection is pinned (#2
   // #279 r4: the sheet opens directly with the net prefilled; concurrent
   // cobros reconcile inside registerOrderPaymentTx (#218), never by a
   // deposit write that ignores them.
-  expect(await screen.findByRole("dialog", { name: "Cobros del pedido" })).toBeInTheDocument();
+  expect(await screen.findByRole("dialog", { name: /^Cobros del pedido/ })).toBeInTheDocument();
   expect(screen.queryByText("Pedido cobrado")).toBeNull();
   expect(mocks.upsertOrder).not.toHaveBeenCalled();
 });
