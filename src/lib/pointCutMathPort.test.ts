@@ -33,6 +33,7 @@ describe("planCorte TS ↔ mjs port lockstep (#524)", () => {
     { name: "precios mezclados con precio elegido", entries: [entry("e100", { quantity: 3, markedPriceCents: 10000 }), entry("e120", { quantity: 4, entryDate: "2026-11-02", markedPriceCents: 12000 })], lines: [{ productId: "p1", markedPriceCents: 12000, soldQty: 2 }], writeOffs: [{ productId: "p1", markedPriceCents: 10000, qty: 1, reason: "Perdida" }], rate: 0.2 },
     { name: "costo faltante", entries: [entry("e1", { unitCostCents: undefined })], lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }], writeOffs: [], rate: 0.2 },
     { name: "stock insuficiente", entries: [entry("e1")], lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 11 }], writeOffs: [], rate: 0.2 },
+    { name: "cantidades fraccionarias", entries: [entry("e1")], lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1.5 }], writeOffs: [{ productId: "p1", markedPriceCents: 10000, qty: 0.5, reason: "Prueba" }], rate: 0.2 },
     { name: "comisión con centavos impares", entries: [entry("e1", { quantity: 3, markedPriceCents: 9999 })], lines: [{ productId: "p1", markedPriceCents: 9999, soldQty: 3 }], writeOffs: [], rate: 0.2 },
     { name: "variante y consumo previo", entries: [entry("e1", { variantId: "v-cafe", quantity: 8, consumedQty: 2 }), entry("e2", { variantId: "v-negra", quantity: 5, entryDate: "2026-11-05" })], lines: [{ productId: "p1", variantId: "v-cafe", markedPriceCents: 10000, soldQty: 4 }], writeOffs: [{ productId: "p1", variantId: "v-negra", markedPriceCents: 10000, qty: 2, reason: "Rayada" }], rate: 0.15 },
   ];
@@ -44,4 +45,32 @@ describe("planCorte TS ↔ mjs port lockstep (#524)", () => {
       expect(port).toEqual(ts);
     });
   }
+});
+
+describe("planCorte TS ↔ mjs port lockstep (#605 H2: presupuesto de escrituras)", () => {
+  const NOW = "2026-12-01T12:00:00.000Z";
+  const lots = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `lot${i}`, pointId: "pt1", productId: "p1", productName: "Reloj",
+      entryDate: "2026-11-01", quantity: 1, consumedQty: 0, markedPriceCents: 10000,
+      unitCostCents: 5000, createdAt: NOW,
+    }));
+
+  it("el límite de 500 escrituras se rehúsa igual en ambos lados (497 entregas)", () => {
+    const entries = lots(497);
+    const line = { productId: "p1", markedPriceCents: 10000, soldQty: 497 };
+    const ts = planCorte(entries as never, [line], [], 0.2);
+    const port = planCortePort(entries as never, [line], [], 0.2);
+    expect(port).toEqual(ts);
+    expect(ts.errors[0]).toMatch(/497 entregas distintas/);
+  });
+
+  it("496 entregas caben en ambos lados", () => {
+    const entries = lots(496);
+    const line = { productId: "p1", markedPriceCents: 10000, soldQty: 496 };
+    const ts = planCorte(entries as never, [line], [], 0.2);
+    const port = planCortePort(entries as never, [line], [], 0.2);
+    expect(port).toEqual(ts);
+    expect(ts.errors).toEqual([]);
+  });
 });

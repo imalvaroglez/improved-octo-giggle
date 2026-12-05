@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useEffect, useId, useRef } from "react";
 import type {
   InputHTMLAttributes,
   TextareaHTMLAttributes,
@@ -78,6 +78,9 @@ export function CheckboxField({
   onChange,
   caption,
   disabled = false,
+  indeterminate = false,
+  hideLabel = false,
+  className = "items-start",
 }: {
   label: string;
   hint?: string;
@@ -85,24 +88,37 @@ export function CheckboxField({
   onChange: (next: boolean) => void;
   caption?: string;
   disabled?: boolean;
+  /** #597: visible dash state for partial selection (three-state header).
+   * Purely presentational — `checked` still carries the value. */
+  indeterminate?: boolean;
+  /** #597: keep ONE accessible label without printing it, for dense tables
+   * where the row itself already names the entity. */
+  hideLabel?: boolean;
+  /** Adjust the label hit area when a checkbox is a frequent row action. */
+  className?: string;
 }) {
   // #324: a checkbox IS its own label — wrapping it in FormField's outer
   // <label> produced nested labels (invalid HTML), and tapping the label
   // text could close the hosting dialog and dump the operator's capture.
   // Single label, checkbox + text inline: the tap toggles the checkbox,
   // exactly what a hand expects.
-  // #609: the whole label is the tap target, so it keeps a ~40px strip
-  // (min-h-10) — the 20×20 box alone is below the touch minimum.
+  // React has no `indeterminate` prop; it must reach the DOM node directly.
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (inputRef.current) inputRef.current.indeterminate = indeterminate;
+  }, [indeterminate]);
+  // #609 keeps the whole label at a comfortable touch height.
   return (
-    <label className="flex min-h-10 items-center gap-2 py-1">
+    <label className={`flex min-h-10 items-center gap-2 py-1 ${className}`}>
       <input
+        ref={inputRef}
         type="checkbox"
         className="h-5 w-5 accent-ink"
         checked={checked}
         disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
       />
-      <span className="min-w-0">
+      <span className={hideLabel ? "sr-only" : "min-w-0"}>
         <span className="block text-sm text-ink">{label}</span>
         {caption && <span className="block text-xs text-ink-soft">{caption}</span>}
         {hint && <span className="block text-xs text-on-surface-soft/70 mt-0.5">{hint}</span>}

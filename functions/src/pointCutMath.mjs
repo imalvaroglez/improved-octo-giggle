@@ -7,6 +7,8 @@
 //
 // All money is exact cents; the commission rounds ONCE.
 
+import { MAX_TRANSACTION_WRITES, CUT_FIXED_WRITES } from "./firestoreBudget.mjs";
+
 function fifoKey(entry) {
   return [entry.entryDate, entry.createdAt ?? "", entry.id ?? ""].join("|");
 }
@@ -38,6 +40,10 @@ export function planCortePort(entries, lines, writeOffs, commissionRate, effecti
   const saleAllocations = [];
   lines.forEach((line, index) => {
     if (line.soldQty <= 0) return;
+    if (!Number.isSafeInteger(line.soldQty)) {
+      errors.push("La cantidad vendida debe ser entera y segura.");
+      return;
+    }
     const { allocations, short } = consume(line.productId, line.variantId, line.markedPriceCents, line.soldQty);
     if (short > 0) {
       errors.push(`No hay suficientes piezas a ese precio para vender ${line.soldQty}: faltan ${short}.`);
@@ -49,6 +55,10 @@ export function planCortePort(entries, lines, writeOffs, commissionRate, effecti
   const writeOffAllocations = [];
   writeOffs.forEach((writeOff, index) => {
     if (writeOff.qty <= 0) return;
+    if (!Number.isSafeInteger(writeOff.qty)) {
+      errors.push("La cantidad de baja debe ser entera y segura.");
+      return;
+    }
     const { allocations, short } = consume(writeOff.productId, writeOff.variantId, undefined, writeOff.qty);
     if (short > 0) {
       errors.push(`No hay suficientes piezas para dar de baja ${writeOff.qty}: faltan ${short}.`);
@@ -56,6 +66,19 @@ export function planCortePort(entries, lines, writeOffs, commissionRate, effecti
     }
     writeOffAllocations.push({ lineIndex: index, allocations });
   });
+
+  // #605 (H2): one transaction, at most MAX_TRANSACTION_WRITES writes — the
+  // corte itself plus room for its later anulación/corrección. Mirrors
+  // planCorte in src/lib/pointOfSale.ts; pointCutMathPort.test keeps both
+  // sides in lockstep.
+  const touchedEntries = new Set(
+    [...saleAllocations, ...writeOffAllocations].flatMap((group) => group.allocations.map((allocation) => allocation.entryId))
+  );
+  if (touchedEntries.size > MAX_TRANSACTION_WRITES - CUT_FIXED_WRITES) {
+    errors.push(
+      `Este corte toca ${touchedEntries.size} entregas distintas; el máximo por operación es ${MAX_TRANSACTION_WRITES - CUT_FIXED_WRITES}. Regístralo en partes más pequeñas.`
+    );
+  }
 
   const remainingUnits = [...state.values()].reduce((sum, cell) => sum + cell.left, 0);
   return summarizeCutAllocations(entries, lines, saleAllocations, writeOffAllocations, commissionRate, remainingUnits, errors);

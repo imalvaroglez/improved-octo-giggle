@@ -77,12 +77,17 @@ export async function convertOrderTrusted(params: ConvertOrderParams): Promise<C
   return res.data;
 }
 
+export type ExpectedPointAllocation = { entryId: string; quantity: number };
+
 export interface RegisterPointCutParams {
   storeId: string;
   pointId: string;
   intentId: string;
   effectiveDate: string;
   commissionRate: number;
+  observations?: string;
+  expectedWriteOffAllocations: Array<{ lineIndex: number; allocations: ExpectedPointAllocation[] }>;
+  expectedSaleAllocations: Array<{ lineIndex: number; allocations: ExpectedPointAllocation[] }>;
   lines: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>;
   writeOffs: Array<{ productId: string; variantId?: string; qty: number; reason: string }>;
 }
@@ -90,8 +95,30 @@ export interface RegisterPointCutParams {
 export interface RegisterPointCutResult {
   registered: boolean;
   alreadyRegistered?: boolean;
+  intentMismatch?: boolean;
+  existingOperation?: { id: string; units: number };
   corteId?: string;
   totals?: RegisterPointCutParams extends never ? never : Record<string, unknown>;
+}
+
+export type PointOperationIntentKind = "cut" | "withdraw";
+export interface PointOperationIntent<TPayload extends object = Record<string, unknown>> {
+  storeId: string;
+  pointId: string;
+  ownerUid: string;
+  kind: PointOperationIntentKind;
+  intentId: string;
+  payload: TPayload;
+  updatedAt?: unknown;
+}
+export async function managePointOperationIntentTrusted<TPayload extends object = Record<string, unknown>>(
+  input: { action: "save"; storeId: string; pointId: string; kind: PointOperationIntentKind; payload: TPayload } |
+    { action: "load"; storeId: string; pointId: string; kind: PointOperationIntentKind } |
+    { action: "clear"; storeId: string; pointId: string; kind: PointOperationIntentKind; intentId: string }
+): Promise<{ saved?: true; cleared?: true; intent?: PointOperationIntent<TPayload> | null }> {
+  const call = httpsCallable(functionsInstance(), "managePointOperationIntent");
+  const res = await call(input);
+  return res.data as { saved?: true; cleared?: true; intent?: PointOperationIntent<TPayload> | null };
 }
 
 export async function registerPointCutTrusted(params: RegisterPointCutParams): Promise<RegisterPointCutResult> {
@@ -201,15 +228,20 @@ export interface WithdrawLine {
 export interface WithdrawResult {
   withdrawn: boolean;
   alreadyWithdrawn?: boolean;
+  intentMismatch?: boolean;
+  existingOperation?: { id: string; units: number };
   units?: number;
 }
 
-export async function withdrawFromPointTrusted(params: {
+export interface WithdrawFromPointParams {
   storeId: string;
   pointId: string;
   intentId: string;
   lines: WithdrawLine[];
-}): Promise<WithdrawResult> {
+  expectedAllocations: ExpectedPointAllocation[];
+}
+
+export async function withdrawFromPointTrusted(params: WithdrawFromPointParams): Promise<WithdrawResult> {
   const call = httpsCallable<Parameters<typeof withdrawFromPointTrusted>[0], WithdrawResult>(functionsInstance(), "withdrawFromPoint");
   const res = await call(params);
   return res.data;

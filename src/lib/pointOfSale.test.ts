@@ -9,6 +9,8 @@ import {
   planCorte,
   pointSummaries,
   pointValuation,
+  stockTooLarge,
+  withdrawTooLarge,
 } from "./pointOfSale";
 
 // #524 — primer corte verificable: modelo y reglas del primer surtido
@@ -581,6 +583,21 @@ describe("planCorte (#524): venta, bajas, comisión y resultado con centavos exa
     expect(plan.saleAllocations).toEqual([]);
   });
 
+  it("rechaza cantidades fraccionarias sin calcular importes ni consumos parciales", () => {
+    const sale = planCorte(entries, [{ productId: "p1", markedPriceCents: 10000, soldQty: 1.5 }], [], 0.2);
+    expect(sale.errors.join(" ")).toMatch(/cantidad vendida.*entera/i);
+    expect(sale.saleAllocations).toEqual([]);
+    expect(sale.totals.grossSaleCents).toBe(0);
+    expect(sale.totals.netCents).toBe(0);
+    expect(sale.totals.soldCostCents).toBe(0);
+
+    const writeOff = planCorte(entries, [], [{ productId: "p1", markedPriceCents: 10000, qty: 1.5, reason: "Prueba" }], 0.2);
+    expect(writeOff.errors.join(" ")).toMatch(/cantidad.*entera/i);
+    expect(writeOff.writeOffAllocations).toEqual([]);
+    expect(writeOff.totals.writeOffCostCents).toBe(0);
+    expect(writeOff.totals.remainingUnits).toBe(10);
+  });
+
   it("la comisión se redondea UNA vez al centavo", () => {
     const odd = [{ ...entries[0], id: "e1", quantity: 3, markedPriceCents: 9999 }];
     const plan = planCorte(odd, [{ productId: "p1", markedPriceCents: 9999, soldQty: 3 }], [], 0.2);
@@ -700,5 +717,38 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
     const operaciones = [original, primera, segunda, correccion, segundaCorreccion];
     expect(corteUndoImpediments(segunda, operaciones, new Set()).reductionOnly).toBe(false);
     expect(corteUndoImpediments(segunda, [...operaciones, cortePosterior], new Set()).reductionOnly).toBe(true);
+  });
+});
+
+describe("#605 (H2): presupuesto de escrituras por transacción", () => {
+  const NOW = "2026-12-01T12:00:00.000Z";
+  const lots = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `lot${i}`, pointId: "pt1", productId: "p1", productName: "Reloj",
+      entryDate: "2026-11-01", quantity: 1, consumedQty: 0, markedPriceCents: 10000,
+      unitCostCents: 5000, createdAt: NOW,
+    }));
+
+  it("un corte que toca 496 entregas cabe (496 + 4 fijas = 500 escrituras)", () => {
+    const plan = planCorte(lots(496), [{ productId: "p1", markedPriceCents: 10000, soldQty: 496 }], [], 0.2);
+    expect(plan.errors).toEqual([]);
+  });
+
+  it("un corte que toca 497 entregas se rechaza: Firestore admite 500 escrituras por transacción", () => {
+    const plan = planCorte(lots(497), [{ productId: "p1", markedPriceCents: 10000, soldQty: 497 }], [], 0.2);
+    expect(plan.errors[0]).toMatch(/497 entregas distintas.*496.*partes más pequeñas/);
+  });
+
+  it("un retiro de 249 productos con una entrada cada uno cabe (249 + 249 + 1 = 499)", () => {
+    expect(withdrawTooLarge(249, 249)).toBe(false);
+  });
+
+  it("un retiro de 250 productos con una entrada cada uno no cabe (250 + 250 + 1 = 501)", () => {
+    expect(withdrawTooLarge(250, 250)).toBe(true);
+  });
+
+  it("un surtido con 249 productos y 250 entregas cabe; agregar otro producto rebasa las 500 escrituras", () => {
+    expect(stockTooLarge(249, 250)).toBe(false);
+    expect(stockTooLarge(250, 250)).toBe(true);
   });
 });

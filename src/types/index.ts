@@ -492,6 +492,7 @@ export type PointOperation = {
   entryCount?: number;
   units?: number;
   // corte
+  observations?: string;
   effectiveDate?: string;
   commissionRate?: number;
   lines?: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>;

@@ -2,6 +2,7 @@ import { initializeApp } from "firebase-admin/app";
 export { applyCredit, releaseCredit } from "./applyCredit.mjs";
 export { convertOrderToFirstSurtido } from "./convertOrderToPoint.mjs";
 export { registerPointCut, registerPointCutPayment, annulPointCut, correctPointCut } from "./pointCut.mjs";
+export { managePointOperationIntent } from "./pointOperationIntents.mjs";
 export { savePointIdentity } from "./pointIdentity.mjs";
 export { stockPointFromWarehouse, withdrawFromPoint } from "./pointStock.mjs";
 export { deliverPointExhibitors, confirmPointExhibitorCost, withdrawPointExhibitors } from "./pointExhibitors.mjs";

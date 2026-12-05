@@ -262,3 +262,35 @@ describe("BottomNav compacta (#582)", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 });
+
+// #597: a page's sticky bar sits above the nav through this variable; a guessed
+// height let the nav cover the bar's main action at 390 px (two-line labels).
+describe("BottomNav altura medida (#597)", () => {
+  it("publica su altura real, área segura incluida, en --bottom-nav-height de su contenedor", () => {
+    let notify: (() => void) | null = null;
+    const original = globalThis.ResizeObserver;
+    class FakeResizeObserver {
+      constructor(callback: () => void) {
+        notify = callback;
+      }
+      observe() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+    const shell = document.createElement("div");
+    document.body.appendChild(shell);
+    try {
+      const { unmount } = render(<BottomNav active="inicio" storeType="inventory_tiered" />, { container: shell });
+      const nav = shell.querySelector("nav")!;
+      expect(nav).not.toBeNull();
+      expect(shell.style.getPropertyValue("--bottom-nav-height")).toBe("0px");
+      vi.spyOn(nav, "getBoundingClientRect").mockReturnValue({ height: 91.5 } as DOMRect);
+      notify!();
+      expect(shell.style.getPropertyValue("--bottom-nav-height")).toBe("91.5px");
+      unmount();
+    } finally {
+      globalThis.ResizeObserver = original;
+      shell.remove();
+    }
+  });
+});
