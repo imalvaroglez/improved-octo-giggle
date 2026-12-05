@@ -47,8 +47,9 @@ contra lo servido + tag `release/last`.
 
 | Síntoma | Acción |
 |---|---|
+| Gate #693: comprobante ausente, vencido, mal firmado o incompleto | La mutación productiva se detiene. Release registra SHA, ventana, `run_id` e intento; el custodio independiente corrige y firma evidencia. Si hay excepción válida, el PO la firma para un componente y el intento siguiente, el custodio vuelve a firmar el comprobante y Release reintenta el mismo `run_id`. No basta con rerun a ciegas. |
 | Gate del run en rojo (suite/deploy) | La ventana se detiene sola (fail-closed). Revisar el run; si es un flake conocido (ver #291), `gh run rerun <id> --failed` y luego **despacho manual** (abajo). Si es real: corregir en rama+PR; la historia queda Por liberar para la siguiente ventana. |
-| El scheduler no arrancó / corrido tarde | **Despacho manual de respaldo**: Actions → `release-window` → Run workflow (sin dry_run). Idéntico camino y gates. Alternativa última: el despacho directo de siempre (`ci.yml` → `release_production=true`). |
+| El scheduler no arrancó / corrido tarde | **Despacho manual de respaldo**: Actions → `release-window` → Run workflow (sin dry_run). Idéntico camino y gates. Alternativa: despacho manual de `ci.yml` con `release_production=true`; conserva los mismos gates, incluido #693. |
 | Ventana anterior aún corriendo | `concurrency` encola la nueva; no hay acción. |
 | «main se movió tras el congelamiento» | El orquestador canceló el run y NO liberó nada. Reintentar con despacho manual en cuanto main esté quieto (segundos). |
 | Producción no sirve la versión tras el deploy | La ventana falla en verificación. NO reintentar a ciegas: revisar el deploy en Vercel y el log del run; recuperar por despacho manual tras entender la causa. |
