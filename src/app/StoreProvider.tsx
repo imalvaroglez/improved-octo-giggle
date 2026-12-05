@@ -76,7 +76,7 @@ import {
   saveCardPayment,
   convertOrderToFirstSurtidoTx,
 } from "./firebase/firestoreData";
-import { effectiveOrderStatus, migrateOrder, paymentStatusForOrder } from "../lib/orders";
+import { effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, paymentStatusForOrder } from "../lib/orders";
 import { deliveryWithBalanceBlocked, sameInstallmentPlan, uncoveredBalanceCents } from "../features/orders/installments";
 import {
   buildAdjustmentRecord,
@@ -1427,6 +1427,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     upsertOrder: async (order, options) => {
       const currentUser = requireAuthenticatedUser();
+      if (invalidOrderQuantityIndexes(order).length > 0) {
+        throw new Error("Cada línea necesita una cantidad entera positiva.");
+      }
       // Canonical v2 snapshot before it touches either store: migration +
       // paymentStatus derivation in one place for every caller.
       const nextOrder = {

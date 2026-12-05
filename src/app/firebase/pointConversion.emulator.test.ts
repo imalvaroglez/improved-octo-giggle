@@ -11,11 +11,11 @@ import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
-import { registerDeliveryTx } from "./firestoreData";
+import { convertOrderToFirstSurtidoTx, registerDeliveryTx } from "./firestoreData";
 
-const holder = vi.hoisted(() => ({ db: null as any, uid: null as string | null }));
+const holder = vi.hoisted(() => ({ db: null as any, uid: null as string | null, app: null as any }));
 vi.mock("./config", () => ({
-  getFirebase: () => ({ db: holder.db, auth: { currentUser: { uid: holder.uid } } }),
+  getFirebase: () => ({ db: holder.db, app: holder.app, auth: { currentUser: { uid: holder.uid } } }),
   isFirebaseConfigured: () => true,
   FIREBASE_EMULATOR_ENABLED: true,
 }));
@@ -90,6 +90,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
       });
       await setDoc(doc(fs, "orders/order-ok"), orderDoc("order-ok"));
       await setDoc(doc(fs, "orders/order-paid"), orderDoc("order-paid", { paymentsReceivedCents: 5000 }));
+      await setDoc(doc(fs, "orders/order-pending-deposit"), orderDoc("order-pending-deposit", { deposit: 200 }));
       await setDoc(doc(fs, "orders/order-clean2"), orderDoc("order-clean2"));
       await setDoc(doc(fs, "orders/order-noline"), orderDoc("order-noline", {
         items: [{ productName: "Regalo suelto", quantity: 1, unitPrice: 100, subtotal: 100 }],
@@ -139,8 +140,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
       // #568 (contrato 28-nov): the obligatory regression starts from the
       // NORMAL Pedidos flow — a confirmed order with NO deliveries yet.
       await setDoc(doc(fs, "orders/order-flujo"), orderDoc("order-flujo"));
+      await setDoc(doc(fs, "orders/order-wrapper-optional"), orderDoc("order-wrapper-optional"));
       await setDoc(doc(fs, "points/pt-store__fluja"), {
         id: "pt-store__fluja", storeId: "pt-store", name: "Vitrina recepción", active: true,
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "points/pt-store__wrapper"), {
+        id: "pt-store__wrapper", storeId: "pt-store", name: "Vitrina wrapper", active: true,
         createdAt: NOW, updatedAt: NOW,
       });
     });
@@ -148,9 +154,34 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
     // (rules: entry.by == request.auth.uid) — same person as the conversion.
     holder.db = env.authenticatedContext(operator.uid).firestore();
     holder.uid = operator.uid;
+    holder.app = operator.app;
   });
   afterAll(async () => {
     await env?.cleanup();
+  });
+
+  it("el wrapper omite piecesStayedAtPoint ausente al invocar Functions y convierte sin alterar el almacén", async () => {
+    const before = {
+      p1: (await getDoc(doc(holder.db, "products/p1"))).data()!.quantityOnHand,
+      cafe: (await getDoc(doc(holder.db, "products/p2"))).data()!.variants[0].quantityOnHand,
+    };
+
+    const result = await convertOrderToFirstSurtidoTx({
+      storeId: "pt-store", pointId: "pt-store__wrapper", orderId: "order-wrapper-optional",
+      physicalDate: "2026-11-21", intentId: "int-wrapper-optional",
+    });
+
+    expect(result).toMatchObject({ converted: true, entryCount: 2, units: 5 });
+    const order = (await getDoc(doc(holder.db, "orders/order-wrapper-optional"))).data()!;
+    expect(order.convertedToPointId).toBe("pt-store__wrapper");
+    expect((await getDoc(doc(holder.db, "pointEntries/pe_int-wrapper-optional_0"))).data()!).toMatchObject({
+      productId: "p1", quantity: 2, originOrderId: "order-wrapper-optional",
+    });
+    expect((await getDoc(doc(holder.db, "pointEntries/pe_int-wrapper-optional_1"))).data()!).toMatchObject({
+      productId: "p2", variantId: "v-cafe", quantity: 3, originOrderId: "order-wrapper-optional",
+    });
+    expect((await getDoc(doc(holder.db, "products/p1"))).data()!.quantityOnHand).toBe(before.p1);
+    expect((await getDoc(doc(holder.db, "products/p2"))).data()!.variants[0].quantityOnHand).toBe(before.cafe);
   });
 
   it("convierte un pedido confirmado: entradas exactas, vínculo y evidencia; el almacén no vuelve a descontar", async () => {
@@ -211,6 +242,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
     const order = (await getDoc(doc(holder.db, "orders/order-paid"))).data()!;
     expect(order.convertedToPointId).toBeUndefined();
     expect((await getDoc(doc(holder.db, "pointOperations/conv_int-3"))).exists()).toBe(false);
+  });
+
+  it("un anticipo heredado aún sin materializar bloquea la conversión y permanece intacto", async () => {
+    await expect(convert(operator.app, {
+      storeId: "pt-store", pointId: "pt-store__mostrador", orderId: "order-pending-deposit",
+      physicalDate: "2026-11-21", intentId: "int-pending-deposit",
+    })).rejects.toThrow(/anticipo/i);
+    const order = (await getDoc(doc(holder.db, "orders/order-pending-deposit"))).data()!;
+    expect(order).toMatchObject({ deposit: 200 });
+    expect(order.convertedToPointId).toBeUndefined();
+    expect((await getDoc(doc(holder.db, "pointOperations/conv_int-pending-deposit"))).exists()).toBe(false);
   });
 
   it("una línea sin producto identificable detiene la conversión", async () => {

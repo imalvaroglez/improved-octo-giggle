@@ -73,4 +73,12 @@ describe("#552 — upsertOrder respeta el expectedRevision explícito del llamad
     expect(hooks.save).toHaveBeenCalledTimes(1);
     expect(hooks.save.mock.calls[0][2]).toBe(1);
   });
+
+  it("rechaza cantidades inválidas antes de normalizarlas o llamar la transacción (#714)", async () => {
+    render(<StoreProvider><Probe /></StoreProvider>);
+    await waitFor(() => expect(context.state.orders).toHaveLength(1));
+    const invalid = { ...saved, items: [{ ...saved.items[0], quantity: 0 }] };
+    await expect(context.upsertOrder(invalid)).rejects.toThrow(/cantidad.*entera positiva/i);
+    expect(hooks.save).not.toHaveBeenCalled();
+  });
 });
