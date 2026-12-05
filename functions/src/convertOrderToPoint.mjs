@@ -33,6 +33,23 @@ const MAX_ENTRY_DOCS = 200;
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+function isRealDate(value) {
+  if (typeof value !== "string" || !DATE_RE.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+function mexicoMonthKey(value) {
+  if (DATE_RE.test(value)) return isRealDate(value) ? value.slice(0, 7) : null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "America/Mexico_City", year: "numeric", month: "2-digit",
+  }).formatToParts(date);
+  return `${parts.find((part) => part.type === "year")?.value}-${parts.find((part) => part.type === "month")?.value}`;
+}
+
 async function requireOperator(db, storeId, auth) {
   const uid = auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
@@ -59,10 +76,15 @@ function isoNow() {
 
 /**
  * Convert a confirmed order into a point's first surtido.
- * data: { storeId, pointId, orderId, physicalDate, intentId }
+ * data: { storeId, pointId, orderId, physicalDate, intentId, piecesStayedAtPoint }
  * physicalDate: the real delivery date (YYYY-MM-DD) the pieces entered the
  * point. Returns { converted, entryCount, units } — or
  * { converted: false, alreadyConverted: true } on an idempotent retry.
+ * #568 (PO 28-nov): an «Entregado» order whose delivery ledger is COMPLETE
+ * is eligible too (the Pedidos flow flips the status when the last piece is
+ * registered); whenever the order carries deliveries, piecesStayedAtPoint
+ * must be Fer's EXPLICIT confirmation that every piece stayed at the point —
+ * status and delivered quantities alone prove nothing about the destination.
  */
 export const convertOrderToFirstSurtido = onCall(
   {
@@ -74,13 +96,16 @@ export const convertOrderToFirstSurtido = onCall(
     minInstances: 0,
   },
   async (req) => {
-    const { storeId, pointId, orderId, physicalDate, intentId } = req.data ?? {};
+    const { storeId, pointId, orderId, physicalDate, intentId, piecesStayedAtPoint } = req.data ?? {};
     if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
     if (typeof pointId !== "string" || !pointId) throw new HttpsError("invalid-argument", "Falta el punto de venta.");
     if (typeof orderId !== "string" || !orderId) throw new HttpsError("invalid-argument", "Falta el pedido.");
     if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
-    if (typeof physicalDate !== "string" || !DATE_RE.test(physicalDate)) {
+    if (!isRealDate(physicalDate)) {
       throw new HttpsError("invalid-argument", "La fecha física no es válida.");
+    }
+    if (piecesStayedAtPoint !== undefined && typeof piecesStayedAtPoint !== "boolean") {
+      throw new HttpsError("invalid-argument", "La confirmación de las piezas no es válida.");
     }
 
     const db = getFirestore();
@@ -93,6 +118,15 @@ export const convertOrderToFirstSurtido = onCall(
       const opRef = db.collection("pointOperations").doc(opId);
       const savedOp = await tx.get(opRef);
       if (savedOp.exists) {
+        // #568 r2 (hallazgo Testing × #617): the idempotent retry must prove
+        // the SAME store, point AND order — finding conv_${intentId} alone
+        // blessed a foreign conversion's data as «already converted».
+        const savedConfirmation = savedOp.get("piecesStayedAtPoint");
+        if (savedOp.get("storeId") !== storeId || savedOp.get("pointId") !== pointId || savedOp.get("orderId") !== orderId ||
+            savedOp.get("physicalDate") !== physicalDate ||
+            (savedConfirmation !== undefined && savedConfirmation !== (piecesStayedAtPoint === true))) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
         return { converted: false, alreadyConverted: true, pointId: savedOp.get("pointId") };
       }
 
@@ -114,20 +148,24 @@ export const convertOrderToFirstSurtido = onCall(
       if (order.convertedToPointId) {
         throw new HttpsError("failed-precondition", "El pedido ya fue convertido a un punto de venta; solo puede convertirse una vez.");
       }
-      if (order.orderStatus !== "confirmed") {
-        throw new HttpsError("failed-precondition", "Solo un pedido confirmado puede usarse como surtido inicial.");
+      // #568 (contrato 28-nov): «Entregado» con registro completo también
+      // puede ser el surtido inicial — el flujo de Pedidos pasa el pedido a
+      // «Entregado» al registrar la última pieza, y Fer no debe deshacer ese
+      // registro para poder surtir el punto.
+      if (order.orderStatus !== "confirmed" && order.orderStatus !== "delivered") {
+        throw new HttpsError(
+          "failed-precondition",
+          "Solo un pedido confirmado — o entregado con su registro completo — puede usarse como surtido inicial."
+        );
       }
       if ((order.deposit ?? 0) > 0) {
         throw new HttpsError("failed-precondition", "El pedido tiene un anticipo registrado; no puede convertirse.");
       }
-      if ((order.paymentsReceivedCents ?? 0) > 0 || order.paymentStatus === "partial" || order.paymentStatus === "paid") {
+      if ((order.paymentsReceivedCents ?? 0) > 0 || (order.paymentsRevision ?? 0) > 0 || order.paymentStatus === "partial" || order.paymentStatus === "paid") {
         throw new HttpsError("failed-precondition", "El pedido ya tiene cobros registrados.");
       }
       if ((order.creditAppliedCents ?? 0) > 0) {
         throw new HttpsError("failed-precondition", "El pedido tiene crédito aplicado desde otro pedido.");
-      }
-      if (Array.isArray(order.deliveries) && order.deliveries.length > 0) {
-        throw new HttpsError("failed-precondition", "El pedido ya registra entregas.");
       }
       if (Array.isArray(order.incidents) && order.incidents.length > 0) {
         throw new HttpsError("failed-precondition", "El pedido tiene incidencias registradas.");
@@ -137,6 +175,85 @@ export const convertOrderToFirstSurtido = onCall(
       const items = itemsOf(order);
       if (items.length === 0) {
         throw new HttpsError("failed-precondition", "El pedido no tiene piezas para surtir.");
+      }
+      // #568 (PO 28-nov): a COMPLETE delivery ledger no longer blocks the
+      // conversion — the pieces stayed at the point to sell later, and the
+      // order's reservation becomes the point's merchandise with its history
+      // intact. PENDING pieces still block: a converted order takes no
+      // further deliveries (#563), so they would strand. Dimension math
+      // mirrors the client's pendingDeliveries (ordered minus delivered).
+      const pendingByDimension = new Map();
+      for (const raw of items) {
+        const item = raw ?? {};
+        if (typeof item.productId !== "string" || !item.productId) continue;
+        const key = item.variantId ? `${item.productId}:${item.variantId}` : item.productId;
+        const quantity = Math.max(1, Math.round(Number(item.quantity) || 1));
+        pendingByDimension.set(key, (pendingByDimension.get(key) ?? 0) + quantity);
+      }
+      for (const event of Array.isArray(order.deliveries) ? order.deliveries : []) {
+        for (const line of Array.isArray(event.lines) ? event.lines : []) {
+          const key = line.variantId ? `${line.productId}:${line.variantId}` : line.productId;
+          const left = pendingByDimension.get(key);
+          if (left != null) {
+            pendingByDimension.set(key, Math.max(0, left - Math.max(0, Math.round(Number(line.quantity) || 0))));
+          }
+        }
+      }
+      const hasDeliveries = Array.isArray(order.deliveries) && order.deliveries.length > 0;
+      const pendingPieces = hasDeliveries ? [...pendingByDimension.values()].reduce((sum, n) => sum + n, 0) : 0;
+      if (pendingPieces > 0) {
+        throw new HttpsError(
+          "failed-precondition",
+          `Al pedido le faltan ${pendingPieces} ${pendingPieces === 1 ? "pieza" : "piezas"} por registrar su entrega. ` +
+            "Regístralas primero desde el pedido si también quedaron en el punto; si no llegaron al punto, su tratamiento sigue pendiente de Producto."
+        );
+      }
+      // #568 (contrato 28-nov): with a delivery ledger, the save itself must
+      // carry Fer's explicit confirmation — the state and the quantities do
+      // NOT prove the pieces stayed at the point. Without it, nothing moves.
+      // #568 r2 (hallazgo Testing): «Entregado» WITHOUT a ledger proves even
+      // less — an empty deliveries array is not destination evidence either.
+      if ((hasDeliveries || order.orderStatus === "delivered") && piecesStayedAtPoint !== true) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Confirma que todas las piezas quedaron en este punto para venderse después; sin esa confirmación el pedido no se convierte."
+        );
+      }
+      // #568 QA: do not create point stock retroactively in an authorized
+      // close. Read closes INSIDE this transaction so a close authorized while
+      // conversion is in flight is honored. Delivery dates and the stock
+      // entry's physical date both affect the closed month.
+      const closedPeriodsSnap = await tx.get(
+        db.collection("closes").where("storeId", "==", storeId)
+      );
+      const closedPeriods = new Set(
+        closedPeriodsSnap.docs
+          .map((close) => close.get("period") ?? close.get("month"))
+          .filter((period) => typeof period === "string")
+      );
+      const periodKeys = new Set([mexicoMonthKey(physicalDate)]);
+      for (const delivery of Array.isArray(order.deliveries) ? order.deliveries : []) {
+        const deliveredAt = delivery?.deliveredAt;
+        const period = typeof deliveredAt === "string" ? mexicoMonthKey(deliveredAt) : null;
+        if (!period) {
+          throw new HttpsError(
+            "failed-precondition",
+            "La fecha de entrega del pedido requiere revisión antes de convertirlo."
+          );
+        }
+        periodKeys.add(period);
+      }
+      if (order.orderStatus === "delivered" && !hasDeliveries && closedPeriods.size > 0) {
+        throw new HttpsError(
+          "failed-precondition",
+          "La fecha de entrega de este pedido no se puede comprobar; revisa el cierre autorizado antes de convertirlo."
+        );
+      }
+      if ([...periodKeys].some((period) => period && closedPeriods.has(period))) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Ese mes ya está cerrado y autorizado; no se puede convertir la entrega del pedido."
+        );
       }
       const products = new Map();
       for (const raw of items) {
@@ -241,11 +358,18 @@ export const convertOrderToFirstSurtido = onCall(
         intentionId: intentId,
         orderId,
         physicalDate,
+        piecesStayedAtPoint: piecesStayedAtPoint === true,
         entryCount: entries.length,
         units,
         confirmedBy: by,
         confirmedAt: at,
       });
+      for (const period of periodKeys) {
+        if (!period) continue;
+        tx.set(db.collection("adminStores").doc(storeId).collection("pointCloseRevisions").doc(period), {
+          revision: FieldValue.increment(1),
+        }, { merge: true });
+      }
       return { converted: true, entryCount: entries.length, units };
     });
   }

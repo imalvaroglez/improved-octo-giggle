@@ -41,6 +41,14 @@ describe("order profit with full sale cost", () => {
     expect(negotiated.profitCents).toBe(5400 - 3000 - 90);
   });
 
+  it("keeps a color's peso cost in exact cents when valuing a sold line", () => {
+    const variant: OrderItem = {
+      productId: "ring", variantId: "v_gold", variantColor: "Dorado", productName: "Anillo",
+      quantity: 1, unitPrice: 40, subtotal: 40, cost: 26.25,
+    };
+    expect(itemsProfitBreakdown([variant], "store", []).acquisitionCents).toBe(2625);
+  });
+
   it("reports no profit when no line has a known cost (honest 'sin costo')", () => {
     const unknown = orderProfitBreakdown({ ...order, items: [{ ...ring, cost: undefined }] }, [receivedTrip(300)]);
     expect(unknown.profitCents).toBeNull();
