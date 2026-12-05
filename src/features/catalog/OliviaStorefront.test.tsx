@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, within, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { act, render, screen, within, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { OliviaStorefront } from "./OliviaStorefront";
 import { OLIVIA_CONTENT } from "../../lib/oliviaContent";
 import { PublicCatalogNotFoundError, PublicCatalogUnpublishedError } from "../../app/firebase/publicCatalog";
@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   saveStorefront: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
+  beforePassiveEffects: null as (() => void) | null,
 }));
 vi.mock("../../design-system", async (importOriginal) => ({
   ...await importOriginal<object>(),
@@ -48,6 +49,17 @@ vi.mock("../../app/firebase/publicCatalog", () => ({
     }
   },
 }));
+vi.mock("./useSeo", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./useSeo")>();
+  const { useLayoutEffect } = await import("react");
+  return {
+    ...actual,
+    useSeo: (input: Parameters<typeof actual.useSeo>[0]) => {
+      actual.useSeo(input);
+      useLayoutEffect(() => { mocks.beforePassiveEffects?.(); });
+    },
+  };
+});
 
 const store: PublicStore = {
   storeId: "store_olivia",
@@ -119,6 +131,7 @@ async function openDrawer() {
 }
 
 beforeEach(() => {
+  mocks.beforePassiveEffects = null;
   if (typeof globalThis.localStorage === "undefined") {
     const entries = new Map<string, string>();
     Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
@@ -165,14 +178,53 @@ describe("filtro por acabado", () => {
     const grid = within(view.container);
     await grid.findByRole("article", { name: "Anillo Blossom" });
     expect(grid.getByLabelText("Acabado")).toBeTruthy();
-    fireEvent.change(grid.getByLabelText("Acabado"), { target: { value: "plateado" } });
+    // #544 r3: capture the LIVE select node at event time — if the failure
+    // comes with a DIFFERENT node, the surface REMOUNTED (a data refresh
+    // flicker resets the filter state); the same node with value="" is a
+    // controlled clamp or an in-place reset. Decisive next-occurrence
+    // evidence the value/options alone could not tell apart.
+    const selectAtEvent = grid.getByLabelText("Acabado") as HTMLSelectElement;
+    fireEvent.change(selectAtEvent, { target: { value: "plateado" } });
     expect(grid.getByRole("article", { name: "Aretes Luna" })).toBeTruthy();
     // The list re-renders asynchronously after the filter change — wait for the
     // filtered-out card to leave the DOM instead of asserting synchronously.
     // #252: CI runners can take longer than the default 1s to settle that
     // re-render; an explicit generous timeout removes the flake without
     // weakening the assertion.
-    await waitFor(() => expect(grid.queryByRole("article", { name: "Anillo Blossom" })).toBeNull(), { timeout: 5000 });
+    // #544 (3rd reopened flake): the failure itself carries the deciding
+    // evidence — if the filtered card is still there, the error embeds the
+    // select's live value and option count, telling a controlled-select clamp
+    // (value="" opts=1: options missing at event time) apart from a filter
+    // that applied and was reset (value="plateado" opts=3).
+    await waitFor(() => {
+      if (grid.queryByRole("article", { name: "Anillo Blossom" })) {
+        // Read the ACABADO select by its label — a bare querySelector("select")
+        // grabbed «Ordenar por» (the first select in the DOM) and the evidence
+        // described the wrong control (dictamen #550, 28-nov).
+        const select = grid.queryByLabelText("Acabado") as HTMLSelectElement | null;
+        const remounted = select !== null && select !== selectAtEvent;
+        throw new Error(`#544 flake diag: filtered card still present. remount=${remounted} acabado=${select ? `value="${select.value}" opts=${[...select.options].map((o) => o.value).join(",")}` : "none"}`);
+      }
+    }, { timeout: 5000 });
+  });
+
+  it("conserva una selección hecha al montar después de que el catálogo ya cargó", async () => {
+    let resolveStore!: (value: PublicStore) => void;
+    mocks.loadPublicStore.mockImplementationOnce(() => new Promise((resolve) => { resolveStore = resolve; }));
+    mocks.beforePassiveEffects = () => {
+      const select = screen.queryByLabelText("Acabado") as HTMLSelectElement | null;
+      if (!select) return;
+      mocks.beforePassiveEffects = null;
+      act(() => fireEvent.change(select, { target: { value: "plateado" } }));
+    };
+
+    const view = render(<OliviaStorefront route={categoryRoute} />);
+    await act(async () => { resolveStore(store); });
+    const grid = within(view.container);
+
+    expect(await grid.findByRole("article", { name: "Aretes Luna" })).toBeTruthy();
+    expect(grid.getByLabelText("Acabado")).toHaveProperty("value", "plateado");
+    expect(grid.queryByRole("article", { name: "Anillo Blossom" })).toBeNull();
   });
 });
 
