@@ -1,5 +1,23 @@
 [
   {
+    "version": "1.29.0",
+    "date": "2026.12.05",
+    "title": "Historial verificable de existencias, empaques con suministros y dinero mejor protegido",
+    "notes": [
+      "Productos. Cada producto con existencias muestra su historial verificable: entradas, salidas y movimientos con su origen legible (pedido, compra o punto de venta), para conciliar sin adivinar.",
+      "Empaques. Configuras los empaques desde los suministros ya registrados: varios niveles en una sola selección, costo promedio como estimación y regreso directo a tu categoría en Estrategia de precios. La captura sobrevive salir y volver.",
+      "Cierre mensual. Un gasto con fecha que no se puede interpretar ya no bloquea el cierre completo: queda señalado y fuera de las cifras hasta que lo revises, y la autorización espera a eso.",
+      "Pedidos. Un pedido ya convertido a punto de venta queda protegido: ninguna vía puede registrarle cobros nuevos y su saldo se conserva como historial. Los cobros ya hechos no cambian.",
+      "Pedidos. El total estimado ya no suma líneas con cantidad 0 o vacía: cuentan sólo las piezas que realmente se pidieron.",
+      "Posventa. Cerrar una incidencia sin cambio y corregir el saldo quedaron claros: cada paso explica qué pasa con el dinero antes de confirmar.",
+      "Tiendas. Al renombrar tu tienda, la app te avisa antes de cambiar el enlace público del catálogo y te muestra el enlace nuevo y el anterior.",
+      "Puntos de venta. «Usar como surtido inicial» ya no se rechaza cuando hay pedidos confirmados que aún no registran su entrega.",
+      "Puntos de venta. El motivo de un rechazo se guarda limpio, sin sufijos repetidos, y los nombres con caracteres invisibles dejan de confundir.",
+      "Avisos. Ningún aviso tapa tus botones ni la navegación, ni siquiera al final del scroll.",
+      "Escritorio. El foco del teclado es visible en toda la navegación."
+    ]
+  },
+  {
     "version": "1.28.0",
     "date": "2026.12.04",
     "title": "Costos heredados sin tickets antiguos y precios mejor asegurados",
