@@ -5,7 +5,7 @@ import { ToastProvider } from "../../design-system";
 import { HomeScreen } from "./HomeScreen";
 import { fixtureState } from "../../lib/testFixtures";
 import { orderReference } from "../../lib/orders";
-import { StaleOrderError } from "../../app/firebase/firestoreData";
+import { CONVERTED_ORDER_MESSAGE, StaleOrderError } from "../../app/firebase/firestoreData";
 import { resetReturnOriginForTests, takeReturnOrigin } from "../../lib/returnOrigin";
 import { currentMonth } from "../../lib/resellerRanking";
 import type { AppState, Order, Product } from "../../types";
@@ -630,6 +630,17 @@ describe("#539 Inicio → pedido exacto y «Preparar» con confirmación", () =>
     mocks.upsertOrder.mockRejectedValueOnce(new StaleOrderError());
     fireEvent.click(await screen.findByRole("button", { name: "Marcar listo" }));
     expect(await screen.findByText("El pedido cambió en otro dispositivo. Vuelve a entrar para ver la versión reciente.")).toBeTruthy();
+  });
+
+  it("si Preparar descubre la conversión, Inicio quita el pedido de las acciones cobrables", async () => {
+    const order = confirmedOrder();
+    mocks.upsertOrder.mockRejectedValueOnce(new StaleOrderError({ ...order, convertedToPointId: "point-1" }));
+    mountWith(order);
+    fireEvent.click(await screen.findByRole("button", { name: "Preparar" }));
+    await settle();
+    fireEvent.click(confirmButton());
+    expect(await screen.findByText(CONVERTED_ORDER_MESSAGE)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Preparar" })).toBeNull());
   });
 
   it("si el pedido de la confirmación sale de la tienda mientras el diálogo está abierto, se cierra y no reaparece al volver", async () => {

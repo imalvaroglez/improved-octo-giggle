@@ -152,6 +152,20 @@ describe("automatic saldo a favor compensation (#189)", () => {
     expect(retryCall.entry.amountCents).toBe(first.entry.amountCents);
   });
 
+  it("#563: a destination converted mid-flight refuses quietly — no sync error, the listener replans", async () => {
+    hooks.apply.mockRejectedValue(
+      new Error("Un pedido convertido a un punto de venta no participa en la compensación de saldo a favor: su cobro se registra en el corte del punto.")
+    );
+    await mount();
+    await waitFor(() => expect(hooks.apply).toHaveBeenCalledTimes(1));
+    // The refusal is expected concurrency: nothing surfaces (the round-trip
+    // that carried the conversion also carries the replan).
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(context.syncError).toBeFalsy();
+  });
+
   it("restitutes the consumed credit when an order is validly cancelled", async () => {
     // Steady state: compensation already applied.
     hooks.load.mockResolvedValue(stateWith([

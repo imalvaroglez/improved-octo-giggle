@@ -694,6 +694,9 @@ service cloud.firestore {
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
         && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries'])
+        // #563: only the conversion callable (Admin SDK) writes the point
+        // link — a fabricated create must not arrive already "converted".
+        && !request.resource.data.keys().hasAny(['convertedToPointId'])
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.
@@ -701,14 +704,38 @@ service cloud.firestore {
       allow update: if canOperateStore(resource.data.storeId)
         && canOperateStore(request.resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId
+        // #563: after conversion, client writes may carry the history forward
+        // but cannot change commercial or evidence fields. Keep this as a
+        // conditional branch so converted orders skip the expensive ordinary
+        // money/delivery validation below (Firestore Rules has a 1000-step
+        // evaluation budget). Trusted operations use Admin SDK callables.
+        && (('convertedToPointId' in resource.data)
+          ? !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+              'id', 'storeId', 'customerId', 'customerName', 'items', 'deposit',
+              'orderStatus', 'paymentStatus', 'promisedDate', 'installments',
+              'installmentsReservedAt', 'installmentsHistory', 'paymentsReceivedCents',
+              'paymentsRevision', 'lastPaymentId', 'inheritedDepositMaterialized',
+              'depositCorrections', 'deliveries', 'deliveredWithBalanceCents',
+              'deliveredWithBalanceConfirmedAt', 'deliveredWithBalanceConfirmedBy',
+              'creditAppliedCents', 'creditConsumedCents', 'creditLedger',
+              'incidents', 'saleExpenses', 'convertedToPointId', 'revision',
+              'lastMutationId', 'schemaVersion', 'status', 'productId',
+              'productName', 'quantity', 'cost', 'price', 'priceTier'
+            ])
+          : (
         // #380 prototype: saldo a favor moves ONLY through the trusted
         // applyCredit/releaseCredit callables. The Admin SDK bypasses rules
         // (IAM), so the FINAL protection is this total client-side lock:
         // any CHANGE to the credit fields from a client SDK is denied.
         // Verbatim carries (unchanged keys) are unaffected — ordinary
         // saves keep working.
-        && !request.resource.data.diff(resource.data).affectedKeys()
+        !request.resource.data.diff(resource.data).affectedKeys()
           .hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger'])
+        // #563: the point link is set once by the conversion callable and
+        // never moves from a client — removing it would resurrect the order
+        // as collectable and re-join credit compensation.
+        && !request.resource.data.diff(resource.data).affectedKeys()
+          .hasAny(['convertedToPointId'])
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision'])
             || validMoneyUpdate(id, resource.data, request.resource.data))
         // #218: legacy deposit cannot rise after receipts, and is frozen once
@@ -787,7 +814,7 @@ service cloud.firestore {
                   || request.resource.data.diff(resource.data).affectedKeys()
                     .hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision']))))
         && (resource.data.get('inheritedDepositMaterialized', false) != true
-            || request.resource.data.get('inheritedDepositMaterialized', false) == true);
+            || request.resource.data.get('inheritedDepositMaterialized', false) == true)));
       // Preserve the parent of immutable money evidence, including net-zero
       // corrections, any stock still held by an installment reservation, and
       // #333's delivery evidence (pieces handed to the clienta).
@@ -798,6 +825,9 @@ service cloud.firestore {
         && !('paymentsReceivedCents' in resource.data)
         && !('installmentsReservedAt' in resource.data)
         && !('deliveries' in resource.data)
+        // #563: deleting a converted order would strand the point's
+        // entries, operations and cuts that reference it.
+        && !('convertedToPointId' in resource.data)
         && resource.data.get('inheritedDepositMaterialized', false) != true
         && resource.data.get('creditAppliedCents', 0) == 0
         && resource.data.get('creditConsumedCents', 0) == 0;

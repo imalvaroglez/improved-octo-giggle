@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OrderCard } from "./OrderCard";
 import { orderReference } from "../../lib/orders";
-import { StaleOrderError } from "../../app/firebase/firestoreData";
+import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { confirmArmMs } from "./PrepareOrderDialog";
 import type { Order } from "../../types";
 
@@ -22,6 +22,11 @@ vi.mock("../../design-system", async (importOriginal) => ({
 }));
 vi.mock("../../app/StoreProvider", () => ({
   useStore: () => ({ upsertOrder: holder.upsertOrder, registerOrderPayment: holder.registerOrderPayment, activeStore: { name: "Joyería" }, state, payments: holder.payments, loadOrderPayments: async () => ({ payments: [], order: null }) }),
+}));
+vi.mock("./OrderPaymentsSheet", () => ({
+  OrderPaymentsSheet: ({ order, open }: { order: Order; open: boolean }) => open
+    ? <div data-testid="payments-sheet" data-converted={String(Boolean(order.convertedToPointId))} />
+    : null,
 }));
 
 const confirmed = (id = "ord-539-list"): Order => ({
@@ -116,6 +121,45 @@ describe("#539 «Preparar» en la lista de Pedidos confirma antes de avanzar", (
     expect(holder.upsertOrder).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("El pedido cambió en otro dispositivo. Vuelve a entrar para ver la versión reciente."));
     expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("si el pedido ya se convirtió entre sesiones, explica que se administra en Puntos de venta", async () => {
+    const converted = { ...confirmed(), convertedToPointId: "point-1" };
+    holder.upsertOrder.mockRejectedValueOnce(new StaleOrderError(converted));
+    renderCard({ ...confirmed(), orderStatus: "preparing" } as Order);
+    fireEvent.click(screen.getByRole("button", { name: "Marcar listo" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(CONVERTED_ORDER_MESSAGE));
+    expect(screen.queryByRole("button", { name: "Cobrar" })).toBeNull();
+    expect(screen.getByText("Mercancía en punto de venta")).toBeTruthy();
+  });
+
+  it("si Preparar descubre la conversión, cambia la tarjeta a historial local", async () => {
+    const converted = { ...confirmed(), convertedToPointId: "point-1" };
+    holder.upsertOrder.mockRejectedValueOnce(new StaleOrderError(converted));
+    renderCard(confirmed());
+    fireEvent.click(screen.getByRole("button", { name: "Preparar" }));
+    await settle();
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(CONVERTED_ORDER_MESSAGE));
+    expect(screen.getByText("Mercancía en punto de venta")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Preparar" })).toBeNull();
+  });
+
+  it("el cobro rápido comunica el destino si el pedido se convirtió antes de registrar el pago", async () => {
+    holder.registerOrderPayment.mockRejectedValueOnce(new ConvertedOrderError(CONVERTED_ORDER_MESSAGE));
+    renderCard(confirmed());
+    fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(CONVERTED_ORDER_MESSAGE));
+    expect(holder.registerOrderPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it("tras confirmar la conversión entre sesiones, Cobros también abre solo evidencia", async () => {
+    holder.registerOrderPayment.mockRejectedValueOnce(new ConvertedOrderError(CONVERTED_ORDER_MESSAGE));
+    renderCard(confirmed());
+    fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(CONVERTED_ORDER_MESSAGE));
+    fireEvent.click(screen.getByRole("button", { name: /^Cobros$/ }));
+    expect(screen.getByTestId("payments-sheet")).toHaveAttribute("data-converted", "true");
   });
 
   it("las demás acciones conservan su toque directo: «Marcar listo» no pide confirmación", () => {

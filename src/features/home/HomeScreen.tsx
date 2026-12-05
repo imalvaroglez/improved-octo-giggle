@@ -46,9 +46,13 @@ export function HomeScreen() {
   // its own — it confirms first, naming the order and the exact step. The
   // dialog is shared with the Pedidos list (QA verdict: one contract).
   const [prepareOrderId, setPrepareOrderId] = useState<string | null>(null);
+  const [confirmedConvertedPointIds, setConfirmedConvertedPointIds] = useState<Record<string, string>>({});
   if (!activeStore) return null;
   const isTiered = activeStore.type === "inventory_tiered";
-  const orders = ordersForStore(state.orders, activeStore.id);
+  const orders = ordersForStore(state.orders, activeStore.id).map((order) => {
+    const pointId = confirmedConvertedPointIds[order.id];
+    return pointId && !order.convertedToPointId ? { ...order, convertedToPointId: pointId } : order;
+  });
   const paymentsOrder = paymentsOrderId ? orders.find((o) => o.id === paymentsOrderId) ?? null : null;
   // Inicio keeps every actionable unpaid order visible, including asked/quoted
   // orders. Completed and cancelled orders belong in the dedicated list only.
@@ -379,7 +383,14 @@ export function HomeScreen() {
       })()}
       {/* #539: the confirmation names the order and the exact step; on confirm
           the CURRENT state decides (shared with the Pedidos list). */}
-      <PrepareOrderDialog order={prepareOrder} onClose={() => setPrepareOrderId(null)} />
+      <PrepareOrderDialog
+        order={prepareOrder}
+        onClose={() => setPrepareOrderId(null)}
+        onConverted={(pointId) => {
+          if (prepareOrderId) setConfirmedConvertedPointIds((current) => ({ ...current, [prepareOrderId]: pointId }));
+          setPrepareOrderId(null);
+        }}
+      />
 
     {paymentsOrder && (
       <OrderPaymentsSheet
@@ -387,6 +398,9 @@ export function HomeScreen() {
         open
         onClose={() => { setPaymentsOrderId(null); setExpressPrefillCents(null); }}
         prefillAmountCents={expressPrefillCents}
+        onConverted={(pointId) => {
+          if (paymentsOrderId) setConfirmedConvertedPointIds((current) => ({ ...current, [paymentsOrderId]: pointId }));
+        }}
       />
     )}
     </>

@@ -7,8 +7,8 @@ import { cdmxToday } from "../../lib/monthlyClose";
 import type { Order, OrderPayment, Purchase } from "../../types";
 
 const { state, activeStore, holder } = vi.hoisted(() => ({
-  state: { customers: [{ id: "c1", storeId: "s1", name: "Sofía" }], products: [], purchases: [] as Purchase[] },
-  activeStore: { name: "Olivia" },
+  state: { customers: [{ id: "c1", storeId: "s1", name: "Sofía" }], products: [], purchases: [] as Purchase[], expenses: [] },
+  activeStore: { name: "Olivia" } as { name: string; packaging?: unknown },
   holder: { upsertOrder: vi.fn(), registerOrderPayment: vi.fn(), payments: [] as OrderPayment[] },
 }));
 vi.mock("../../app/StoreProvider", () => ({
@@ -398,6 +398,60 @@ describe("OrderCard — pedido convertido a punto de venta (#524)", () => {
     expect(screen.queryByRole("button", { name: "Cobrar" })).toBeNull();
     // La evidencia sigue legible.
     expect(screen.getByRole("button", { name: /Cobros/ })).toBeTruthy();
+  });
+
+  it("#563: «Empaques» e «Incidencia» solo quedan como consulta cuando hay registros", () => {
+    const base: Order = { ...order, orderStatus: "confirmed", convertedToPointId: "store_olivia__mostrador" };
+    // La tienda tiene materiales: la ausencia del botón es por el pedido
+    // convertido sin registros, no por falta de configuración.
+    const prevMaterials = activeStore.packaging;
+    const prevExpenses = state.expenses;
+    activeStore.packaging = { materials: [{ id: "m1", name: "Bolsa de tela", units: 1, supplyExpenseId: "e_sup" }] } as never;
+    state.expenses = [{ id: "e_sup", storeId: base.storeId, supply: { consumptions: [] } } as never];
+    const clean = render(<ToastProvider><OrderCard order={base} onEdit={() => {}} /></ToastProvider>);
+    expect(screen.queryByRole("button", { name: /^Incidencia$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Empaques" })).toBeNull();
+    // Cobros (evidencia legible) y detalle siguen.
+    expect(screen.getByRole("button", { name: /Cobros/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ver detalle para compartir" })).toBeTruthy();
+    clean.unmount();
+
+    const withIncident: Order = { ...base, incidents: [{ id: "i1", productId: "p1", productName: "Anillo", quantity: 1, reason: "Piedra fallada", events: [{ id: "e1", kind: "opened", at: "2026-11-20T12:00:00.000Z", by: "u" }] } as never] };
+    const dirty = render(<ToastProvider><OrderCard order={withIncident} onEdit={() => {}} /></ToastProvider>);
+    expect(screen.getByRole("button", { name: /Incidencia \(1\)/ })).toBeTruthy();
+    // La insignia de pago («Sin anticipo») tampoco acompaña al convertido.
+    expect(screen.queryByText("Sin anticipo")).toBeNull();
+    dirty.unmount();
+
+    // Con consumo registrado, «Empaques» regresa como consulta.
+    state.expenses = [{ id: "e_sup", storeId: base.storeId, supply: { consumptions: [{ id: "c1", orderId: base.id, quantity: 1, at: "2026-11-20T12:00:00.000Z", by: "u" }] } } as never];
+    const packed = render(<ToastProvider><OrderCard order={base} onEdit={() => {}} /></ToastProvider>);
+    expect(screen.getByRole("button", { name: "Empaques" })).toBeTruthy();
+    packed.unmount();
+    activeStore.packaging = prevMaterials;
+    state.expenses = prevExpenses;
+  });
+
+  it("#563: el saldo del convertido no se pinta en rojo (su cobro vive en el corte del punto)", () => {
+    const converted: Order = { ...order, orderStatus: "confirmed", convertedToPointId: "store_olivia__mostrador" };
+    render(<ToastProvider><OrderCard order={converted} onEdit={() => {}} /></ToastProvider>);
+    const saldo = screen.getAllByText("Saldo histórico")[0].closest("div");
+    expect(saldo?.className).not.toContain("text-danger");
+  });
+
+  it("#563: Entregas presenta el saldo convertido como histórico, sin advertencia de cobro", () => {
+    const converted: Order = {
+      ...order,
+      orderStatus: "delivered",
+      convertedToPointId: "store_olivia__mostrador",
+      items: [{ ...order.items[0], quantity: 1, unitPrice: 800, subtotal: 800 }],
+      deliveries: [{ id: "d1", orderId: order.id, storeId: order.storeId, deliveredAt: "2026-11-20", recordedAt: "2026-11-20T18:00:00.000Z", by: "u1", lines: [{ productId: "p1", quantity: 1 }] }],
+    };
+    render(<ToastProvider><OrderCard order={converted} onEdit={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Entregas" }));
+    const saldo = screen.getAllByText("Saldo histórico")[1].closest("div");
+    expect(saldo).toHaveTextContent("$800.00");
+    expect(saldo?.className).not.toContain("text-danger");
   });
 
   it("#524 QA menor→contrato: tocar la tarjeta de un convertido NO abre el editor comercial; explica dónde se administra", async () => {

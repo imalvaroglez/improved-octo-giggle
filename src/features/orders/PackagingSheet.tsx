@@ -104,6 +104,14 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
   return (
     <Sheet open onClose={onClose} title="Empaques del pedido">
       <div className="space-y-4">
+        {/* #563: a converted order's packaging records are history — the
+            sheet consults what was consumed; new consumptions would charge
+            sale expenses to a pedido whose sale lives in the point's cut. */}
+        {order.convertedToPointId && (
+          <p className="text-sm text-on-surface-soft">
+            Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.
+          </p>
+        )}
         {suggestion.lines.length === 0 ? (
           <p className="text-sm text-on-surface-soft">
             No hay materiales sugeridos para los niveles de este pedido. Configura los perfiles en
@@ -138,6 +146,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                       ) : null}
                     </div>
                     <div className="flex flex-wrap items-end gap-2">
+                      {!order.convertedToPointId && (
                       <div className="w-28">
                         <TextField
                           label="Unidades"
@@ -152,6 +161,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                           }
                         />
                       </div>
+                      )}
                       <p className="pb-2 text-xs text-on-surface-soft">
                         {already > 0 ? `ya consumidos ${already} · ` : ""}
                         {expense
@@ -165,9 +175,11 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                 );
               })}
             </ul>
-            <Button full disabled={busy} onClick={() => setConfirming(true)}>
-              {busy ? "Consumiendo…" : "Consumir materiales"}
-            </Button>
+            {!order.convertedToPointId && (
+              <Button full disabled={busy} onClick={() => setConfirming(true)}>
+                {busy ? "Consumiendo…" : "Consumir materiales"}
+              </Button>
+            )}
           </>
         )}
       </div>

@@ -34,7 +34,9 @@ export function OrderEditorScreen() {
   return (
     <Screen>
       <ScreenHeader
-        title={sub === "nuevo" ? "Nuevo pedido" : "Editar pedido"}
+        /* #563: a converted order is read-only history — the header must not
+           promise an edit the body will not deliver. */
+        title={sub === "nuevo" ? "Nuevo pedido" : order.convertedToPointId ? "Pedido" : "Editar pedido"}
         action={(
           <Button
             variant="ghost"
