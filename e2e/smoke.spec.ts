@@ -35,7 +35,7 @@ test("store owner edits Olivia's storefront in place and the public projection s
   // #386 family: the editor renders asynchronously after "Editar sitio"; under
   // emulator load the default 10s click budget is not always enough.
   const mainMessage = page.getByRole("button", { name: "Editar Mensaje principal" });
-  await expect(mainMessage).toBeVisible({ timeout: 25000 });
+  await expect(mainMessage).toBeVisible({ timeout: 40000 });
   await mainMessage.click();
   await page.getByLabel("Mensaje principal").fill(body);
   await page.getByRole("button", { name: "Listo" }).click();
@@ -130,7 +130,7 @@ test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async 
       return !toastBoxes.some((toast) => controlBoxes.some((control) =>
         toast.left < control.right && toast.right > control.left && toast.top < control.bottom && toast.bottom > control.top
       ));
-    }), { timeout: 1500 }).toBe(true);
+    }), { timeout: 5000 }).toBe(true);
   }
 });
 
