@@ -41,7 +41,9 @@ const RESOLUTION_LABEL: Record<IncidentResolutionKind, string> = {
   refund: "Reembolso",
 };
 
-export function IncidentSheet({ order, open, onClose }: { order: Order; open: boolean; onClose: () => void }) {
+type RunOptions = { onErrorToast?: (id: number) => void; onSuccess?: () => void };
+
+export function IncidentSheet({ order, open, onClose, onEditOrder }: { order: Order; open: boolean; onClose: () => void; onEditOrder?: () => void }) {
   const { state, activeStore, openIncident } = useStore();
   const toast = useToast();
   const items = useMemo(() => orderItems(order), [order]);
@@ -61,13 +63,15 @@ export function IncidentSheet({ order, open, onClose }: { order: Order; open: bo
   // #380 QA r2: run() reports whether the action landed. A failed confirm must
   // NOT look like success — its outcome decides whether the attempt id (the
   // restitution self-heal key) stays alive for the retry.
-  async function run(action: () => Promise<void>, success: string): Promise<boolean> {
+  async function run(action: () => Promise<void>, success: string, options?: RunOptions): Promise<boolean> {
     try {
       await action();
+      options?.onSuccess?.();
       toast.success(success);
       return true;
     } catch (error) {
-      toast.error(error instanceof Error && error.message ? error.message : "No se pudo registrar. Intenta de nuevo.");
+      const id = toast.error(error instanceof Error && error.message ? error.message : "No se pudo registrar. Intenta de nuevo.");
+      options?.onErrorToast?.(id);
       return false;
     }
   }
@@ -129,6 +133,8 @@ export function IncidentSheet({ order, open, onClose }: { order: Order; open: bo
             onAgreeing={setAgreeingId}
             onConfirming={setConfirmingId}
             onClosing={setClosingId}
+            onClose={onClose}
+            onEditOrder={onEditOrder}
             run={run}
           />
         ))}
@@ -167,6 +173,8 @@ function IncidentCard({
   onAgreeing,
   onConfirming,
   onClosing,
+  onClose,
+  onEditOrder,
   run,
 }: {
   order: Order;
@@ -178,9 +186,12 @@ function IncidentCard({
   onAgreeing: (id: string | null) => void;
   onConfirming: (id: string | null) => void;
   onClosing: (id: string | null) => void;
-  run: (action: () => Promise<void>, success: string) => Promise<boolean>;
+  onClose: () => void;
+  onEditOrder?: () => void;
+  run: (action: () => Promise<void>, success: string, options?: RunOptions) => Promise<boolean>;
 }) {
   const { applyIncidentEvent } = useStore();
+  const toast = useToast();
   // #380 (revisión r2, MAYOR): one STABLE event id per confirmation intent —
   // a retry after a failed post-commit restitution must hit the same id (the
   // self-heal key); a fresh confirmation after success gets a new one.
@@ -317,8 +328,8 @@ function IncidentCard({
   // One STABLE event id per intent (the #380 confirm pattern): a retry after
   // a lost response replays the same id instead of dying on «ya está cerrada».
   const closeEventIdRef = useRef<string | null>(null);
+  const closeErrorToastIdRef = useRef<number | null>(null);
   async function closeNoChange() {
-    setDialog("none");
     onClosing(incident.id);
     closeEventIdRef.current ??= uid("iev");
     const landed = await run(
@@ -327,9 +338,19 @@ function IncidentCard({
         kind: "closed_no_change",
         detail: { reason: noChangeReason.trim() },
       }),
-      "Incidencia cerrada sin cambio."
+      "Incidencia cerrada sin cambio.",
+      {
+        onErrorToast: (id) => { closeErrorToastIdRef.current = id; },
+        onSuccess: () => {
+          if (closeErrorToastIdRef.current !== null) toast.dismiss(closeErrorToastIdRef.current);
+          closeErrorToastIdRef.current = null;
+        },
+      }
     );
-    if (landed) closeEventIdRef.current = null;
+    if (landed) {
+      closeEventIdRef.current = null;
+      setDialog("none");
+    }
     onClosing(null);
   }
 
@@ -357,6 +378,11 @@ function IncidentCard({
         </Badge>
       </div>
       <p className="text-xs text-ink-soft">{incident.reason} · precio histórico <Money exact amount={incident.originalUnitPriceCents / 100} /></p>
+      {info.confirmed && (
+        <p className="text-xs text-on-surface-soft">
+          Esta incidencia ya se ejecutó y no puede cerrarse sin cambio. Conserva aquí el registro de reparación, devolución o baja.
+        </p>
+      )}
       {info.resolution && (
         <p className="text-sm">
           {RESOLUTION_LABEL[info.resolution.kind]}
@@ -567,9 +593,22 @@ function IncidentCard({
               {closeEvent?.detail?.reason ? String(closeEvent.detail.reason) : "Sin motivo registrado"}
             </p>
             <p className="text-xs text-on-surface-soft">
-              El cambio no llegó a ocurrir: no se movieron piezas ni dinero. Si este pedido cargó una pieza sólo
-              para ese cambio, ya puedes retirarla o corregirla desde el editor del pedido.
+              Cerrar la incidencia no cambia el total ni el saldo: no se movieron piezas ni dinero. Si este pedido
+              cargó una pieza sólo para ese cambio, puedes retirarla o corregirla desde el editor. El total y el
+              saldo se actualizan al guardar el pedido.
             </p>
+            {onEditOrder && (
+              <Button
+                full
+                size="sm"
+                onClick={() => {
+                  onClose();
+                  onEditOrder();
+                }}
+              >
+                Editar pedido
+              </Button>
+            )}
           </div>
         );
       })()}
@@ -627,8 +666,8 @@ function IncidentCard({
           onChange={(event) => setNoChangeReason(event.target.value)}
         />
         <p className="text-xs text-on-surface-soft">
-          Si este pedido cargó una pieza sólo para ese cambio, al cerrar podrás retirarla desde el editor y el total
-          se corrige con el efecto a la vista.
+          Cerrar sólo registra el motivo; no cambia la venta ni el cobro. Después puedes retirar o corregir el
+          renglón en el editor y ver el total y el saldo nuevos al guardar.
         </p>
       </Dialog>
     </Card>

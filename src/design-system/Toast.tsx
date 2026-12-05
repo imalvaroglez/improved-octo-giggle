@@ -11,8 +11,9 @@ interface ToastItem {
 }
 interface ToastApi {
   success: (msg: string, opts?: { action?: ToastAction }) => void;
-  error: (msg: string, opts?: { action?: ToastAction }) => void;
+  error: (msg: string, opts?: { action?: ToastAction }) => number;
   info: (msg: string, opts?: { action?: ToastAction }) => void;
+  dismiss: (id: number) => void;
 }
 
 const ToastCtx = createContext<ToastApi | null>(null);
@@ -36,7 +37,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const remove = useCallback((id: number) => {
     setToasts((t) => t.filter((x) => x.id !== id));
   }, []);
-
   const push = useCallback(
     (variant: ToastVariant, message: string, opts?: { action?: ToastAction }) => {
       const id = nextId.current++;
@@ -46,6 +46,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         timers.current.delete(handle);
       }, 3500);
       timers.current.add(handle);
+      return id;
     },
     [remove]
   );
@@ -100,11 +101,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const api = useMemo<ToastApi>(
     () => ({
-      success: (m, o) => push("success", m, o),
+      success: (m, o) => { push("success", m, o); },
       error: (m, o) => push("error", m, o),
-      info: (m, o) => push("info", m, o),
+      info: (m, o) => { push("info", m, o); },
+      dismiss: remove,
     }),
-    [push]
+    [push, remove]
   );
 
   const host = (
