@@ -81,6 +81,18 @@ process.exit(9);
   return { ...result, calls };
 }
 
+describe("PR guard workflow triggers", () => {
+  it("re-evaluates the gate when the cierre-directo label is added or removed", () => {
+    const workflow = readFileSync(new URL("../.github/workflows/pr-guards.yml", import.meta.url), "utf8");
+    const pullRequest = workflow.match(/^  pull_request:\s*\n((?: {4}.*\n)*)/m)?.[1] ?? "";
+    const types = pullRequest.match(/^    types:\s*\[([^\]]+)\]/m)?.[1] ?? "";
+    const events = types.split(",").map((event) => event.trim());
+
+    expect(events).toContain("labeled");
+    expect(events).toContain("unlabeled");
+  });
+});
+
 describe("closingRefsInText — palabras y variantes que GitHub admite", () => {
   it.each([
     ["Closes #665", [665]],
