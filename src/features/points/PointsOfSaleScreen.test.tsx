@@ -1979,7 +1979,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     const view = mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
-    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: /^Corregir corte/ }).slice(-1)[0]);
     // Mientras revisa la corrección, otra sesión cobra el corte.
     state.pointOperations = [
       ...state.pointOperations.map((op) => op.id === "corte_3p" ? { ...op, status: "cobrado" as const } : op),
@@ -1995,25 +1995,31 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(within(dialogo).getByRole("button", { name: "Corregir corte" })).toBeDisabled();
   });
 
-  it("#620 M2: una captura inválida no pinta resumen vacío; a cero piezas se explica que el camino es Anular", () => {
+  it("#600: permite ampliar la captura con inventario libre y conserva el consumo posterior", () => {
     withCorteOf3();
-    // Un movimiento posterior vuelve esta corrección de sólo reducción.
+    state.pointEntries = [
+      { ...state.pointEntries[0], quantity: 3, consumedQty: 3 } as PointEntry,
+      { ...state.pointEntries[0], id: "pe-cafe-eligible", entryDate: "2026-11-26", quantity: 2, consumedQty: 1 } as PointEntry,
+    ];
     state.pointOperations.push({
-      ...CORTE_3P, id: "corte_post", confirmedAt: "2026-11-26T13:00:00.000Z",
-      lines: [{ productId: "p2", variantId: "v-negra", markedPriceCents: 68000, soldQty: 1 }],
+      ...CORTE_3P, id: "retiro_post", kind: "retiro" as const, confirmedAt: "2026-11-27T13:00:00.000Z",
+      lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 1 }],
+      entryAllocations: [{ entryId: "pe-cafe-eligible", quantity: 1 }],
     } as never);
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
-    fireEvent.click(screen.getAllByRole("button", { name: "Corregir corte (sólo reducir)" }).slice(-1)[0]);
-    // Aumento inválido (3 → 5): el aviso se lee y no hay resumen engañoso.
-    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "5" } });
-    expect(screen.getByRole("alert").textContent).toMatch(/respeta las cantidades del corte original/);
-    expect(screen.queryByText(/Corregido: 0 piezas/)).toBeNull();
-    // Cero piezas: el botón espera y se explica el camino correcto.
-    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "0" } });
-    expect(screen.getByText(/usa «Anular corte»/i)).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]).toBeDisabled();
+    fireEvent.click(screen.getAllByRole("button", { name: /^Corregir corte/ }).slice(-1)[0]);
+    expect(screen.getByText(/4 disponibles/)).toBeInTheDocument();
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "4" } });
+    fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Faltó una venta" } });
+    const confirm = screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0];
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    expect(mocks.correctPointCut).toHaveBeenCalledWith(expect.objectContaining({
+      corteId: "corte_3p",
+      lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 4 }],
+    }));
   });
 
   it("#620 M2: un aumento que excede la disponibilidad no sugiere anular el corte", () => {
@@ -2075,11 +2081,11 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     cobrado.unmount();
   });
 
-  it("#620 (UX): la fila anuncia «sólo reducir» cuando hay movimientos posteriores y el corte corregido conserva su lugar por fecha", () => {
+  it("#600: los movimientos posteriores no etiquetan como sólo reducción; el historial conserva su orden", () => {
     withCorteOf3();
     state.pointOperations = [
       CORTE_3P,
-      // Movimiento posterior (retiro) al corte → la corrección es de sólo reducción.
+      // Movimiento posterior que debe conservar sus piezas durante la corrección.
       { id: "reti_post", storeId: "store_olivia", pointId: POINT.id, kind: "retiro" as const, lines: [], entryAllocations: [], units: 1, confirmedBy: "u1", confirmedAt: "2026-11-26T13:00:00.000Z" } as never,
       // Un corte confirmado DESPUÉS pero con fecha efectiva ANTERIOR queda después en la lista por fecha.
       { ...CORTE_3P, id: "corte_temprano", effectiveDate: "2026-11-20", confirmedAt: "2026-11-27T09:00:00.000Z", lines: [{ productId: "p2", variantId: "v-negra", markedPriceCents: 68000, soldQty: 1 }] },
@@ -2087,8 +2093,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
-    // La fila lo anuncia antes de abrir el diálogo.
-    expect(screen.getByRole("button", { name: "Corregir corte (sólo reducir)" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Corregir corte" })).toHaveLength(2);
     // Orden por fecha efectiva: 20 nov (temprano) antes que 26 nov (el corregido).
     const fechas = screen.getAllByText(/2[06] nov.*2026/).map((node) => node.textContent ?? "");
     expect(fechas[0]).toMatch(/20 nov/);
@@ -2201,7 +2206,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     ]);
   });
 
-  it("permite reducir o anular un corte anterior sin tocar el posterior cobrado", async () => {
+  it("permite ampliar una corrección si hay disponibilidad tras los cortes posteriores cobrados", async () => {
     withCorteOf3();
     state.pointOperations = [
       CORTE_3P,
@@ -2215,30 +2220,26 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     // #583 code review (Mayor): el cobro es una vía independiente — un corte
     // por cobrar CON movimientos posteriores conserva su ruta de cobro.
     expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Corregir corte (sólo reducir)" }));
-    expect(screen.getAllByLabelText("Vendidas")).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "+ Agregar baja" })).toBeNull();
-    // The original had no write-offs and none can be added: no empty Bajas block.
-    expect(screen.queryByText("Bajas (daño o pérdida)")).toBeNull();
-    const input = screen.getByLabelText("Vendidas");
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    expect(screen.getAllByLabelText("Vendidas")).toHaveLength(2);
+    const input = screen.getAllByLabelText("Vendidas")[0];
     fireEvent.change(input, { target: { value: "4" } });
     fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Error de cantidad" } });
     const confirm = screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0];
-    expect(confirm).toBeDisabled();
-    fireEvent.change(input, { target: { value: "2" } });
-    expect(screen.getByText(/Quedan 9 piezas/)).toBeTruthy();
+    expect(confirm).toBeEnabled();
+    expect(screen.getByText(/Quedan 7 piezas/)).toBeTruthy();
     fireEvent.click(confirm);
     await screen.findByText(/Corte corregido/i);
     expect(mocks.correctPointCut).toHaveBeenCalledWith(expect.objectContaining({
       corteId: CORTE_3P.id,
-      lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 2 }],
+      lines: [{ productId: "p2", variantId: "v-cafe", markedPriceCents: 68000, soldQty: 4 }],
     }));
   });
 
   it("#594: el rechazo de la corrección se lee dentro del diálogo y conserva la captura", async () => {
     withCorteOf3();
     mocks.correctPointCut.mockRejectedValueOnce(
-      Object.assign(new Error("Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte. [400]"), { code: "functions/failed-precondition" })
+      Object.assign(new Error("No hay suficientes piezas a ese precio para vender 3: faltan 1. [400]"), { code: "functions/failed-precondition" })
     );
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
@@ -2251,17 +2252,17 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     const dialog = screen.getByRole("dialog", { name: "Corregir corte" });
     // Readable: the SDK's trailing "[400]" does not reach the dialog.
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte."
+      "No hay suficientes piezas a ese precio para vender 3: faltan 1."
     );
-    expect(within(dialog).getByRole("alert")).toHaveTextContent(/^Hay movimientos posteriores\. Solo puedes reducir las piezas registradas de este corte\.$/);
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/^No hay suficientes piezas a ese precio para vender 3: faltan 1\.$/);
     expect((within(dialog).getAllByLabelText("Vendidas")[0] as HTMLInputElement).value).toBe("2");
     expect(within(dialog).getByLabelText("Motivo de la corrección")).toHaveValue("Eran 2, no 3");
     expect(mocks.correctPointCut).toHaveBeenCalledTimes(1);
   });
 
-  it("#594: la vista previa de la corrección sólo cuenta las entradas disponibles en la fecha del corte", () => {
+  it("#600: una entrada posterior a la fecha efectiva no amplía la corrección", () => {
     withCorteOf3();
-    // Café only ever had three pieces on the cut's date; ten more arrived later.
+    // Café had three pieces on the cut date; ten later pieces are not eligible.
     state.pointEntries[0] = { ...state.pointEntries[0], quantity: 3 } as PointEntry;
     state.pointEntries.push({
       ...state.pointEntries[1], id: "pe-cafe-tarde", variantId: "v-cafe", variantColor: "Café",
@@ -2273,7 +2274,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
     expect(screen.getByText(/3 disponibles/)).toBeTruthy();
     fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "4" } });
-    // The callable refuses what the cut's date cannot cover: the preview says so first.
+    // The preview blocks the correction instead of counting future stock.
     expect(screen.getByText(/faltan 1/)).toBeTruthy();
     const confirm = screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0];
     expect(confirm).toBeDisabled();
@@ -2342,7 +2343,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(screen.getByText(/Este corte ya está anulado\. Motivo: Eran 2 piezas, no 3/)).toBeTruthy();
   });
 
-  it("#594: un reemplazo conserva el lugar del corte original; con un corte posterior sólo se puede reducir", () => {
+  it("#600: un reemplazo conserva su lugar y puede ampliarse sin cambiar el corte posterior", () => {
     withCorteOf3();
     // The original sold three on the 26th; another cut landed on the 27th at
     // 09:00 and the correction that left two pieces came at 10:00.
@@ -2367,14 +2368,11 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     // Only the replacement is still correctable: the original is annulled and the later cut is paid.
-    fireEvent.click(screen.getByRole("button", { name: "Corregir corte (sólo reducir)" }));
-    // The same limit as on its original: the replacement can only be reduced.
-    expect(screen.getByText("Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.")).toBeTruthy();
-    expect(screen.getByText(/2 en el corte/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "+ Agregar baja" })).toBeNull();
-    fireEvent.change(screen.getByLabelText("Vendidas"), { target: { value: "3" } });
-    expect(screen.getByRole("alert")).toHaveTextContent(/respeta las cantidades del corte original cuando haya movimientos posteriores/);
-    expect(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Corregir corte" }));
+    fireEvent.change(screen.getAllByLabelText("Vendidas")[0], { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Error de cantidad" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Corregir corte" }).slice(-1)[0]).toBeEnabled();
   });
 
   it("doble envío: mientras confirma el botón se deshabilita y no hay segunda llamada", async () => {
@@ -4042,7 +4040,7 @@ describe("#599 UX-01: llegar a los cortes por cobrar sin recorrer el historial",
     const pendiente = within(document.getElementById("cut-row-corte_26") as HTMLElement);
     expect(pendiente.getAllByRole("cell").map((celda) => celda.textContent)).toEqual([
       expect.stringContaining("26 nov 2026"), "por cobrar", "1 pieza · 1 Perfume Chanel Chance 100 ml", "Venta $25.00", "Comisión $14.50", "neto $10.50",
-      "Registrar cobroVer detalle del corteCorregir corte (sólo reducir)Anular corte",
+      "Registrar cobroVer detalle del corteCorregir corteAnular corte",
     ]);
     const cobrada = within(document.getElementById("cut-row-corte_27") as HTMLElement);
     expect(cobrada.getAllByRole("cell").map((celda) => celda.textContent)).toEqual([

@@ -615,23 +615,23 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(await opOf("reti_d_withdraw")).toEqual(withdrawalBefore);
     });
 
-    it("an old client asking for MORE than the original with later movements keeps the refusal", async () => {
+    it("an old client can grow a cut when the dated entry still backs later movements", async () => {
       const point = await seedPoint("pt594e", [{ id: "pe594e", entryDate: "2026-12-01", quantity: 5 }]);
       await sell(point, "e0", "2026-12-10", 2);
       await sell(point, "e1", "2026-12-12", 1);
-      const firstBefore = await opOf("corte_e0");
+      const laterBefore = await opOf("corte_e1");
 
-      await expect(callCutLegacy(operator.app, "correctPointCut", {
+      expect(resData(await callCutLegacy(operator.app, "correctPointCut", {
         storeId: point.storeId, pointId: point.pointId, corteId: "corte_e0", intentId: "e_grow", motive: "Cliente antiguo",
         lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 4 }], writeOffs: [],
-      })).rejects.toMatchObject({
-        code: "functions/failed-precondition",
-        message: expect.stringMatching(/no se realizó.*ventas, bajas o retiros posteriores/i),
-      });
+      }))).toMatchObject({ corrected: true, corteId: "corte_corr_e_grow" });
 
-      expect(await opOf("corte_e0")).toEqual(firstBefore);
-      expect(await leftOf("pe594e")).toBe(2);
-      expect(await opExists("corr_e_grow")).toBe(false);
+      expect(await opOf("corte_e0")).toMatchObject({ status: "anulado", replacedByCorteId: "corte_corr_e_grow" });
+      expect(await opOf("corte_e1")).toEqual(laterBefore);
+      expect((await opOf("corte_corr_e_grow")).saleAllocations).toEqual([
+        { lineIndex: 0, allocations: [{ entryId: "pe594e", quantity: 4 }] },
+      ]);
+      expect(await leftOf("pe594e")).toBe(0);
     });
 
     it("an old client's recapture only uses entries available on the cut's date", async () => {
@@ -895,31 +895,31 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       storeId: point.storeId, pointId: point.pointId, corteId, intentId, motive: "Se capturó dos veces",
     });
 
-    it("a replacement stands where the original stood: growing it is refused like growing the original", async () => {
+    it("a replacement keeps the original's place while growing within historical availability", async () => {
       const point = await seedPoint("pt594m", [{ id: "pe594m", entryDate: "2026-12-01", quantity: 5 }]);
       expect(resData(await sell(point, "m0", "2026-12-10", 2))).toMatchObject({ registered: true });
       expect(resData(await sell(point, "m1", "2026-12-12", 1))).toMatchObject({ registered: true });
       expect(await leftOf("pe594m")).toBe(2);
 
-      // Growing the original straight to three is refused: the later cut took a piece.
-      await expect(recapture(point, "corte_m0", "m_direct", 3, "Eran tres")).rejects.toThrow(/No se realizó.*ventas, bajas o retiros posteriores/i);
-      expect(await leftOf("pe594m")).toBe(2);
-      expect(await opExists("corr_m_direct")).toBe(false);
+      // The increase fits the dated entry while preserving the later cut's unit.
+      expect(resData(await recapture(point, "corte_m0", "m_direct", 3, "Eran tres"))).toMatchObject({
+        corrected: true, corteId: "corte_corr_m_direct",
+      });
+      expect(await leftOf("pe594m")).toBe(1);
+      expect(await opOf("corte_m1")).toMatchObject({ status: "pendiente_de_cobro" });
 
-      // Reducing it to one piece is a correction that keeps its lot.
-      expect(resData(await recapture(point, "corte_m0", "m_reduce", 1, "Era una pieza"))).toMatchObject({
+      // A later replacement can also reduce and grow against remaining stock.
+      expect(resData(await recapture(point, "corte_corr_m_direct", "m_reduce", 2, "Era una pieza más"))).toMatchObject({
         corrected: true, corteId: "corte_corr_m_reduce",
       });
-      expect(await leftOf("pe594m")).toBe(3);
-      expect(await opOf("corte_corr_m_reduce")).toMatchObject({ replacesCorteId: "corte_m0" });
-      const before = await pointState(point);
-
-      // Three pieces are available, but one is the later cut's: the replacement
-      // is refused exactly like the original, and nothing moves.
-      await expect(recapture(point, "corte_corr_m_reduce", "m_grow", 3, "Eran tres")).rejects.toThrow(/No se realizó.*ventas, bajas o retiros posteriores/i);
-      expect(await pointState(point)).toEqual(before);
-      expect(await revisionOf(point.storeId, "2026-12")).toBe(3);
-      expect(await opExists("corte_corr_m_grow")).toBe(false);
+      expect(await leftOf("pe594m")).toBe(2);
+      expect(await opOf("corte_corr_m_reduce")).toMatchObject({ replacesCorteId: "corte_corr_m_direct" });
+      expect(resData(await recapture(point, "corte_corr_m_reduce", "m_grow", 3, "Eran tres"))).toMatchObject({
+        corrected: true, corteId: "corte_corr_m_grow",
+      });
+      expect(await leftOf("pe594m")).toBe(1);
+      expect(await revisionOf(point.storeId, "2026-12")).toBe(5);
+      expect(await opOf("corte_m1")).toMatchObject({ status: "pendiente_de_cobro" });
     });
 
     it("preserves the exact historic commission on correction and rejects explicit null atomically", async () => {
@@ -948,7 +948,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(await opOf("corte_corr_604_rate_omitted")).toMatchObject({ commissionRate: 0.58, commissionRateDecimal: "0.57999999999999999" });
     });
 
-    it("a three-deep chain (A → R1 → R2) keeps the original's place", async () => {
+    it("a three-deep chain can grow within the original date's availability", async () => {
       const point = await seedPoint("pt594n", [{ id: "pe594n", entryDate: "2026-12-01", quantity: 6 }]);
       expect(resData(await sell(point, "n0", "2026-12-10", 3))).toMatchObject({ registered: true });
       expect(resData(await sell(point, "n1", "2026-12-12", 1))).toMatchObject({ registered: true });
@@ -958,14 +958,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(await leftOf("pe594n")).toBe(4);
       expect(await opOf("corte_corr_n_r1")).toMatchObject({ status: "anulado", replacesCorteId: "corte_n0" });
       expect(await opOf("corte_corr_n_r2")).toMatchObject({ status: "pendiente_de_cobro", replacesCorteId: "corte_corr_n_r1" });
-      const before = await pointState(point);
-
-      // Four pieces are available and one is the later cut's: two corrections
-      // later, the place is still the first cut's.
-      await expect(recapture(point, "corte_corr_n_r2", "n_grow", 4, "Eran cuatro")).rejects.toThrow(/No se realizó.*ventas, bajas o retiros posteriores/i);
-      expect(await pointState(point)).toEqual(before);
-      expect(await revisionOf(point.storeId, "2026-12")).toBe(4);
-      expect(await opExists("corte_corr_n_grow")).toBe(false);
+      // Four historical units plus the later cut fit the six-unit entry.
+      expect(resData(await recapture(point, "corte_corr_n_r2", "n_grow", 4, "Eran cuatro"))).toMatchObject({
+        corrected: true, corteId: "corte_corr_n_grow",
+      });
+      expect(await leftOf("pe594n")).toBe(1);
+      expect(await revisionOf(point.storeId, "2026-12")).toBe(5);
+      expect(await opOf("corte_n1")).toMatchObject({ status: "pendiente_de_cobro" });
     });
 
     it("the chain's own steps are not later movements: with nothing after the original, a replacement still grows", async () => {
@@ -993,7 +992,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     // Restoring a cut hands pieces back. When an entry's counter does not
     // match what the point's movements hold, those pieces may be backing
     // another cut or withdrawal: the release is refused before any write.
-    const COUNTER_MISMATCH_REQUIRES_SUPPORT = {
+    const PIECES_HELD_BY_OTHERS = {
       code: "functions/failed-precondition",
       message: expect.stringMatching(/no se realizó.*revisión de soporte/i),
     };
@@ -1008,8 +1007,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       await withAdmin("pointEntries/pe594p", { consumedQty: 2 });
       const before = await pointState(point);
 
-      await expect(annul(point, "corte_p0", "p_annul")).rejects.toMatchObject(COUNTER_MISMATCH_REQUIRES_SUPPORT);
-      await expect(recapture(point, "corte_p0", "p_fix", 1, "Era una pieza")).rejects.toMatchObject(COUNTER_MISMATCH_REQUIRES_SUPPORT);
+      await expect(annul(point, "corte_p0", "p_annul")).rejects.toMatchObject(PIECES_HELD_BY_OTHERS);
+      await expect(recapture(point, "corte_p0", "p_fix", 1, "Era una pieza")).rejects.toMatchObject(PIECES_HELD_BY_OTHERS);
 
       // Nothing moved: the counter still says two, the first cut still waits
       // for its cobro and no anulación exists.
@@ -1030,7 +1029,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       await withAdmin("pointEntries/pe594q", { consumedQty: 2 });
       const before = await pointState(point);
 
-      await expect(annul(point, "corte_q0", "q_annul")).rejects.toMatchObject(COUNTER_MISMATCH_REQUIRES_SUPPORT);
+      await expect(annul(point, "corte_q0", "q_annul")).rejects.toMatchObject(PIECES_HELD_BY_OTHERS);
 
       expect(await pointState(point)).toEqual(before);
       expect((await entryOf("pe594q")).consumedQty).toBe(2);
@@ -1038,6 +1037,36 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(await opExists("anul_q_annul")).toBe(false);
     });
 
+    it("consistent control: voiding the first cut is accepted and leaves the other cut's piece consumed", async () => {
+      const point = await seedPoint("pt594r", [{ id: "pe594r", entryDate: "2026-12-01", quantity: 5 }]);
+      expect(resData(await sell(point, "r0", "2026-12-10", 2))).toMatchObject({ registered: true });
+      expect(resData(await sell(point, "r1", "2026-12-11", 1))).toMatchObject({ registered: true });
+      // What the movements hold: three consumed pieces.
+      await withAdmin("pointEntries/pe594r", { consumedQty: 3 });
+
+      expect(resData(await annul(point, "corte_r0", "r_annul"))).toMatchObject({ registered: true });
+      expect((await entryOf("pe594r")).consumedQty).toBe(1);
+      expect(await opOf("corte_r0")).toMatchObject({ status: "anulado", annulmentOperationId: "anul_r_annul" });
+      expect(await opOf("anul_r_annul")).toMatchObject({ kind: "anulacion", corteId: "corte_r0" });
+      expect((await opOf("corte_r1")).status).toBe("pendiente_de_cobro");
+    });
+
+    it("consumption without an allocation record never refuses a release (a lower bound, not an exact match)", async () => {
+      const point = await seedPoint("pt594s", [{ id: "pe594s", entryDate: "2026-12-01", quantity: 5 }]);
+      expect(resData(await sell(point, "s0", "2026-12-10", 2))).toMatchObject({ registered: true });
+      // A cut recorded before allocations existed: it holds a piece that no
+      // evidence can trace back to its entry.
+      await withAdmin("pointOperations/corte_s_legacy", {
+        id: "corte_s_legacy", storeId: point.storeId, pointId: point.pointId, kind: "corte",
+        status: "pendiente_de_cobro", effectiveDate: "2026-12-11", commissionRate: 0.2,
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }],
+        confirmedBy: "tx-user", confirmedAt: "2026-12-11T12:00:00.000Z",
+      });
+      await withAdmin("pointEntries/pe594s", { consumedQty: 3 });
+
+      expect(resData(await annul(point, "corte_s0", "s_annul"))).toMatchObject({ registered: true });
+      expect((await entryOf("pe594s")).consumedQty).toBe(1);
+    });
     it("#619: inconsistent consumed count refuses annulment with support guidance and no writes", async () => {
       const point = await seedPoint("pt619a", [{ id: "pe619a", entryDate: "2026-12-01", quantity: 10 }]);
       expect(resData(await sell(point, "619a0", "2026-12-10", 4))).toMatchObject({ registered: true });
@@ -1131,36 +1160,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       if (sale.status === "rejected") expect(await opExists("corte_619_race_concurrent_sale")).toBe(false);
     });
 
-    it("consistent control: voiding the first cut is accepted and leaves the other cut's piece consumed", async () => {
-      const point = await seedPoint("pt594r", [{ id: "pe594r", entryDate: "2026-12-01", quantity: 5 }]);
-      expect(resData(await sell(point, "r0", "2026-12-10", 2))).toMatchObject({ registered: true });
-      expect(resData(await sell(point, "r1", "2026-12-11", 1))).toMatchObject({ registered: true });
-      // What the movements hold: three consumed pieces.
-      await withAdmin("pointEntries/pe594r", { consumedQty: 3 });
 
-      expect(resData(await annul(point, "corte_r0", "r_annul"))).toMatchObject({ registered: true });
-      expect((await entryOf("pe594r")).consumedQty).toBe(1);
-      expect(await opOf("corte_r0")).toMatchObject({ status: "anulado", annulmentOperationId: "anul_r_annul" });
-      expect(await opOf("anul_r_annul")).toMatchObject({ kind: "anulacion", corteId: "corte_r0" });
-      expect((await opOf("corte_r1")).status).toBe("pendiente_de_cobro");
-    });
-
-    it("consumption without an allocation record never refuses a release (a lower bound, not an exact match)", async () => {
-      const point = await seedPoint("pt594s", [{ id: "pe594s", entryDate: "2026-12-01", quantity: 5 }]);
-      expect(resData(await sell(point, "s0", "2026-12-10", 2))).toMatchObject({ registered: true });
-      // A cut recorded before allocations existed: it holds a piece that no
-      // evidence can trace back to its entry.
-      await withAdmin("pointOperations/corte_s_legacy", {
-        id: "corte_s_legacy", storeId: point.storeId, pointId: point.pointId, kind: "corte",
-        status: "pendiente_de_cobro", effectiveDate: "2026-12-11", commissionRate: 0.2,
-        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }],
-        confirmedBy: "tx-user", confirmedAt: "2026-12-11T12:00:00.000Z",
-      });
-      await withAdmin("pointEntries/pe594s", { consumedQty: 3 });
-
-      expect(resData(await annul(point, "corte_s0", "s_annul"))).toMatchObject({ registered: true });
-      expect((await entryOf("pe594s")).consumedQty).toBe(1);
-    });
   });
 });
 

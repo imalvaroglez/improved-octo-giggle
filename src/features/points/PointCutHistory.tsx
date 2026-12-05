@@ -208,7 +208,7 @@ export function PointCutHistory({
                         <Button variant="ghost" size="sm" onClick={() => onDetail(corte)}>Ver detalle del corte</Button>
                         {undo.canUndo && (
                           <>
-                            <Button variant="ghost" size="sm" onClick={() => onCorrect(corte)}>{undo.reductionOnly ? "Corregir corte (sólo reducir)" : "Corregir corte"}</Button>
+                            <Button variant="ghost" size="sm" onClick={() => onCorrect(corte)}>Corregir corte</Button>
                             <Button variant="ghost" size="sm" onClick={() => onAnnul(corte)}>Anular corte</Button>
                           </>
                         )}
