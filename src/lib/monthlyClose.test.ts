@@ -233,6 +233,40 @@ describe("monthlyClose (#129 etapa lista)", () => {
     expect(res.coverage.complete).toBe(false);
   });
 
+  it("#716 conserva en la cola de conciliación un anticipo heredado no fechado de un pedido convertido, fuera de los totales", () => {
+    const converted = order({
+      id: "o_converted_legacy_deposit",
+      orderStatus: "confirmed",
+      convertedToPointId: "s1__mostrador",
+      deposit: 150,
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
+    });
+    const res = monthlyClose(inputs({
+      month: { year: 2026, month: 11 },
+      orders: [converted],
+      paymentsByOrder: { [converted.id]: [] },
+    }));
+    expect(res.salesCents).toBe(0);
+    expect(res.collectionsCents).toBe(0);
+    expect(res.collectionsByMedium.undatedCents).toBe(15000);
+    expect(res.coverage.unconfirmedCollections).toEqual([
+      expect.objectContaining({
+        orderId: converted.id,
+        paymentId: "anticipo_sin_recibo",
+        amountCents: 15000,
+        convertedOrder: true,
+      }),
+    ]);
+    expect(res.details.excludedCollections).toEqual([
+      expect.objectContaining({
+        orderId: converted.id,
+        amountCents: 15000,
+        cause: expect.stringContaining("conciliación"),
+      }),
+    ]);
+    expect(res.coverage.complete).toBe(false);
+  });
+
   it("entrega parcial a fin de mes y el resto al siguiente: cada pieza UNA vez, evento repetido idempotente", () => {
     const o = order({
       id: "o2",

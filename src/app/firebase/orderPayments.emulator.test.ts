@@ -6,7 +6,7 @@ import type { Order, OrderPayment } from "../../types";
 
 const holder = vi.hoisted(() => ({ db: null as any }));
 vi.mock("./config", () => ({ getFirebase: () => ({ db: holder.db }) }));
-import { registerOrderPaymentTx, saveOrderWithStockTx } from "./firestoreData";
+import { materializeInheritedDepositTx, registerOrderPaymentTx, saveOrderWithStockTx } from "./firestoreData";
 import { docReceivedCents, signedAmountCents } from "../../features/orders/payments";
 
 let env: RulesTestEnvironment;
@@ -167,6 +167,116 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("order payments with Fires
     await expect(hidden.commit()).rejects.toThrow();
     expect((await getDoc(parent)).data()).toEqual(before);
     for (const id of ["wrong-sum", "hidden-a", "hidden-b"]) expect((await getDoc(doc(holder.db, "orders/pay-order/payments", id))).exists()).toBe(false);
+  });
+
+  it("the app refuses to materialize an inherited deposit on a converted order and preserves the pending amount", async () => {
+    const orderId = "converted-pending-deposit-app";
+    const parent = doc(holder.db, "orders", orderId);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "orders", orderId), {
+        storeId: "tx-store", deposit: 400, items: [], convertedToPointId: "tx-point", createdAt: "", updatedAt: "",
+      });
+    });
+
+    await expect(materializeInheritedDepositTx({
+      orderId,
+      storeId: "tx-store",
+      input: { method: "cash", date: "2026-11-02" },
+      by: "tx-user",
+    })).rejects.toThrow();
+
+    expect((await getDoc(parent)).data()).toMatchObject({ deposit: 400, convertedToPointId: "tx-point" });
+    expect((await getDoc(doc(holder.db, "orders", orderId, "payments", "inherited_deposit"))).exists()).toBe(false);
+  });
+
+  it("denies a direct payment batch on converted orders while allowing the same batch on an active order", async () => {
+    const convertedId = "converted-direct-payment";
+    const activeId = "active-direct-payment";
+    const converted = doc(holder.db, "orders", convertedId);
+    const active = doc(holder.db, "orders", activeId);
+    const historicalReceipt = { ...payment("converted-prior", 25), orderId: convertedId, amountCents: 2500 };
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "orders", convertedId), {
+        storeId: "tx-store", deposit: 0, items: [], convertedToPointId: "tx-point",
+        paymentsReceivedCents: 2500, paymentsRevision: 1, lastPaymentId: "converted-prior",
+        createdAt: "", updatedAt: "",
+      });
+      await setDoc(doc(ctx.firestore(), "orders", convertedId, "payments", "converted-prior"), historicalReceipt);
+      await setDoc(doc(ctx.firestore(), "orders", activeId), { storeId: "tx-store", deposit: 0, items: [], createdAt: "", updatedAt: "" });
+    });
+
+    const before = (await getDoc(converted)).data()!;
+    await expect(registerOrderPaymentTx({ ...payment("app-direct-pay", 50), orderId: convertedId })).rejects.toThrow();
+    const directReceipt = { ...payment("direct-pay", 50), orderId: convertedId, amountCents: 5000 };
+    await expect(setDoc(doc(holder.db, "orders", convertedId, "payments", "direct-individual"), {
+      ...payment("direct-individual", 50), orderId: convertedId, amountCents: 5000,
+    })).rejects.toThrow();
+    await expect(updateDoc(converted, {
+      lastPaymentId: "direct-individual", paymentsRevision: 2, paymentsReceivedCents: 7500,
+    })).rejects.toThrow();
+
+    const denied = writeBatch(holder.db);
+    denied.set(doc(holder.db, "orders", convertedId, "payments", "direct-pay"), directReceipt);
+    denied.update(converted, {
+      lastPaymentId: "direct-pay", paymentsRevision: 2, paymentsReceivedCents: 7500,
+    });
+    await expect(denied.commit()).rejects.toThrow();
+    expect((await getDoc(converted)).data()).toEqual(before);
+    expect((await getDoc(doc(holder.db, "orders", convertedId, "payments", "converted-prior"))).data()).toEqual(historicalReceipt);
+    expect((await getDoc(doc(holder.db, "orders", convertedId, "payments", "app-direct-pay"))).exists()).toBe(false);
+    expect((await getDoc(doc(holder.db, "orders", convertedId, "payments", "direct-individual"))).exists()).toBe(false);
+    expect((await getDoc(doc(holder.db, "orders", convertedId, "payments", "direct-pay"))).exists()).toBe(false);
+    expect((await getDocs(collection(holder.db, "orders", convertedId, "payments"))).size).toBe(1);
+
+    const allowed = writeBatch(holder.db);
+    allowed.set(doc(holder.db, "orders", activeId, "payments", "direct-pay-active"), {
+      ...payment("direct-pay-active", 50), orderId: activeId, amountCents: 5000,
+    });
+    allowed.update(active, {
+      lastPaymentId: "direct-pay-active", paymentsRevision: 1, paymentsReceivedCents: 5000,
+    });
+    await allowed.commit();
+    expect((await getDoc(active)).data()?.paymentsReceivedCents).toBe(5000);
+  });
+
+  it("rejects a client batch that converts an active order while adding a payment", async () => {
+    const orderId = "simultaneous-convert-and-pay";
+    const parent = doc(holder.db, "orders", orderId);
+    await setDoc(parent, { storeId: "tx-store", deposit: 0, items: [], createdAt: "", updatedAt: "" });
+    const before = (await getDoc(parent)).data()!;
+    const batch = writeBatch(holder.db);
+    batch.set(doc(holder.db, "orders", orderId, "payments", "simultaneous-payment"), {
+      ...payment("simultaneous-payment", 50), orderId, amountCents: 5000,
+    });
+    batch.update(parent, {
+      convertedToPointId: "tx-point",
+      lastPaymentId: "simultaneous-payment",
+      paymentsRevision: 1,
+      paymentsReceivedCents: 5000,
+    });
+
+    await expect(batch.commit()).rejects.toThrow();
+    expect((await getDoc(parent)).data()).toEqual(before);
+    expect((await getDoc(doc(holder.db, "orders", orderId, "payments", "simultaneous-payment"))).exists()).toBe(false);
+  });
+
+  it("keeps converted orders read-only through direct SDK create, update, and delete", async () => {
+    const orderId = "converted-readonly-direct-sdk";
+    const parent = doc(holder.db, "orders", orderId);
+    const before = {
+      storeId: "tx-store", deposit: 0, items: [], convertedToPointId: "tx-point",
+      createdAt: "", updatedAt: "",
+    };
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "orders", orderId), before);
+    });
+
+    await expect(setDoc(doc(holder.db, "orders", "forged-converted-order"), {
+      storeId: "tx-store", deposit: 0, items: [], convertedToPointId: "tx-point", createdAt: "", updatedAt: "",
+    })).rejects.toThrow();
+    await expect(updateDoc(parent, { notes: "edición directa" })).rejects.toThrow();
+    await expect(deleteDoc(parent)).rejects.toThrow();
+    expect((await getDoc(parent)).data()).toEqual(before);
   });
 
   it("validates symmetric exact cents at decimal boundaries and rejects a forged cent", async () => {

@@ -154,22 +154,27 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("credit edit invariants wi
     expect(after?.revision).toBe(2); // nothing was written
   });
 
-  it("#524: an ordinary save carries the point link verbatim — the editor's payload cannot drop it", async () => {
-    // OrderForm builds its payload WITHOUT convertedToPointId; the full-document
-    // write used to wipe the link, returning the order to «Falta cobrar».
-    const saved = await saveOrderWithStockTx({ uid: "inv366-user" } as never, asOrder("inv366-o7", [line("o7-a", 1000)]), 1, "mut-524-a");
-    expect(saved.order.convertedToPointId).toBe("inv366-point"); // the in-memory reconcile keeps it too
-    const after = (await getDoc(doc(holder.db, "orders/inv366-o7"))).data();
-    expect(after?.convertedToPointId).toBe("inv366-point"); // verbatim, like the credit fields
-    expect(after?.revision).toBe(2);
+  it("#524/#716: a converted order is read-only to direct SDK saves", async () => {
+    const ref = doc(holder.db, "orders/inv366-o7");
+    const before = (await getDoc(ref)).data();
+    await expect(
+      saveOrderWithStockTx({ uid: "inv366-user" } as never, asOrder("inv366-o7", [line("o7-a", 1000)]), 1, "mut-524-a")
+    ).rejects.toThrow();
+    expect((await getDoc(ref)).data()).toEqual(before);
   });
 
-  it("#524: the link belongs to the conversion callable — a save never rewrites or invents it", async () => {
-    // A payload claiming ANOTHER point cannot move a converted order.
-    const saved = await saveOrderWithStockTx(
-      { uid: "inv366-user" } as never, asOrder("inv366-o9", [line("o9-a", 900)], { convertedToPointId: "another-point" }), 1, "mut-524-b"
-    );
-    expect(saved.order.convertedToPointId).toBe("inv366-point");
+  it("#524: only the conversion callable can add or change the point link", async () => {
+    const ref = doc(holder.db, "orders/inv366-o9");
+    const before = (await getDoc(ref)).data();
+    await expect(
+      saveOrderWithStockTx(
+        { uid: "inv366-user" } as never,
+        asOrder("inv366-o9", [line("o9-a", 900)], { convertedToPointId: "another-point" }),
+        1,
+        "mut-524-b",
+      )
+    ).rejects.toThrow();
+    expect((await getDoc(ref)).data()).toEqual(before);
     // An ordinary order stays ordinary: the doc never had a link to carry.
     await saveOrderWithStockTx(
       { uid: "inv366-user" } as never, asOrder("inv366-o8", [line("o8-a", 400)], { convertedToPointId: "invented-point" }), 1, "mut-524-c"

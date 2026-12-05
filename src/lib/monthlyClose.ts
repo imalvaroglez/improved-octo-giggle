@@ -24,7 +24,7 @@ export type MonthlyCloseCoverage = {
   /** Líneas vendidas sin costo conocido: la venta cuenta, el costo no se inventa. */
   linesWithoutCost: Array<{ orderId: string; reference: string; productName: string; quantity: number }>;
   /** Cobros sin fecha verificable («Fecha por confirmar»), fuera del total. */
-  unconfirmedCollections: Array<{ orderId: string; reference: string; paymentId: string; amountCents: number }>;
+  unconfirmedCollections: Array<{ orderId: string; reference: string; paymentId: string; amountCents: number; convertedOrder?: boolean }>;
   /** #129 r2: delivered pieces whose line left the order (evidence kept) and
    *  data too corrupt to interpret — BOTH visible, never silent. */
   deliveredWithoutLine: Array<{ orderId: string; reference: string; quantity: number }>;
@@ -259,6 +259,33 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   const details: CloseDetails = { sales: [], costs: [], expenses: [], collections: [], excludedCollections: [] };
   const groupTotals = new Map<CollectionGroupKey, { totalCents: number; count: number }>();
 
+  const recordUnconfirmedDeposit = (order: Order) => {
+    const materializedDeposit =
+      (paymentsByOrder[order.id] ?? []).some((payment) => payment.id === "inherited_deposit") ||
+      order.inheritedDepositMaterialized === true;
+    if (order.deposit > 0 && !materializedDeposit) {
+      const convertedOrder = Boolean(order.convertedToPointId);
+      const cause = convertedOrder
+        ? "anticipo heredado pendiente de conciliación en pedido convertido"
+        : "anticipo sin recibo (sin fecha verificable)";
+      undatedCollectionsCents += orderAmountCents(order.deposit);
+      coverage.unconfirmedCollections.push({
+        orderId: order.id,
+        reference: orderReference(order),
+        paymentId: "anticipo_sin_recibo",
+        amountCents: orderAmountCents(order.deposit),
+        ...(convertedOrder ? { convertedOrder: true } : {}),
+      });
+      details.excludedCollections.push({
+        reference: orderReference(order),
+        orderId: order.id,
+        sourceId: "anticipo_sin_recibo",
+        amountCents: orderAmountCents(order.deposit),
+        cause,
+      });
+    }
+  };
+
   for (const order of orders) {
     if (order.storeId !== storeId) continue;
     const items = orderItems(order);
@@ -270,7 +297,12 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     // #568: once the reservation moved to a physical point, its point cuts
     // are the sales source. Old order payment/incident ledgers must not be
     // recognized a second time from the converted order.
-    if (convertedToPoint) continue;
+    if (convertedToPoint) {
+      // Preserve an undated legacy deposit as a review exception; the point
+      // cut remains the only sales/collection source for the converted order.
+      recordUnconfirmedDeposit(order);
+      continue;
+    }
     if (!convertedToPoint) {
       let unreadable = false;
       const seenDeliveryIds = new Set<string>();
@@ -530,23 +562,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       }
     }
 
-    // An ANTICIPO captured on the order with NO receipt record (never
-    // materialized — the operator did not register its date/method) has no
-    // verifiable date either: it stays «Fecha por confirmar», out of every
-    // monthly total, instead of being invented into some month.
-    const materializedDeposit =
-      (paymentsByOrder[order.id] ?? []).some((payment) => payment.id === "inherited_deposit") ||
-      order.inheritedDepositMaterialized === true;
-    if (order.deposit > 0 && !materializedDeposit) {
-      undatedCollectionsCents += orderAmountCents(order.deposit);
-      coverage.unconfirmedCollections.push({
-        orderId: order.id,
-        reference: orderReference(order),
-        paymentId: "anticipo_sin_recibo",
-        amountCents: orderAmountCents(order.deposit),
-      });
-      details.excludedCollections.push({ reference: orderReference(order), orderId: order.id, sourceId: "anticipo_sin_recibo", amountCents: orderAmountCents(order.deposit), cause: "anticipo sin recibo (sin fecha verificable)" });
-    }
+    recordUnconfirmedDeposit(order);
   }
 
   // ── Gastos: UNA sola vez por su fecha (las asignaciones reparten, no suman).
