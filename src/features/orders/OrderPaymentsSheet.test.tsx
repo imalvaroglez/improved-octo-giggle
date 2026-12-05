@@ -2,6 +2,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
+import { CONVERTED_ORDER_MESSAGE, StaleOrderError } from "../../app/firebase/firestoreData";
 import { OrderPaymentsSheet } from "./OrderPaymentsSheet";
 import type { Order, OrderPayment } from "../../types";
 
@@ -39,10 +40,10 @@ const transfer = (amount: number, date: string, id: string): OrderPayment => ({
   createdBy: "u1",
 });
 
-function renderSheet(o: Order = order) {
+function renderSheet(o: Order = order, onConverted?: (pointId: string) => void) {
   return render(
     <ToastProvider>
-      <OrderPaymentsSheet order={o} open onClose={() => {}} />
+      <OrderPaymentsSheet order={o} open onClose={() => {}} onConverted={onConverted} />
     </ToastProvider>
   );
 }
@@ -94,6 +95,17 @@ describe("OrderPaymentsSheet", () => {
       order,
       expect.objectContaining({ kind: "payment", method: "cash", amountText: "150", date: "2026-11-02" })
     );
+  });
+
+  it("propaga a la tarjeta que el pedido se convirtió durante el guardado de Cobros", async () => {
+    const onConverted = vi.fn();
+    store.registerOrderPayment.mockRejectedValueOnce(new StaleOrderError({ ...order, convertedToPointId: "point-1" }));
+    renderSheet(order, onConverted);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Monto"), { target: { value: "150" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
+    await waitFor(() => expect(onConverted).toHaveBeenCalledWith("point-1"));
+    expect(await screen.findByText(CONVERTED_ORDER_MESSAGE)).toBeInTheDocument();
   });
 
   it("sanitizes the Monto field to two decimals while typing (#168 F6)", async () => {

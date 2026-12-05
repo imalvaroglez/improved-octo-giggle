@@ -16,6 +16,7 @@ import { uid } from "../../lib/ids";
 import { formatMoneyExact, parseAmount, sanitizeMoneyInput } from "../../lib/money";
 import { navigate } from "../../lib/router";
 import type { Order, OrderPayment } from "../../types";
+import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { PAYMENT_METHOD_LABELS, maxAdjustmentSubtractCents, paymentSummary, signedAmountCents } from "./payments";
 import { PriorDebtsPanel } from "./PriorDebtsPanel";
 import { INSTALLMENT_FREQUENCY_LABELS, installmentPlanView } from "./installments";
@@ -43,11 +44,13 @@ export function OrderPaymentsSheet({
   order,
   open,
   onClose,
+  onConverted,
   prefillAmountCents,
 }: {
   order: Order;
   open: boolean;
   onClose: () => void;
+  onConverted?: (pointId: string) => void;
   /** #279 r3 B1: the express "Cobrar" opens this sheet with the NET pending
    * amount ready — the operator confirms method and date and the receipt is
    * VALID payment evidence that feeds the caja. Never a silent deposit. */
@@ -148,6 +151,12 @@ export function OrderPaymentsSheet({
       onDone();
     } catch (error) {
       if (!active()) return;
+      const convertedPointId = error instanceof StaleOrderError ? error.current?.convertedToPointId : undefined;
+      if (error instanceof ConvertedOrderError || convertedPointId) {
+        onConverted?.(convertedPointId ?? "converted");
+        toast.error(CONVERTED_ORDER_MESSAGE);
+        return;
+      }
       toast.error(
         error instanceof Error && error.message
           ? error.message

@@ -421,10 +421,15 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       order={displayOrder}
       open={paymentsOpen}
       onClose={() => setPaymentsOpen(false)}
+      onConverted={(pointId) => setConfirmedConvertedPointId(pointId)}
     />
     <IncidentSheet order={displayOrder} open={incidentOpen} onClose={() => setIncidentOpen(false)} />
     <DeliverySheet order={displayOrder} open={deliveryOpen} onClose={() => setDeliveryOpen(false)} />
-    <PrepareOrderDialog order={prepareOpen ? order : null} onClose={() => setPrepareOpen(false)} />
+    <PrepareOrderDialog
+      order={prepareOpen ? order : null}
+      onClose={() => setPrepareOpen(false)}
+      onConverted={(pointId) => setConfirmedConvertedPointId(pointId)}
+    />
     {packagingOpen && <PackagingSheet order={displayOrder} onClose={() => setPackagingOpen(false)} />}
     </>
   );

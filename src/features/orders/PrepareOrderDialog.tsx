@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button, Dialog, useToast } from "../../design-system";
 import { useStore } from "../../app/StoreProvider";
-import { StaleOrderError } from "../../app/firebase/firestoreData";
+import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { orderLineLabel } from "./orderTicket";
 import { effectiveOrderStatus, orderItems, orderReference, orderTotals } from "../../lib/orders";
 import { ORDER_STATUS_LABELS, advancedMessage, advanceOrder } from "./orderStatus";
@@ -12,7 +12,7 @@ import type { Order } from "../../types";
 // pieces and clienta, the exact step (Confirmado → Preparando) — and on
 // confirm the CURRENT state decides, never a second advance.
 
-type Props = { order: Order | null; onClose: () => void };
+type Props = { order: Order | null; onClose: () => void; onConverted?: (pointId: string) => void };
 
 // A repeated tap — the one that opened the dialog, or a nervous second one —
 // lands wherever the dialog has just appeared, sometimes on «Preparar pedido»
@@ -34,13 +34,13 @@ export function confirmArmMs(): number {
   return Math.max(ARM_FLOOR_MS, themeMotionMs());
 }
 
-export function PrepareOrderDialog({ order, onClose }: Props) {
+export function PrepareOrderDialog({ order, onClose, onConverted }: Props) {
   if (!order) return null;
   // Mounted per opening: its mount starts the settling timer below.
-  return <PrepareConfirmation order={order} onClose={onClose} />;
+  return <PrepareConfirmation order={order} onClose={onClose} onConverted={onConverted} />;
 }
 
-function PrepareConfirmation({ order, onClose }: { order: Order; onClose: () => void }) {
+function PrepareConfirmation({ order, onClose, onConverted }: { order: Order; onClose: () => void; onConverted?: (pointId: string) => void }) {
   const { state, upsertOrder } = useStore();
   const toast = useToast();
   const [armed, setArmed] = useState(false);
@@ -70,6 +70,13 @@ function PrepareConfirmation({ order, onClose }: { order: Order; onClose: () => 
     upsertOrder(advanced)
       .then(() => toast.success(advancedMessage(advanced)))
       .catch((error: unknown) => {
+        const convertedPointId = error instanceof StaleOrderError ? error.current?.convertedToPointId : undefined;
+        if (error instanceof ConvertedOrderError || convertedPointId) {
+          onConverted?.(convertedPointId ?? "converted");
+          onClose();
+          toast.error(CONVERTED_ORDER_MESSAGE);
+          return;
+        }
         toast.error(error instanceof StaleOrderError ? error.message : "No se pudo actualizar el pedido.");
       });
   }

@@ -133,6 +133,18 @@ describe("#539 «Preparar» en la lista de Pedidos confirma antes de avanzar", (
     expect(screen.getByText("Mercancía en punto de venta")).toBeTruthy();
   });
 
+  it("si Preparar descubre la conversión, cambia la tarjeta a historial local", async () => {
+    const converted = { ...confirmed(), convertedToPointId: "point-1" };
+    holder.upsertOrder.mockRejectedValueOnce(new StaleOrderError(converted));
+    renderCard(confirmed());
+    fireEvent.click(screen.getByRole("button", { name: "Preparar" }));
+    await settle();
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(CONVERTED_ORDER_MESSAGE));
+    expect(screen.getByText("Mercancía en punto de venta")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Preparar" })).toBeNull();
+  });
+
   it("el cobro rápido comunica el destino si el pedido se convirtió antes de registrar el pago", async () => {
     holder.registerOrderPayment.mockRejectedValueOnce(new ConvertedOrderError(CONVERTED_ORDER_MESSAGE));
     renderCard(confirmed());
