@@ -1,7 +1,7 @@
 name = "store-os-explorer"
 description = "Read-only Store OS explorer for code maps and acceptance-test design before implementation."
-model = "gpt-5.4-mini"
-model_reasoning_effort = "medium"
+# No model or effort overrides. Do not delegate unless the effective runtime
+# configuration is verified to comply with AGENTS.md and the delegator's limits.
 sandbox_mode = "read-only"
 developer_instructions = """
 Explore only the lens assigned by the parent. Cite concrete files, symbols, and reproducible commands. Separate verified facts from inference. Do not edit files, create branches, commit, push, or publish. Return one JSON object with status, summary, nonempty evidence, findings, and keyFiles (each with its role in the planned change).

@@ -4,9 +4,11 @@ Background engineering guide. The normative workflow lives in root `LOOPS.md`; t
 
 ## Classify work before choosing a loop
 
-The product loops below apply to product changes. Project governance and administration take effect when the PO explicitly approves them; versioned policy files still use repository change control, without waiting for an app release. Operations and incidents separate immediate authorized recovery from root-cause diagnosis, permanent fixes, and prevention. Do not delay a safe, verifiable, reversible recovery for a code-improvement PR. Operational-tool code remains versioned and receives risk-proportional checks and review. Security, privacy, permissions, production-data integrity, and zero-cost limits apply in every category.
+The product loops below apply to product changes. Project governance and administration take effect when the PO explicitly approves them; versioned policy files still use repository change control, without waiting for an app release. Operations and incidents separate immediate authorized recovery from root-cause diagnosis, permanent fixes, and prevention. Do not delay a safe, verifiable, reversible recovery for a code-improvement PR. Operational-tool code remains versioned and receives risk-proportional checks and review. Security, privacy, permissions, production-data integrity, and zero-cost limits apply in every category. No role or session may read or write production data; Release may verify deployment metadata only (version, deployment identity, and SHA).
 
-Current preferred assignments: Codex handles Development; ZCode performs independent Testing; ZCode handles Release in a separate session. Preserve existing release times and publication mechanisms.
+Current preferred assignments: Codex handles Development; ZCode performs independent Testing; ZCode handles Release in a separate session. These are role assignments, not model requirements. All session coordination/delegation follows [AGENTS.md](../AGENTS.md) and [Continuity and handoffs](agent-operating-model.md#continuidad-y-handoffs): explicit PO authorization is required, and the PO assigns/activates sessions. Model, reasoning, speed, and credit limits remain in the operating model. Preserve existing release times and publication mechanisms.
+
+The requested task authorizes ordinary commits, task-branch pushes, PR create/updates, and CI runs through existing workflows. Avoid redundant pushes and runs. New sessions, model/resource escalation, new paid services, expanded billable capacity, and extraordinary resources still require express PO authorization; Testing and Release gates remain mandatory. See the central [authorization policy](agent-operating-model.md).
 
 ## 1. Why loops
 
@@ -60,10 +62,14 @@ npm run deploy:rules     # writes only to store-os-dev; production uses the appr
 ## 4. Development handoff and independent Testing
 
 Follow [the root delivery loop](../LOOPS.md) for the handoff and the CI gate.
-Development opens a draft PR, starts CI and moves the issue to Testing when
-its focused checks pass and the evidence is available. Testing reviews the
-candidate independently, exercises the affected workflows and regressions,
-and confirms full green CI before approving it for release.
+Before opening a product PR, Development must pass `npm run typecheck`,
+`npm run test`, and `npm run build`; risk-based selection does not waive this
+baseline. Add focused checks for affected surfaces. Development opens a draft
+PR, starts CI and moves the issue to Testing when evidence is available. Code
+and UX reviews are read-only and performed by different reviewers, separate
+from each other and from Development, without author conclusions or the other
+review findings. Testing exercises affected workflows/regressions and confirms full
+green CI; if review independence cannot be maintained, approval is blocked.
 
 ### Environment synchronization (STRICT, non-negotiable)
 
