@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { StoreSettingsScreen } from "./StoreSettingsScreen";
 import { ToastProvider } from "../../design-system";
 import { fixtureState } from "../../lib/testFixtures";
 import type { AppUser } from "../../app/firebase/auth";
+import { PublicCatalogProjectionError } from "../../app/firebase/firestoreData";
 
 const mocks = vi.hoisted(() => ({
   user: null as AppUser | null,
@@ -72,6 +73,7 @@ describe("mínimos de nivel: captura de decimales (#188)", () => {
     const nameInput = screen.getByLabelText("Nombre");
     fireEvent.change(nameInput, { target: { value: "Nuevo nombre" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar cambio" }));
     await waitFor(() => expect(mocks.updateStore).toHaveBeenCalled());
     const patch = mocks.updateStore.mock.calls[0][0];
     expect(patch.name).toBe("Nuevo nombre");
@@ -125,5 +127,82 @@ describe("mínimos de nivel: captura de decimales (#188)", () => {
     await waitFor(() => expect(mocks.updateStore).toHaveBeenCalled());
     const tiers = mocks.updateStore.mock.calls[0][0].priceTiers;
     expect(tiers[0].minAmount).toBeUndefined();
+  });
+});
+
+describe("aviso de cambio de enlace público (#452)", () => {
+  it("muestra enlaces anterior y nuevo y no guarda hasta confirmar", async () => {
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText("Nombre"), { target: { value: "Olivia Nueva" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+
+    expect(screen.getByRole("dialog", { name: /cambiar enlace público/i })).toBeTruthy();
+    const dialog = screen.getByRole("dialog", { name: /cambiar enlace público/i });
+    expect(within(dialog).getByText(`${window.location.origin}/catalogo/olivia`)).toBeTruthy();
+    expect(within(dialog).getByText(`${window.location.origin}/catalogo/olivia-nueva`)).toBeTruthy();
+    expect(mocks.updateStore).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar cambio" }));
+    await waitFor(() => expect(mocks.updateStore).toHaveBeenCalledWith({
+      id: "store_olivia", name: "Olivia Nueva", slug: "olivia-nueva",
+    }));
+    expect(await screen.findByText(/Nuevo enlace público:/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: `${window.location.origin}/catalogo/olivia-nueva` })).toBeTruthy();
+  });
+
+  it("cancelar descarta el nombre y no cambia tienda ni catálogo", () => {
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    const name = screen.getByLabelText("Nombre") as HTMLInputElement;
+    fireEvent.change(name, { target: { value: "Olivia Nueva" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+
+    expect(name.value).toBe("Olivia");
+    expect(mocks.updateStore).not.toHaveBeenCalled();
+  });
+
+  it("no advierte si el nombre cambia pero produce el mismo slug", async () => {
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText("Nombre"), { target: { value: "Ólivia" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+
+    expect(screen.queryByRole("dialog", { name: /cambiar enlace público/i })).toBeNull();
+    await waitFor(() => expect(mocks.updateStore).toHaveBeenCalledWith({
+      id: "store_olivia", name: "Ólivia",
+    }));
+  });
+
+  it("conserva la confirmación y el enlace nuevo si falla el guardado, y permite reintentar", async () => {
+    mocks.updateStore.mockRejectedValueOnce(new Error("fallo de red"));
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText("Nombre"), { target: { value: "Olivia Nueva" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar cambio" }));
+
+    const dialog = await screen.findByRole("dialog", { name: /cambiar enlace público/i });
+    expect(within(dialog).getByText("No se pudo guardar. Intenta de nuevo.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar cambio" }));
+    await waitFor(() => expect(mocks.updateStore).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("link", { name: `${window.location.origin}/catalogo/olivia-nueva` })).toBeTruthy();
+  });
+
+  it("permite reintentar la proyección si la tienda ya guardó el nuevo slug", async () => {
+    mocks.updateStore.mockImplementationOnce(async (patch: { slug?: string }) => {
+      mocks.state!.stores[0].slug = patch.slug!;
+      throw new PublicCatalogProjectionError();
+    });
+    const view = render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText("Nombre"), { target: { value: "Olivia Nueva" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar cambio" }));
+    expect(await screen.findByText("La tienda se guardó, pero no se pudo actualizar el catálogo público. Revisa los permisos de Firestore.")).toBeTruthy();
+
+    view.rerender(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar cambio" }));
+    await waitFor(() => expect(mocks.updateStore).toHaveBeenCalledTimes(2));
+    expect(mocks.updateStore.mock.calls[1][0]).toMatchObject({
+      id: "store_olivia", name: "Olivia Nueva", slug: "olivia-nueva",
+    });
+    expect(await screen.findByRole("link", { name: `${window.location.origin}/catalogo/olivia-nueva` })).toBeTruthy();
   });
 });

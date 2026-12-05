@@ -43,12 +43,15 @@ export function StoreSettingsScreen({
   // an open tab, making an untouched field look "edited" and reverting another
   // session's save). Baselines are captured once, at first render.
   const initialName = useRef(store?.name ?? "").current;
+  const initialSlug = useRef(store?.slug ?? "").current;
   const initialWhatsapp = useRef(store?.whatsappPhone ?? "").current;
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteMsg, setInviteMsg] = useState<string | null>(null);
   const [transferUid, setTransferUid] = useState("");
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [confirmSlugChange, setConfirmSlugChange] = useState(false);
+  const [savedCatalogUrl, setSavedCatalogUrl] = useState<string | null>(null);
   const [catalogMsg, setCatalogMsg] = useState<string | null>(null);
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -117,7 +120,7 @@ export function StoreSettingsScreen({
     window.open(createWhatsAppShareCatalogUrl(store!, catalogUrl), "_blank", "noopener,noreferrer");
   }
 
-  async function saveBasic() {
+  async function saveBasic(confirmedSlugChange = false) {
     setSaveError(null);
     const newName = name.trim() || store!.name;
     // #373 (UX review): a field travels ONLY when the operator actually edited
@@ -133,9 +136,19 @@ export function StoreSettingsScreen({
     }
     // If the name changed, the slug changes too — recompute it so updateStore
     // re-claims/re-publishes the catalog under the new slug.
-    if (patch.name !== undefined && slugify(newName) !== store!.slug) patch.slug = slugify(newName);
+    if (patch.name !== undefined && slugify(newName) !== initialSlug) patch.slug = slugify(newName);
+    if (patch.slug && !confirmedSlugChange) {
+      setConfirmSlugChange(true);
+      return;
+    }
+    setBusy(true);
     try {
       await updateStore(patch);
+      if (patch.slug) {
+        const nextUrl = `${window.location.origin}/catalogo/${patch.slug}`;
+        setSavedCatalogUrl(nextUrl);
+        setConfirmSlugChange(false);
+      }
     } catch (err) {
       setSaveError(
         err instanceof SlugTakenError
@@ -144,6 +157,8 @@ export function StoreSettingsScreen({
             ? "La tienda se guardó, pero no se pudo actualizar el catálogo público. Revisa los permisos de Firestore."
             : "No se pudo guardar. Intenta de nuevo."
       );
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -279,7 +294,7 @@ export function StoreSettingsScreen({
   return (
     <div className="space-y-5">
       {isOwnerOrAdmin && <div className="space-y-3">
-        <TextField label="Nombre" value={name} onChange={(e) => setName(e.target.value)} />
+        <TextField label="Nombre" value={name} onChange={(e) => { setName(e.target.value); setSavedCatalogUrl(null); }} />
         <SelectField
           label="Tipo de tienda"
           value={store.type}
@@ -297,10 +312,15 @@ export function StoreSettingsScreen({
           value={whatsapp}
           onChange={(e) => setWhatsapp(e.target.value)}
         />
-        {saveError && <p className="text-sm text-danger">{saveError}</p>}
-        <Button full onClick={saveBasic} disabled={!name.trim()}>
+        {saveError && !confirmSlugChange && <p className="text-sm text-danger">{saveError}</p>}
+        <Button full onClick={() => void saveBasic()} disabled={!name.trim() || busy}>
           Guardar
         </Button>
+        {savedCatalogUrl && (
+          <p className="text-sm text-ink-soft">
+            Nuevo enlace público: <a className="underline break-all text-ink" href={savedCatalogUrl} target="_blank" rel="noreferrer">{savedCatalogUrl}</a>
+          </p>
+        )}
       </div>}
 
       <div className="space-y-2">
@@ -525,6 +545,25 @@ export function StoreSettingsScreen({
           </Button>
         </div>
       )}
+
+      <Dialog
+        open={confirmSlugChange}
+        title="Cambiar enlace público"
+        onClose={() => { setConfirmSlugChange(false); setName(store!.name); }}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => { setConfirmSlugChange(false); setName(store!.name); }}>Cancelar</Button>
+            <Button disabled={busy} onClick={() => void saveBasic(true)}>Confirmar cambio</Button>
+          </>
+        }
+      >
+        Cambiar el nombre hará que cambie la dirección pública. El enlace anterior dejará de funcionar. Si confirmas, podrás compartir la nueva dirección después de guardar.
+        <dl className="mt-3 space-y-2">
+          <div><dt className="font-semibold text-ink">Enlace actual</dt><dd className="break-all">{catalogUrl}</dd></div>
+          <div><dt className="font-semibold text-ink">Enlace nuevo</dt><dd className="break-all">{`${window.location.origin}/catalogo/${slugify(name.trim() || store!.name)}`}</dd></div>
+        </dl>
+        {saveError && <p className="mt-3 text-danger">{saveError}</p>}
+      </Dialog>
 
       <Dialog
         open={confirmSkuPrefix}
