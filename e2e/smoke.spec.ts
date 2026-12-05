@@ -1,5 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
-import { loginAsFirstAdmin, gotoSantiHome, switchToStore, openCatalog, gotoClean, writeEmulatorDoc, writeEmulatorDocAsOwner } from "./helpers";
+import { adminToken, FIRESTORE_REST, PROJECT, toFields, loginAsFirstAdmin, gotoSantiHome, switchToStore, openCatalog, gotoClean, writeEmulatorDoc, writeEmulatorDocAsOwner } from "./helpers";
 
 // Real end-to-end smoke against the Firebase Emulator. Firebase Auth persists to
 // indexedDB, which Playwright's storageState does NOT capture — so the session
@@ -348,6 +348,51 @@ test("inline customer creation keeps the order draft", async ({ sharedPage: page
   await expect(page.getByLabel("Producto").first()).toHaveValue("Tenis Jordan 1 Retro");
   await page.getByRole("button", { name: "Guardar pedido" }).click();
   await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
+});
+
+test("product history opens the exact received purchase without reading another store", async ({ sharedPage: page }) => {
+  const suffix = Date.now().toString();
+  const productId = `history_product_${suffix}`;
+  const purchaseId = `history_purchase_${suffix}`;
+  const orderIds = [`order_history_a_${suffix}_DC1597`, `order_history_b_${suffix}_AB1077`];
+  const auth = await adminToken("admin@store.os", "password123");
+  const writes = [
+    { update: { name: `projects/${PROJECT}/databases/(default)/documents/products/${productId}`, fields: toFields({
+      id: productId, storeId: "store_joyeria", name: "Reloj historial E2E", sku: "HIST-E2E", category: "jewelry",
+      status: "draft", isPublic: false, prices: { t_retail: 100 }, quantityOnHand: 3, createdAt: "2026-12-01T12:00:00Z", updatedAt: "2026-12-01T12:00:00Z",
+    }) } },
+    { update: { name: `projects/${PROJECT}/databases/(default)/documents/purchases/${purchaseId}`, fields: toFields({
+      id: purchaseId, storeId: "store_joyeria", name: "Recepción de reloj E2E", date: "2026-12-01", status: "received", receivedAt: "2026-12-02T12:00:00Z",
+      lines: [{ productId, name: "Reloj historial E2E", quantity: 3, unitCost: 50 }], subtotal: 150, totalConfirmed: 150, createdAt: "2026-12-01T12:00:00Z", updatedAt: "2026-12-02T12:00:00Z",
+    }) } },
+  ];
+  const seeded = await fetch(`${FIRESTORE_REST}:commit`, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.token}` }, body: JSON.stringify({ writes }),
+  });
+  expect(seeded.ok, await seeded.text()).toBe(true);
+  await Promise.all(orderIds.map((id, index) => writeEmulatorDocAsOwner("orders", id, {
+    id, storeId: "store_joyeria", customerId: `history_customer_${index}`, customerName: `Clienta ${index + 1}`,
+    items: [{ lineId: `line_${index}`, productId, productName: "Reloj historial E2E", quantity: 1, unitPrice: 100, subtotal: 100 }],
+    deposit: 0, orderStatus: "delivered", paymentStatus: "unpaid", createdAt: "2026-12-02T12:00:00Z", updatedAt: "2026-12-02T12:00:00Z",
+    deliveries: [{ id: `delivery_${index}`, orderId: id, storeId: "store_joyeria", deliveredAt: "2026-12-02", recordedAt: "2026-12-02T12:00:00Z", by: auth.uid, lines: [{ productId, quantity: 1 }] }],
+  })));
+
+  await gotoSantiHome(page);
+  await switchToStore(page, "Joyería");
+  await openCatalog(page);
+  const card = page.getByRole("heading", { name: "Reloj historial E2E", exact: true }).locator("xpath=ancestor::*[contains(@class,'p-4')][1]");
+  await card.getByRole("button", { name: "Historial" }).click();
+  const purchaseLink = page.getByRole("link", { name: "Recepción de reloj E2E" });
+  await expect(purchaseLink).toHaveAttribute("href", `/productos/compras?abrir=${purchaseId}`);
+  await expect(page.getByRole("link", { name: "Pedido #DC1597" })).toHaveAttribute("href", `/pedidos/${orderIds[0]}/ver`);
+  await expect(page.getByRole("link", { name: "Pedido #AB1077" })).toHaveAttribute("href", `/pedidos/${orderIds[1]}/ver`);
+  const historyWidth = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
+  expect(historyWidth.document).toBeLessThanOrEqual(historyWidth.viewport);
+  const [purchasePage] = await Promise.all([page.context().waitForEvent("page"), purchaseLink.click()]);
+  await expect(purchasePage.getByRole("heading", { name: "Compra recibida" })).toBeVisible();
+  await expect(purchasePage.getByRole("textbox", { name: "Nombre de la compra" })).toHaveValue("Recepción de reloj E2E");
+  await expect(purchasePage.getByRole("textbox", { name: "Producto" })).toHaveValue("Reloj historial E2E");
+  await purchasePage.close();
 });
 
 test("create a multi-line order with live totals", async ({ sharedPage: page }, testInfo) => {
