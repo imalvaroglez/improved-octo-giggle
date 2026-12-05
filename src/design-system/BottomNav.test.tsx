@@ -1,12 +1,26 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BottomNav } from "./BottomNav";
+import { THEMES } from "./theme/ThemeProvider";
 
 const mocks = vi.hoisted(() => ({ navigate: vi.fn() }));
+let scrollingElementDescriptor: PropertyDescriptor | undefined;
 vi.mock("./navItems", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./navItems")>();
   return { ...actual, navigate: mocks.navigate };
+});
+
+beforeEach(() => {
+  scrollingElementDescriptor = Object.getOwnPropertyDescriptor(document, "scrollingElement");
+  Object.defineProperty(document, "scrollingElement", { configurable: true, value: { scrollTop: 620 } });
+  mocks.navigate.mockClear();
+});
+
+afterEach(() => {
+  if (scrollingElementDescriptor) Object.defineProperty(document, "scrollingElement", scrollingElementDescriptor);
+  else Reflect.deleteProperty(document, "scrollingElement");
+  vi.restoreAllMocks();
 });
 
 // #325: the mobile nav's ▾ toggle — behavior and the right-anchored 44×44 hit
@@ -23,6 +37,16 @@ describe("BottomNav áreas (#454 / #325)", () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
     fireEvent.click(ventas);
     expect(ventas.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("los botones anuncian su menú sin apuntar a elementos desmontados", () => {
+    render(<BottomNav active="inicio" storeType="inventory_tiered" />);
+    const triggers = ["Ventas", "Inventario y catálogo", "Compras", "Más"].map((name) => screen.getByRole("button", { name }));
+    for (const trigger of triggers) {
+      expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(trigger).not.toHaveAttribute("aria-controls");
+    }
   });
 
   it("el destino se alcanza tocando el área y luego la hoja (≤2 interacciones)", () => {
@@ -59,7 +83,7 @@ describe("BottomNav compacta (#582)", () => {
   it("cinco destinos de primer nivel con icono y etiqueta de una línea", () => {
     render(<BottomNav active="inicio" storeType="inventory_tiered" />);
     for (const name of ["Inicio", "Ventas", "Inventario", "Compras", "Más"]) {
-      const button = screen.getByRole("button", { name: new RegExp(`^${name}$`) });
+      const button = screen.getByRole("button", { name: name === "Inventario" ? "Inventario y catálogo" : new RegExp(`^${name}$`) });
       expect(button.querySelector("svg")).toBeTruthy();
       const label = button.querySelector("span:last-child");
       expect(label?.textContent?.includes("\n")).toBeFalsy();
@@ -79,6 +103,18 @@ describe("BottomNav compacta (#582)", () => {
     expect(mocks.navigate).toHaveBeenCalledWith("/ventas/puntos");
   });
 
+  it("Inicio activo cierra una hoja abierta y vuelve arriba sin navegar", () => {
+    render(<BottomNav active="inicio" storeType="inventory_tiered" />);
+    fireEvent.click(screen.getByRole("button", { name: "Ventas" }));
+    expect(screen.getByRole("menu", { name: "Opciones de Ventas" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Inicio" }));
+
+    expect(document.scrollingElement?.scrollTop).toBe(0);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
   it("«Más» incluye Usuarios sólo para super_admin (nunca columna propia)", () => {
     const { unmount } = render(<BottomNav active="inicio" storeType="inventory_tiered" />);
     fireEvent.click(screen.getByRole("button", { name: "Más" }));
@@ -96,7 +132,119 @@ describe("BottomNav compacta (#582)", () => {
   it("la sección activa se reconoce dentro de sus páginas (aria-current)", () => {
     render(<BottomNav active="ventas_puntos" storeType="inventory_tiered" />);
     expect(screen.getByRole("button", { name: "Ventas" }).getAttribute("aria-current")).toBe("page");
-    expect(screen.getByRole("button", { name: "Inventario" }).getAttribute("aria-current")).toBeNull();
+    expect(screen.getByRole("button", { name: "Inventario y catálogo" }).getAttribute("aria-current")).toBeNull();
+  });
+
+  it("repetir el destino activo vuelve al inicio sin cambiar la ruta", () => {
+    render(<BottomNav active="inicio" storeType="inventory_tiered" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Inicio" }));
+
+    expect(document.scrollingElement?.scrollTop).toBe(0);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it("Inicio activo desde Ajustes de tienda vuelve arriba sin abandonar la captura", () => {
+    render(<BottomNav active="tienda" storeType="inventory_tiered" />);
+    const home = screen.getByRole("button", { name: "Inicio" });
+
+    expect(home.getAttribute("aria-current")).toBe("page");
+    fireEvent.click(home);
+
+    expect(document.scrollingElement?.scrollTop).toBe(0);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it("Inicio navega desde pantallas auxiliares fuera de las secciones móviles", () => {
+    render(<BottomNav active="productos_simulador_contribucion" storeType="inventory_tiered" />);
+    const home = screen.getByRole("button", { name: "Inicio" });
+
+    expect(home.getAttribute("aria-current")).toBeNull();
+    fireEvent.click(home);
+
+    expect(mocks.navigate).toHaveBeenCalledWith("/");
+  });
+
+  it("repetir un área activa vuelve arriba y conserva el acceso a sus páginas", () => {
+    render(<BottomNav active="productos" storeType="inventory_tiered" />);
+
+    const inventory = screen.getByRole("button", { name: "Inventario y catálogo" });
+    fireEvent.click(inventory);
+
+    expect(document.scrollingElement?.scrollTop).toBe(0);
+    expect(inventory.getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("menuitem", { name: "Productos" })).toBeTruthy();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it("al abrir el menú mueve el foco a sus opciones y Esc lo devuelve al área", () => {
+    render(<BottomNav active="productos" storeType="inventory_tiered" />);
+    const inventory = screen.getByRole("button", { name: "Inventario y catálogo" });
+
+    fireEvent.click(inventory);
+    const products = screen.getByRole("menuitem", { name: "Productos" });
+    expect(document.activeElement).toBe(products);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Categorías" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(inventory);
+  });
+
+  it("la opción activa del menú mantiene contraste con tokens en todos los temas", () => {
+    render(<BottomNav active="productos" storeType="inventory_tiered" />);
+    fireEvent.click(screen.getByRole("button", { name: "Inventario y catálogo" }));
+    const activeItem = screen.getByRole("menuitem", { name: "Productos" });
+
+    expect(activeItem.getAttribute("aria-current")).toBe("page");
+    expect(activeItem.className).toContain("text-ink");
+    expect(activeItem.className).not.toContain("text-terracotta");
+    for (const theme of THEMES) {
+      const luminance = (hex: string) => {
+        const channels = hex.replace("#", "").match(/.{2}/g)!.map((byte) => parseInt(byte, 16) / 255);
+        const linear = channels.map((value) => value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+      };
+      const foreground = luminance(theme.vars["--ink"]);
+      const background = luminance(theme.vars["--paper"]);
+      expect((Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("expone el nombre completo de Inventario y estado activo no dependiente del color", () => {
+    render(<BottomNav active="productos" storeType="inventory_tiered" />);
+
+    const inventory = screen.getByRole("button", { name: "Inventario y catálogo" });
+    expect(inventory.textContent).toContain("Inventario");
+    expect(inventory.getAttribute("aria-current")).toBe("page");
+    expect(inventory.className).toContain("text-ink");
+    expect(inventory.querySelector("span.absolute")?.className).toContain("bg-ink");
+    expect(inventory.className).toContain("focus-visible:outline-ink");
+  });
+
+  it("usa ink-soft completo para texto e iconos inactivos", () => {
+    render(<BottomNav active="productos" storeType="inventory_tiered" />);
+
+    const sales = screen.getByRole("button", { name: "Ventas" });
+    expect(sales.className).toContain("text-ink-soft");
+    expect(sales.className).not.toContain("text-ink-soft/55");
+  });
+
+  it("mantiene contraste AA de etiquetas e indicador en todos los temas", () => {
+    const luminance = (hex: string) => {
+      const channels = hex.replace("#", "").match(/.{2}/g)!.map((byte) => parseInt(byte, 16) / 255);
+      const linear = channels.map((value) => value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+    };
+    const ratio = (foreground: string, background: string) => {
+      const [light, dark] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+      return (light + 0.05) / (dark + 0.05);
+    };
+
+    for (const theme of THEMES) {
+      expect(ratio(theme.vars["--ink-soft"], theme.vars["--paper"]), `${theme.id} inactive label`).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(theme.vars["--ink"], theme.vars["--paper"]), `${theme.id} active label, icon, and focus`).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it("la barra mide su altura real y la publica para reservar el contenido", () => {

@@ -13,4 +13,4 @@ firebase emulators:exec --project store-os-dev --config firebase.emulator.json -
 # never confirms a callable operation. Global setup wipes Auth+Firestore
 # between sessions; each suite seeds its own state.
 firebase emulators:exec --project store-os-dev --config firebase.emulator.json --only auth,firestore,storage,functions \
-  'playwright test --config=playwright.firebase.config.ts --project=foundation e2e/functions.spec.ts e2e/stock-point-dialog.spec.ts'
+  'playwright test --config=playwright.firebase.config.ts --project=foundation --grep @functions e2e/functions.spec.ts e2e/smoke.spec.ts e2e/stock-point-dialog.spec.ts'

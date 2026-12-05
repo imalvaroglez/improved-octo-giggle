@@ -148,7 +148,8 @@ describe("categoryDiagnosis (#335)", () => {
     const products = [design("a", "A", 20, { t_retail: 100 })];
     const d = categoryDiagnosis(products, "t_retail");
     expect(d.periodAnalysis).toBe("unavailable");
-    expect(d.periodNote).toMatch(/#333/);
+    expect(d.periodNote).not.toMatch(/#333|fecha efectiva/i);
+    expect(d.periodNote).toMatch(/cuando se registren esas fechas/i);
   });
 });
 
