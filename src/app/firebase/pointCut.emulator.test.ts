@@ -922,6 +922,32 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(await opOf("corte_m1")).toMatchObject({ status: "pendiente_de_cobro" });
     });
 
+    it("preserves the exact historic commission on correction and rejects explicit null atomically", async () => {
+      const point = await seedPoint("pt604_rate", [{ id: "pe604_rate", entryDate: "2026-12-01", quantity: 2 }]);
+      await withAdmin("pointEntries/pe604_rate", { markedPriceCents: 25, unitCostCents: 0 });
+      expect(resData(await callCutLegacy(operator.app, "registerPointCut", {
+        storeId: point.storeId, pointId: point.pointId, intentId: "604_rate_origin", effectiveDate: "2026-12-10",
+        commissionRate: 0.58, commissionRateDecimal: "0.57999999999999999",
+        lines: [{ productId: point.productId, markedPriceCents: 25, soldQty: 1 }], writeOffs: [],
+      }))).toMatchObject({ registered: true });
+      await withAdmin("pointOperations/corte_604_rate_origin", { commissionRate: 0.58, commissionRateDecimal: "0.57999999999999999" });
+
+      const before = await pointState(point);
+      await expect(callCut(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_604_rate_origin", intentId: "604_rate_null", motive: "Revisar tasa",
+        commissionRate: null,
+        lines: [{ productId: point.productId, markedPriceCents: 25, soldQty: 1 }], writeOffs: [],
+      })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+      expect(await pointState(point)).toEqual(before);
+      expect(await revisionOf(point.storeId, "2026-12")).toBe(1);
+
+      expect(resData(await callCut(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_604_rate_origin", intentId: "604_rate_omitted", motive: "Conservar tasa histórica",
+        lines: [{ productId: point.productId, markedPriceCents: 25, soldQty: 1 }], writeOffs: [],
+      }))).toMatchObject({ corrected: true, totals: { grossSaleCents: 25, commissionCents: 14, netCents: 11 } });
+      expect(await opOf("corte_corr_604_rate_omitted")).toMatchObject({ commissionRate: 0.58, commissionRateDecimal: "0.57999999999999999" });
+    });
+
     it("a three-deep chain can grow within the original date's availability", async () => {
       const point = await seedPoint("pt594n", [{ id: "pe594n", entryDate: "2026-12-01", quantity: 6 }]);
       expect(resData(await sell(point, "n0", "2026-12-10", 3))).toMatchObject({ registered: true });

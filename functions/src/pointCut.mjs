@@ -740,6 +740,9 @@ export const correctPointCut = onCall(
     if (observations !== undefined && (typeof observations !== "string" || observations.length > 500)) {
       throw new HttpsError("invalid-argument", "Las observaciones admiten hasta 500 caracteres.");
     }
+    if (req.data?.commissionRate === null) {
+      throw new HttpsError("invalid-argument", "La comisión debe omitirse para conservar la tasa histórica o enviarse como número válido.");
+    }
     if (lines.length === 0 && writeOffs.length === 0) {
       throw new HttpsError("invalid-argument", "El corte no tiene ventas ni bajas.");
     }
