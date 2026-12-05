@@ -130,6 +130,24 @@ beforeEach(() => {
 });
 
 describe("PricingStrategyScreen (#280)", () => {
+  it("regresa al punto de revisión de la categoría después de configurar empaques", async () => {
+    window.history.replaceState({}, "", `/productos/estrategia?categoria=${CAT}&revisar=empaques`);
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
+
+    try {
+      mount();
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth" }));
+      expect(document.getElementById("pricing-review-point")).toBeTruthy();
+      expect(screen.getByLabelText("Categoría")).toHaveValue(CAT);
+      expect(window.location.search).toBe(`?categoria=${CAT}`);
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+      else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
+  });
+
   it("propone, edita y guarda SOLO esta categoría: tres reglas bands con límites idénticos y ningún precio de producto", async () => {
     mount();
     selectCategory();

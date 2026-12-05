@@ -6,7 +6,7 @@
 import { useMemo, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
 import { Button, Dialog, Sheet, TextField, useToast } from "../../design-system";
-import { supplyAvailableQuantity, supplyUnitCostCents } from "../../lib/expenses";
+import { supplyAvailableQuantity, supplyAverageUnitCostCents } from "../../lib/expenses";
 import { formatMoneyExact } from "../../lib/money";
 import { uid } from "../../lib/ids";
 import { suggestOrderPackaging, type PackagingSuggestionLine } from "../../lib/packaging";
@@ -124,7 +124,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                 // supply, availability shown can lag one consumption behind;
                 // the transaction re-validates and reports the real remainder.
                 const available = expense ? supplyAvailableQuantity(expense) : null;
-                const unitCost = expense ? supplyUnitCostCents(expense) : null;
+                const unitCost = expense ? supplyAverageUnitCostCents(expense) : null;
                 return (
                   <li key={line.materialId} className="space-y-1 rounded-lg border border-edge bg-surface px-3 py-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">

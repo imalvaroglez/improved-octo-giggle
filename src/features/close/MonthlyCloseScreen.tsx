@@ -499,7 +499,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   });
   // Grouped pendings: one row per CAUSE with a count and a human explanation —
   // never a feed of individual hashes.
-  const pendings: Array<{ count: number; label: string; explanation: string; onOpen?: () => void }> = [];
+  const pendings: Array<{ count: number; label: string; explanation: string; actionLabel?: string; onOpen?: () => void }> = [];
   if (c.deliveredWithoutDate.length > 0) {
     pendings.push({
       count: c.deliveredWithoutDate.length,
@@ -582,6 +582,16 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   // close nor lights the «En revisión» badge); the per-line cost detail
   // carries the adopted base.
   const inheritedPieces = c.linesWithInheritedCost.reduce((sum, entry) => sum + entry.quantity, 0);
+  if (c.unreadableExpenses.length > 0) {
+    const expenseIds = c.unreadableExpenses.map((expense) => expense.expenseId).filter(Boolean);
+    pendings.push({
+      count: c.unreadableExpenses.length,
+      label: c.unreadableExpenses.length === 1 ? "gasto con fecha no interpretable" : "gastos con fecha no interpretable",
+      explanation: `Quedaron fuera del cálculo; revisa Gastos antes de cerrar.${expenseIds.length ? ` Registro${expenseIds.length === 1 ? "" : "s"}: ${expenseIds.map((id) => `#${id.slice(0, 6).toUpperCase()}`).join(", ")}.` : ""}`,
+      actionLabel: "Abrir Gastos",
+      onOpen: () => navigate("/productos/gastos"),
+    });
+  }
 
   // #631 r2: modifying an origin invalidates the affected verification — the
   // saved doc stores the fingerprint of the cobros it cotejó; a mismatch (or
@@ -901,7 +911,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                   </div>
                   {pending.onOpen && (
                     <Button size="sm" variant="secondary" onClick={pending.onOpen}>
-                      Revisar
+                      {pending.actionLabel ?? "Revisar"}
                     </Button>
                   )}
                 </div>

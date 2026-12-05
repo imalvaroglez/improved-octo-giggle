@@ -29,6 +29,9 @@ export type MonthlyCloseCoverage = {
    *  data too corrupt to interpret — BOTH visible, never silent. */
   deliveredWithoutLine: Array<{ orderId: string; reference: string; quantity: number }>;
   unreadableData: Array<{ orderId: string; reference: string; reason: string }>;
+  /** Expenses with an invalid stored date stay outside the period and block
+   *  authorization until their source record can be reviewed. */
+  unreadableExpenses: Array<{ expenseId: string; reason: string }>;
   /** #524: cortes whose sold (or written-off) pieces carry no known cost —
    * the sale counts, the cost/loss stays pending, never invented. */
   pointCortesWithoutCost: Array<{ corteId: string; pointName?: string; pendingUnits: number }>;
@@ -242,6 +245,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     unconfirmedCollections: [],
     deliveredWithoutLine: [],
     unreadableData: [],
+    unreadableExpenses: [],
     pointCortesWithoutCost: [],
     linesWithInheritedCost: [],
     complete: true,
@@ -569,6 +573,13 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   let expensesCents = 0;
   for (const expense of expenses) {
     if (expense.storeId !== storeId) continue;
+    if (!isDateOnlyString(expense.date)) {
+      coverage.unreadableExpenses.push({
+        expenseId: typeof expense.id === "string" ? expense.id : "",
+        reason: "fecha no interpretable",
+      });
+      continue;
+    }
     if (monthKeyOf({ year: Number(expense.date.slice(0, 4)), month: Number(expense.date.slice(5, 7)) }) === monthKey) {
       const amount = orderAmountCents(expense.amount);
       expensesCents += amount;
@@ -669,6 +680,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     coverage.unconfirmedCollections.length === 0 &&
     coverage.deliveredWithoutLine.length === 0 &&
     coverage.unreadableData.length === 0 &&
+    coverage.unreadableExpenses.length === 0 &&
     coverage.pointCortesWithoutCost.length === 0;
 
   return {
@@ -696,6 +708,13 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       { channel: "puntos_fisicos", label: "Puntos de venta", totalCents: pointSalesCents },
     ],
   };
+}
+
+function isDateOnlyString(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
 function signedCents(pesos: number): number {

@@ -36,6 +36,7 @@ const inputs = (over: Partial<QueueInputs> = {}): QueueInputs => ({
     deliveredWithoutLine: [],
     unreadableData: [],
     linesWithInheritedCost: [],
+    unreadableExpenses: [],
     pointCortesWithoutCost: [],
     complete: false,
   },

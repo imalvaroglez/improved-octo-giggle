@@ -40,7 +40,7 @@ import {
   supplyChargeCents,
   planAllocation,
   supplyAvailableQuantity,
-  supplyUnitCostCents,
+  supplyAverageUnitCostCents,
 } from "../../lib/expenses";
 
 export function ExpensesScreen() {
@@ -325,7 +325,7 @@ function ExpenseCard({ expense, purchases, orders, onEdit }: { expense: LooseExp
         <StatRow label="Importe"><Money exact amount={expense.amount} /></StatRow>
         {isSupply && (
           <StatRow label="Disponible">
-            {supplyAvailableQuantity(expense)} × {formatMoneyExact(supplyUnitCostCents(expense) / 100)}
+            {supplyAvailableQuantity(expense)} × {formatMoneyExact(supplyAverageUnitCostCents(expense) / 100)}
           </StatRow>
         )}
       </div>
@@ -509,7 +509,7 @@ function ConsumeSheet({ expense, orders, onClose, onConsume }: {
   onConsume: (consumption: { id: string; quantity: number; orderId?: string }, description?: string) => Promise<void>;
 }) {
   const available = supplyAvailableQuantity(expense);
-  const unit = supplyUnitCostCents(expense);
+  const unit = supplyAverageUnitCostCents(expense);
   // Estimate uses the SAME cumulative math as the transaction (the charge is
   // recomputed against the fresh document on save).
   const estimateCharge = (q: number) => supplyChargeCents({ id: "__estimate__", at: "", by: "", quantity: q }, expense);

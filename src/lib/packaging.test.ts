@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // #253 — the suggestion math behind "Empaques" at order prep.
 import { describe, it, expect } from "vitest";
-import { suggestOrderPackaging } from "./packaging";
-import type { Order, StorePackaging } from "../types";
+import { suggestOrderPackaging, supplyEstimateCents } from "./packaging";
+import type { LooseExpense, Order, StorePackaging } from "../types";
 
 const packaging: StorePackaging = {
   materials: [
@@ -162,5 +162,21 @@ describe("suggestOrderPackaging (#253)", () => {
       packaging,
     });
     expect(line(s, "m_bolsa")?.units).toBe(2); // 2.4 redondea a 2; 0 no aporta
+  });
+
+  it("redondea el costo promedio comercial a centavos sin alterar el cargo real", () => {
+    const supply: LooseExpense = {
+      id: "exp_bolsas",
+      storeId: "store_olivia",
+      amount: 341,
+      date: "2026-11-04",
+      description: "Bolsas individuales para paquete",
+      category: "supplies",
+      supply: { quantityInitial: 600, consumptions: [] },
+      createdAt: "2026-11-04T12:00:00.000Z",
+      updatedAt: "2026-11-04T12:00:00.000Z",
+    };
+    expect(supplyEstimateCents(supply)).toBe(57);
+    expect(supplyEstimateCents({ ...supply, supply: { quantityInitial: 0, consumptions: [] } })).toBeNull();
   });
 });

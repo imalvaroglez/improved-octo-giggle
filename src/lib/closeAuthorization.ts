@@ -112,6 +112,9 @@ export function closeStatus(input: {
   if (c.deliveredWithoutLine.length > 0 || c.unreadableData.length > 0) {
     impediments.push({ reason: "Hay entregas con evidencia que no se puede interpretar del todo", queue: "pedidos" });
   }
+  if (c.unreadableExpenses.length > 0) {
+    impediments.push({ reason: "Hay gastos con fecha no interpretable que podrían afectar este periodo" });
+  }
   if (input.reconciliationStale) {
     impediments.push({ reason: "La conciliación de cobros quedó desactualizada: los cobros cambiaron después de cotejarse. Vuelve a cotejar y guardar." });
   }

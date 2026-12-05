@@ -177,6 +177,20 @@ describe("#257 — reclasificar a Suministros al editar", () => {
   });
 });
 
+describe("#425 — promedio visible sin alterar el cargo exacto", () => {
+  it("muestra $0.57 como promedio de $341/600 en Gastos y en Consumir suministro", () => {
+    mocks.state!.expenses.push(expense({
+      id: "exp_bolsas", amount: 341, description: "Bolsas", category: "supplies",
+      supply: { quantityInitial: 600, consumptions: [] },
+    }));
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    expect(screen.getByText(/600 × \$0\.57/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Consumir" }));
+    expect(screen.getByText((_, element) => element?.tagName === "P" && /Disponibles:\s*600\s*×\s*\$0\.57/.test(element.textContent ?? ""))).toBeTruthy();
+    expect(screen.getByText(/Carga \$0\.57 al pedido/)).toBeTruthy();
+  });
+});
+
 describe("importes extremos (hallazgos adversariales A y B)", () => {
   it("el importe no admite tercer decimal: 0.001 se corta a 0.00 y se rechaza", async () => {
     render(<ToastProvider><ExpensesScreen /></ToastProvider>);

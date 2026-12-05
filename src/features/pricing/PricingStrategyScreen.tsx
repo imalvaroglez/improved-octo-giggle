@@ -129,6 +129,7 @@ export function PricingStrategyScreen() {
     // Same-store session memory only — another store's category is an orphan.
     return activeStore?.id === lastChosenStore ? lastChosenCategory : "";
   });
+  const requestedReview = new URLSearchParams(window.location.search).get("revisar");
   // #538: Fer's unsaved edits of a category survive Diagnóstico, Inicio,
   // another category and a reload of the same tab. The stored draft is read
   // ONCE per entry — here at mount and in `adopt` at every choice — never from
@@ -307,6 +308,16 @@ export function PricingStrategyScreen() {
   // UX operadora #3: choosing a category is the big decision — take Fer to
   // the analysis/proposal, not the top of the page.
   const proposalRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (requestedReview !== "empaques" || !categoryName) return;
+    const frame = requestAnimationFrame(() => {
+      proposalRef.current?.scrollIntoView?.({ behavior: "smooth" });
+      const url = new URL(window.location.href);
+      url.searchParams.delete("revisar");
+      window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [categoryName, requestedReview]);
   /** #538: drops the stored draft of the current category (explicit discard,
       delete, or a restore that leaves nothing). */
   function forgetStoredDraft() {
@@ -731,7 +742,7 @@ export function PricingStrategyScreen() {
               ...categories.map((c) => ({ value: c.id, label: c.name })),
             ]}
           />
-          <div ref={proposalRef} />
+          <div id="pricing-review-point" ref={proposalRef} />
           {categoryId && analysis && (
             <div className="space-y-1 text-sm text-on-surface-soft">
               <p>
@@ -777,7 +788,7 @@ export function PricingStrategyScreen() {
                         {[...unconfigured, ...withGaps.map((entry) => entry.tier)].map((t) => t.label).join(", ")} pendiente{unconfigured.length + withGaps.length > 1 ? "s" : ""}.
                       </span>
                     )}
-                    <Button size="sm" variant="secondary" onClick={() => navigate("/productos/empaques")}>
+                    <Button size="sm" variant="secondary" onClick={() => navigate(`/productos/empaques?categoria=${encodeURIComponent(categoryId)}`)}>
                       Configurar
                     </Button>
                     {withGaps.length > 0 && (

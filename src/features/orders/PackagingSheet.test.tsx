@@ -86,6 +86,15 @@ beforeEach(() => {
 });
 
 describe("PackagingSheet (#253)", () => {
+  it("muestra el promedio redondeado del suministro sin cambiar el consumo", () => {
+    state.expenses.push({
+      ...supplyExpense("exp_bolsas", 600, "Bolsas"),
+      amount: 341,
+    });
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    expect(screen.getByText(/600 disponibles × \$0\.57/)).toBeTruthy();
+  });
+
   it("sugiere por pieza + set por pedido y consume los suministros vinculados con orderId", async () => {
     state.expenses.push(supplyExpense("exp_bolsas", 100, "Bolsas"));
     state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
