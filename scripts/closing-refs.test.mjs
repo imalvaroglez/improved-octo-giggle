@@ -2,7 +2,12 @@
 // here. #694: integrar un PR de producto jamás cierra la historia que toca;
 // la guardia detecta referencias de autocierre y enseña a corregirlas con
 // "Refs #N" (conserva el vínculo, no cierra).
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import {
   classifyClosures,
   closingRefsInText,
@@ -11,6 +16,70 @@ import {
 } from "./closing-refs-lib.mjs";
 
 const REPO = "imalvaroglez/store-os";
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const tempDirs = [];
+
+afterEach(() => {
+  for (const directory of tempDirs.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+function runAuditor(extraArgs = [], fakeEnv = {}) {
+  const directory = mkdtempSync(path.join(tmpdir(), "list-auto-closed-"));
+  tempDirs.push(directory);
+  const callsPath = path.join(directory, "calls.jsonl");
+  const fakeGh = path.join(directory, "gh");
+  writeFileSync(fakeGh, `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(args) + "\\n");
+if (args[0] === "api" && args[1] === "graphql") {
+  const query = args.find((arg) => arg.startsWith("query="))?.slice(6) ?? "";
+  const issue = { number: 694, closedAt: "2026-12-04T12:00:00Z", updatedAt: "2026-12-04T12:00:00Z" };
+  if (!query.includes("includeClosedPrs: true")) {
+    issue.closedByPullRequestsReferences = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
+  } else if (query.includes("after: \\\"refs-next\\\"")) {
+    issue.closedByPullRequestsReferences = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
+      { number: 735, mergedAt: "2026-12-04T11:00:00Z", mergeCommit: { oid: "bb22" } }
+    ] };
+    process.stdout.write(JSON.stringify({ data: { repository: { issue } } }));
+    process.exit(0);
+  } else {
+    issue.closedByPullRequestsReferences = { pageInfo: {
+      hasNextPage: true,
+      endCursor: process.env.FAKE_GH_MISSING_CURSOR ? null : "refs-next"
+    }, nodes: [
+      { number: 734, mergedAt: "2026-12-04T10:00:00Z", mergeCommit: { oid: "aa11" } }
+    ] };
+  }
+  process.stdout.write(JSON.stringify({ data: { repository: { issues: {
+    pageInfo: { hasNextPage: false, endCursor: null }, nodes: [issue]
+  } } } }));
+  process.exit(0);
+}
+if (args[0] === "api" && args[1]?.includes("/compare/")) {
+  process.stdout.write(JSON.stringify({ status: "behind" }));
+  process.exit(0);
+}
+if (args[0] === "api" && args[1]?.endsWith("/git/ref/tags/release/last")) {
+  process.stdout.write(JSON.stringify({ object: { type: "commit", sha: "release-sha" } }));
+  process.exit(0);
+}
+if (args[0] === "api" && args[1]?.includes("/releases/latest")) {
+  process.stdout.write(JSON.stringify({ tag_name: "release/last" }));
+  process.exit(0);
+}
+process.stderr.write("unexpected gh invocation: " + args.join(" "));
+process.exit(9);
+`);
+  chmodSync(fakeGh, 0o755);
+  const result = spawnSync(process.execPath, [
+    path.join(repoRoot, "scripts/list-auto-closed.mjs"),
+    "--repo", "owner/repo", "--since", "2026-12-01", ...extraArgs,
+  ], { encoding: "utf8", env: { ...process.env, ...fakeEnv, PATH: `${directory}:${process.env.PATH}` } });
+  let calls = [];
+  try { calls = readFileSync(callsPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)); } catch {}
+  return { ...result, calls };
+}
 
 describe("closingRefsInText — palabras y variantes que GitHub admite", () => {
   it.each([
@@ -112,6 +181,7 @@ describe("fixSuggestion — cómo corregir preservando el vínculo", () => {
     expect(fix).toContain("Refs #665, #668");
     expect(fix).toMatch(/Refs #665, #668/);
     expect(fix).toMatch(/Release/i);
+    expect(fix).toMatch(/Status anterior.*En progreso/i);
   });
 });
 
@@ -151,5 +221,39 @@ describe("classifyClosures — reconciliación de cierres automáticos (#694)", 
     });
     expect(report.suspected.map((s) => s.issue)).toEqual([668]);
     expect(report.backed.map((b) => b.issue)).toEqual([665]);
+  });
+});
+
+describe("list-auto-closed: evidencia completa de cierres", () => {
+  it("incluye PRs ya cerrados al consultar la fuente autoritativa de GitHub", () => {
+    const result = runAuditor();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("cierres por PR en ventana: 2");
+    const graphQuery = result.calls.find((args) => args[1] === "graphql")
+      ?.find((arg) => arg.startsWith("query=")) ?? "";
+    expect(graphQuery).toContain("includeClosedPrs: true");
+    expect(result.stdout).toContain("no valida criterios de aceptación por historia");
+    expect(result.calls.some((args) => args[1]?.endsWith("/git/ref/tags/release/last"))).toBe(true);
+    expect(result.calls.some((args) => args[1]?.includes("/releases/latest"))).toBe(false);
+  });
+
+  it("recorre todas las páginas de PRs que cerraron cada historia", () => {
+    const result = runAuditor(["--release-tag", "release/last"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("cierres por PR en ventana: 2");
+    expect(result.calls.filter((args) => args[1] === "graphql")).toHaveLength(2);
+  });
+
+  it("rechaza main como sustituto de evidencia de release", () => {
+    const result = runAuditor(["--release-tag", "main"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/release\/last|tag de release/i);
+    expect(result.calls.some((args) => args[1] === "graphql")).toBe(false);
+  });
+
+  it("falla cerrado si GitHub anuncia más referencias pero no entrega cursor", () => {
+    const result = runAuditor(["--release-tag", "release/last"], { FAKE_GH_MISSING_CURSOR: "1" });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toMatch(/sin cursor/);
   });
 });

@@ -107,7 +107,7 @@ export function findClosingRefs({ repo, title = "", body = "", commits = [] }) {
 /** Cómo corregir el hallazgo preservando el vínculo. */
 export function fixSuggestion(finding) {
   const refs = finding.numbers.map((n) => `#${n}`).join(", ");
-  return `Corrige «${finding.snippet}»: usa «Refs ${refs}» — conserva el vínculo con la historia, no la cierra. Solo Release cierra tras acreditar versión y SHA servidos por producción (LOOPS.md).`;
+  return `Corrige «${finding.snippet}»: usa «Refs ${refs}» — conserva el vínculo con la historia, no la cierra. Si el cierre fue accidental, restaura el Status anterior del Project #1; si se desconoce, usa En progreso. Solo Release cierra tras acreditar versión y SHA servidos por producción (LOOPS.md).`;
 }
 
 /**
