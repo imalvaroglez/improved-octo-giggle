@@ -11,11 +11,11 @@ import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
-import { registerDeliveryTx } from "./firestoreData";
+import { convertOrderToFirstSurtidoTx, registerDeliveryTx } from "./firestoreData";
 
-const holder = vi.hoisted(() => ({ db: null as any, uid: null as string | null }));
+const holder = vi.hoisted(() => ({ db: null as any, uid: null as string | null, app: null as any }));
 vi.mock("./config", () => ({
-  getFirebase: () => ({ db: holder.db, auth: { currentUser: { uid: holder.uid } } }),
+  getFirebase: () => ({ db: holder.db, app: holder.app, auth: { currentUser: { uid: holder.uid } } }),
   isFirebaseConfigured: () => true,
   FIREBASE_EMULATOR_ENABLED: true,
 }));
@@ -139,8 +139,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
       // #568 (contrato 28-nov): the obligatory regression starts from the
       // NORMAL Pedidos flow — a confirmed order with NO deliveries yet.
       await setDoc(doc(fs, "orders/order-flujo"), orderDoc("order-flujo"));
+      await setDoc(doc(fs, "orders/order-wrapper-optional"), orderDoc("order-wrapper-optional"));
       await setDoc(doc(fs, "points/pt-store__fluja"), {
         id: "pt-store__fluja", storeId: "pt-store", name: "Vitrina recepción", active: true,
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "points/pt-store__wrapper"), {
+        id: "pt-store__wrapper", storeId: "pt-store", name: "Vitrina wrapper", active: true,
         createdAt: NOW, updatedAt: NOW,
       });
     });
@@ -148,9 +153,34 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
     // (rules: entry.by == request.auth.uid) — same person as the conversion.
     holder.db = env.authenticatedContext(operator.uid).firestore();
     holder.uid = operator.uid;
+    holder.app = operator.app;
   });
   afterAll(async () => {
     await env?.cleanup();
+  });
+
+  it("el wrapper omite piecesStayedAtPoint ausente al invocar Functions y convierte sin alterar el almacén", async () => {
+    const before = {
+      p1: (await getDoc(doc(holder.db, "products/p1"))).data()!.quantityOnHand,
+      cafe: (await getDoc(doc(holder.db, "products/p2"))).data()!.variants[0].quantityOnHand,
+    };
+
+    const result = await convertOrderToFirstSurtidoTx({
+      storeId: "pt-store", pointId: "pt-store__wrapper", orderId: "order-wrapper-optional",
+      physicalDate: "2026-11-21", intentId: "int-wrapper-optional",
+    });
+
+    expect(result).toMatchObject({ converted: true, entryCount: 2, units: 5 });
+    const order = (await getDoc(doc(holder.db, "orders/order-wrapper-optional"))).data()!;
+    expect(order.convertedToPointId).toBe("pt-store__wrapper");
+    expect((await getDoc(doc(holder.db, "pointEntries/pe_int-wrapper-optional_0"))).data()!).toMatchObject({
+      productId: "p1", quantity: 2, originOrderId: "order-wrapper-optional",
+    });
+    expect((await getDoc(doc(holder.db, "pointEntries/pe_int-wrapper-optional_1"))).data()!).toMatchObject({
+      productId: "p2", variantId: "v-cafe", quantity: 3, originOrderId: "order-wrapper-optional",
+    });
+    expect((await getDoc(doc(holder.db, "products/p1"))).data()!.quantityOnHand).toBe(before.p1);
+    expect((await getDoc(doc(holder.db, "products/p2"))).data()!.variants[0].quantityOnHand).toBe(before.cafe);
   });
 
   it("convierte un pedido confirmado: entradas exactas, vínculo y evidencia; el almacén no vuelve a descontar", async () => {
