@@ -164,6 +164,14 @@ describe("monthRanking (FER-17 #132)", () => {
     expect(dic.entries[0]).toMatchObject({ netCents: 25000, pieces: 1 });
   });
 
+  it("no vuelve a contar pedidos convertidos a punto en el ranking", () => {
+    const converted = deliveredOrder("o-converted", "emp1", "2026-11-10", [{ productId: "p1", quantity: 3, unitPrice: 400 }], {
+      convertedToPointId: "pt1",
+    });
+    const rank = monthRanking(inputs({ orders: [converted], customers: [customer("emp1", "entrepreneur")] }));
+    expect(rank.entries).toEqual([]);
+  });
+
   it("rankingMonthKey clava el mes CDMX de una fecha sin hora (día 1 = su mes)", () => {
     expect(rankingMonthKey("2026-11-01")).toBe("2026-11");
     expect(rankingMonthKey("2026-12-01T05:00:00.000Z")).toBe("2026-11"); // 23:00 CDMX del 30-nov
