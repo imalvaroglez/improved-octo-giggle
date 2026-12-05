@@ -27,7 +27,17 @@ export function StorePickerScreen() {
             <div key={s.id} className="flex items-center gap-2">
               <Card
                 onClick={() => setActiveStore(s.id)}
-                className="flex-1 flex items-center gap-3"
+                // #713 (misión B1): la tarjeta de tienda también se elige con
+                // teclado — Enter/Espacio activan, anillo con el token del sistema.
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setActiveStore(s.id);
+                  }
+                }}
+                className="flex-1 flex items-center gap-3 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta"
               >
                 <span className="h-9 w-9 rounded-lg bg-ink text-paper flex items-center justify-center serif-display text-base font-semibold shrink-0">
                   {s.name.slice(0, 1).toUpperCase()}

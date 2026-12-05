@@ -38,11 +38,23 @@ export function StoreSwitcher({
     };
   }, [open]);
 
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  // #713 (misión B4): al elegir tienda el menú se desmonta y el foco caía a
+  // body; se devuelve al gatillo para que el teclado continúe desde aquí.
+  const select = (id: string) => {
+    onSelect(id);
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
   return (
     <div className="relative" ref={rootRef}>
       <button
+        ref={triggerRef}
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="flex items-center gap-2 bg-surface ring-1 ring-edge rounded-xl pl-3 pr-2 py-1.5 shadow-card"
+        className="flex items-center gap-2 bg-surface ring-1 ring-edge rounded-xl pl-3 pr-2 py-1.5 shadow-card focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta"
       >
         <span className="h-7 w-7 rounded-lg bg-ink text-paper flex items-center justify-center serif-display text-sm font-semibold shrink-0">
           {activeStore.name.slice(0, 1).toUpperCase()}
@@ -65,11 +77,8 @@ export function StoreSwitcher({
             {stores.map((s) => (
               <button
                 key={s.id}
-                onClick={() => {
-                  onSelect(s.id);
-                  setOpen(false);
-                }}
-                className={`w-full flex items-center gap-2.5 text-left px-2.5 py-2 rounded-xl transition-colors ${
+                onClick={() => select(s.id)}
+                className={`w-full flex items-center gap-2.5 text-left px-2.5 py-2 rounded-xl transition-colors focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta ${
                   s.id === activeStore.id ? "bg-paper-2" : "hover:bg-paper-2/60"
                 }`}
               >

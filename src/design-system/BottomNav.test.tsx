@@ -199,6 +199,9 @@ describe("BottomNav compacta (#582)", () => {
     expect(activeItem.getAttribute("aria-current")).toBe("page");
     expect(activeItem.className).toContain("text-ink");
     expect(activeItem.className).not.toContain("text-terracotta");
+    expect(activeItem.className).toContain("focus-visible:outline-solid");
+    expect(activeItem.className).toContain("focus-visible:outline-2");
+    expect(activeItem.className).toContain("focus-visible:outline-offset-[-2px]");
     for (const theme of THEMES) {
       const luminance = (hex: string) => {
         const channels = hex.replace("#", "").match(/.{2}/g)!.map((byte) => parseInt(byte, 16) / 255);

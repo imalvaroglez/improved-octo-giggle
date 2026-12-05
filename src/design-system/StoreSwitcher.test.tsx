@@ -53,3 +53,41 @@ describe("StoreSwitcher · cierre del menú (#543)", () => {
     expect(screen.queryByRole("button", { name: /Boutique/ })).toBeNull();
   });
 });
+
+// #713: el selector de tienda y sus opciones también se recorren con teclado.
+describe("StoreSwitcher foco de teclado (#713)", () => {
+  it("el gatillo y cada tienda del menú llevan outline de foco visible", () => {
+    render(<StoreSwitcher stores={[joyeria, boutique]} activeStore={joyeria} onSelect={() => {}} />);
+    const gatillo = screen.getByRole("button");
+    expect(gatillo.className).toContain("focus-visible:outline-solid");
+    fireEvent.click(gatillo);
+    for (const opcion of screen.getAllByRole("button")) {
+      expect(opcion.className, opcion.textContent ?? "").toContain("focus-visible:outline-solid");
+    }
+  });
+});
+
+// #713 (misión B4 + menor): elegir tienda devuelve el foco al gatillo y el
+// gatillo expone su estado con aria-expanded.
+describe("StoreSwitcher foco tras elegir (#713)", () => {
+  it("el gatillo expone aria-expanded según el menú", () => {
+    render(<StoreSwitcher stores={[joyeria, boutique]} activeStore={joyeria} onSelect={() => {}} />);
+    const gatillo = screen.getByRole("button");
+    expect(gatillo.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(gatillo);
+    expect(gatillo.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("elegir una tienda devuelve el foco al gatillo", () => {
+    const onSelect = vi.fn();
+    render(<StoreSwitcher stores={[joyeria, boutique]} activeStore={joyeria} onSelect={onSelect} />);
+    const gatillo = screen.getByRole("button");
+    fireEvent.click(gatillo);
+    const boutiqueBtn = screen.getAllByRole("button").find((b) => b.textContent?.includes("Boutique"));
+    expect(boutiqueBtn).toBeTruthy();
+    boutiqueBtn!.focus();
+    fireEvent.click(boutiqueBtn!);
+    expect(onSelect).toHaveBeenCalledWith("s2");
+    expect(document.activeElement).toBe(gatillo);
+  });
+});

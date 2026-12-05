@@ -200,7 +200,7 @@ export function BottomNav({
                       openTriggerRef.current?.focus();
                     }}
                     aria-current={childOn ? "page" : undefined}
-                    className={`block w-full px-4 py-2.5 text-center text-sm ${
+                    className={`block w-full px-4 py-2.5 text-center text-sm focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-ink focus-visible:outline-offset-[-2px] ${
                       childOn ? "font-semibold text-ink" : "text-ink"
                     }`}
                   >

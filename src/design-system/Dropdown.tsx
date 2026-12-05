@@ -62,7 +62,7 @@ export function DropdownItem({
     <button
       role="menuitem"
       onClick={onClick}
-      className={`block w-full text-left px-4 py-2 text-sm hover:bg-paper-2 ${tone === "danger" ? "text-danger" : "text-ink"}`}
+      className={`block w-full text-left px-4 py-2 text-sm hover:bg-paper-2 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-terracotta ${tone === "danger" ? "text-danger" : "text-ink"}`}
     >
       {children}
     </button>

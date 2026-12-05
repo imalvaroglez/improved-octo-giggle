@@ -71,3 +71,33 @@ describe("#454 r2 — devoluciones", () => {
     expect(screen.getByRole("button", { name: "Pedidos" })).toBeTruthy();
   });
 });
+
+// #713: la navegación de escritorio se recorre con teclado real — cada botón
+// de la barra debe declarar su anillo de foco visible (los mismos tokens que
+// el resto del sistema). Prueba manta: si alguien agrega un botón nuevo sin
+// foco, ésta falla antes que la operadora.
+describe("Sidebar foco de teclado (#713)", () => {
+  it("todos los botones visibles llevan outline de foco visible", () => {
+    render(<Sidebar active="pedidos" storeType="inventory_tiered" onOpenSettings={() => {}} onChangeStore={() => {}} onOpenStoreSettings={() => {}} />);
+    const botones = screen.getAllByRole("button");
+    expect(botones.length).toBeGreaterThan(5);
+    for (const boton of botones) {
+      // Triple completo (adversarial: la clase sola no prueba el anillo visible).
+      expect(boton.className, boton.textContent ?? "").toContain("focus-visible:outline-solid");
+      expect(boton.className, boton.textContent ?? "").toContain("focus-visible:outline-terracotta");
+    }
+  });
+
+  it("el botón ACTIVO conserva el anillo con hueco para distinguirse del relleno", () => {
+    render(<Sidebar active="tienda" storeType="inventory_tiered" onOpenSettings={() => {}} onOpenStoreSettings={() => {}} />);
+    const tienda = screen.getByRole("button", { name: "Tienda" });
+    expect(tienda.className).toContain("bg-terracotta");
+    expect(tienda.className).toContain("focus-visible:outline-offset-2");
+  });
+
+  it("las hojas de un área abierta también lo llevan", () => {
+    render(<Sidebar active="productos_cierre" storeType="inventory_tiered" onOpenSettings={() => {}} />);
+    const hoja = screen.getByRole("button", { name: "Cierre mensual" });
+    expect(hoja.className).toContain("focus-visible:outline-solid");
+  });
+});
