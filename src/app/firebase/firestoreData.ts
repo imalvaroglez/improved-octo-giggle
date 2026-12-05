@@ -3549,7 +3549,14 @@ export async function convertOrderToFirstSurtidoTx(params: {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(physicalDate)) {
     throw new Error("La fecha física de entrega no es válida.");
   }
-  return convertOrderTrusted({ storeId, pointId, orderId, physicalDate, intentId, piecesStayedAtPoint });
+  return convertOrderTrusted({
+    storeId,
+    pointId,
+    orderId,
+    physicalDate,
+    intentId,
+    ...(piecesStayedAtPoint === undefined ? {} : { piecesStayedAtPoint }),
+  });
 }
 
 /** #631: load the period's reconciliation (null = sin cotejar todavía). */
