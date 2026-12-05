@@ -18,6 +18,7 @@ const PLATFORM_ADMIN_EMAILS = new Set([
 ]);
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const COUNTER_REQUIRES_SUPPORT = "No se realizó la operación. El contador de piezas no coincide con los movimientos registrados; requiere revisión de soporte.";
 
 async function requireOperator(db, storeId, auth) {
   const uid = auth?.uid;
@@ -348,10 +349,10 @@ function readCutAllocations(corte, entries, storeId, pointId, otherMovements) {
     const entry = byId.get(entryId);
     if (!Number.isSafeInteger(entry.consumedQty) || !Number.isSafeInteger(entry.quantity) ||
       entry.consumedQty < quantity || entry.consumedQty > entry.quantity) {
-      throw new HttpsError("failed-precondition", `La cantidad registrada en la entrada ${entryId} requiere revisión.`);
+      throw new HttpsError("failed-precondition", COUNTER_REQUIRES_SUPPORT);
     }
     if (entry.consumedQty - quantity < heldByOtherMovements(entryId, otherMovements)) {
-      throw new HttpsError("failed-precondition", PIECES_HELD_BY_OTHERS);
+      throw new HttpsError("failed-precondition", COUNTER_REQUIRES_SUPPORT);
     }
   }
   return { restored, sale, losses };
@@ -652,7 +653,7 @@ export const correctPointCut = onCall(
           (doc.get("confirmedAt") ?? "") > positionAt
         );
         if (laterMovement) {
-          throw new HttpsError("failed-precondition", "Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte.");
+          throw new HttpsError("failed-precondition", "No se realizó la operación. Hay ventas, bajas o retiros posteriores; solo puedes reducir las piezas registradas de este corte.");
         }
         plan = planCortePort(adjusted, lines, writeOffs, commissionRate, cut.effectiveDate);
       }

@@ -14,7 +14,7 @@ import {
   MultiPhotoPicker,
   type GalleryTile,
 } from "../../design-system";
-import { parseAmount, formatMoney, sanitizeDecimalInput, sanitizeSignedIntegerInput , sanitizeIntegerInput, sanitizeMoneyInput } from "../../lib/money";
+import { parseAmount, formatMoney, sanitizeDecimalInput, sanitizeMoneyInput, sanitizeSignedIntegerInput, sanitizeIntegerInput } from "../../lib/money";
 import { committedBreakdownForProduct, DEFAULT_LOW_STOCK_AT } from "../../lib/inventory";
 import { defaultTier, suggestedPrice, tiersForStore } from "../../lib/pricing";
 import { baseCostForTier, resolveRule, suggestedPriceFor, hasRules } from "../../lib/pricingRules";
@@ -100,6 +100,10 @@ export function ProductForm({
   // Keep editable money text separate from numeric domain values so React
   // rerenders do not erase a decimal point or trailing zero while typing.
   const [variantMoneyDrafts, setVariantMoneyDrafts] = useState<Record<string, string>>({});
+  // Keep the operator's in-progress text, especially a trailing decimal point.
+  // Parsing directly into `variants` on each keypress turns `26.` into `26`,
+  // so the next digits become `2625` instead of `26.25`.
+  const [variantCostDrafts, setVariantCostDrafts] = useState<Record<string, string>>({});
   const [variantStaged, setVariantStaged] = useState<Record<string, StagedImage[]>>({});
   const [variantPhotoError, setVariantPhotoError] = useState<string | null>(null);
   const [confirmDisableVariants, setConfirmDisableVariants] = useState(false);
@@ -435,6 +439,9 @@ export function ProductForm({
       });
       return {
         ...variant,
+        ...(Object.prototype.hasOwnProperty.call(variantCostDrafts, variant.id)
+          ? { cost: parseAmount(variantCostDrafts[variant.id]) }
+          : {}),
         prices: Object.keys(prices).length ? prices : undefined,
         ...(sizes ? { sizes } : {}),
       };
@@ -1003,8 +1010,12 @@ export function ProductForm({
                         label="Costo del color"
                         inputMode="decimal"
                         placeholder={cost || "0"}
-                        value={variant.cost != null ? String(Math.round(variant.cost * 100) / 100) : ""}
-                        onChange={(e) => patchVariant(variant.id, { cost: parseAmount(e.target.value) })}
+                        value={variantCostDrafts[variant.id] ?? (variant.cost != null ? String(Math.round(variant.cost * 100) / 100) : "")}
+                        onChange={(e) => {
+                          const value = sanitizeMoneyInput(e.target.value).replace(/^-/, "");
+                          setVariantCostDrafts((drafts) => ({ ...drafts, [variant.id]: value }));
+                          patchVariant(variant.id, { cost: parseAmount(value) });
+                        }}
                         hint="Hereda el costo del diseño; ajústalo si tu proveedor cobra distinto."
                       />
                       {variantHasSizes(variant) ? (

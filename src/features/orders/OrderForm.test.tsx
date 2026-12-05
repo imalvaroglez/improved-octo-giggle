@@ -80,6 +80,72 @@ describe("foto del producto en la línea", () => {
   });
 });
 
+describe("resumen fijo móvil del pedido (#662)", () => {
+  let orderNumber = 0;
+  const order = (items: Order["items"]): Order => ({
+    id: `mobile-summary-${++orderNumber}`,
+    storeId: "store_olivia",
+    customerId: "customer_1",
+    items,
+    deposit: 0,
+    orderStatus: "asked",
+    paymentStatus: "unpaid",
+    schemaVersion: 2,
+    createdAt: "",
+    updatedAt: "",
+  });
+
+  function actions() {
+    const save = screen.getByRole("button", { name: "Guardar pedido" });
+    const region = save.closest('[aria-label="Acciones del pedido"]');
+    if (!region) throw new Error("La franja de acciones debe existir");
+    return region;
+  }
+
+  function summaryRows() {
+    return Array.from(actions().querySelectorAll('[role="group"][aria-label="Resumen del pedido"] p'), (row) => row.textContent?.trim().replace(/\s+/g, " "));
+  }
+
+  it("muestra piezas, total y saldo de una línea en la franja de guardar", () => {
+    render(<ToastProvider><OrderForm order={order([
+      { productName: "Arete dorado", quantity: 1, unitPrice: 100, subtotal: 100 },
+    ])} onDone={() => {}} /></ToastProvider>);
+
+    expect(actions().querySelector("button")?.textContent).toBe("Guardar pedido");
+    expect(summaryRows()).toEqual(["Piezas 1 Total $100.00", "Saldo $100.00"]);
+  });
+
+  it("suma muchas líneas y actualiza el resumen al cambiar una cantidad", () => {
+    render(<ToastProvider><OrderForm order={order([
+      { productName: "Arete dorado", quantity: 1, unitPrice: 100, subtotal: 100 },
+      { productName: "Pieza personalizada", quantity: 2, unitPrice: 50, subtotal: 100 },
+    ])} onDone={() => {}} /></ToastProvider>);
+
+    expect(summaryRows()).toEqual(["Piezas 3 Total $200.00", "Saldo $200.00"]);
+    const onePiece = screen.getAllByLabelText("Cantidad").find((input) => (input as HTMLInputElement).value === "1");
+    expect(onePiece).toBeDefined();
+    fireEvent.change(onePiece!, { target: { value: "4" } });
+    expect(summaryRows()).toEqual(["Piezas 6 Total $500.00", "Saldo $500.00"]);
+  });
+
+  it("muestra las cantidades capturadas sin corregir la normalización histórica de importes", () => {
+    render(<ToastProvider><OrderForm order={order([
+      { productName: "Arete dorado", quantity: 1, unitPrice: 100, subtotal: 100 },
+      { productName: "Pieza personalizada", quantity: 2, unitPrice: 50, subtotal: 100 },
+    ])} onDone={() => {}} /></ToastProvider>);
+
+    const onePiece = screen.getAllByLabelText("Cantidad").find((input) => (input as HTMLInputElement).value === "1");
+    expect(onePiece).toBeDefined();
+    fireEvent.change(onePiece!, { target: { value: "0" } });
+    expect(summaryRows()).toEqual(["Piezas 2 Total $200.00", "Saldo $200.00"]);
+    expect(document.querySelector('[aria-label="Resumen detallado del pedido"] .grid .min-w-0')?.textContent).toContain("Piezas2");
+
+    fireEvent.change(onePiece!, { target: { value: "" } });
+    expect(summaryRows()).toEqual(["Piezas — Total $200.00", "Saldo $200.00"]);
+    expect(document.querySelector('[aria-label="Resumen detallado del pedido"] .grid .min-w-0')?.textContent).toContain("Piezas—");
+  });
+});
+
 vi.mock("../../app/StoreProvider", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../app/StoreProvider")>();
   return {

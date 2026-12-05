@@ -257,6 +257,19 @@ describe("#124 recepción por color exacto", () => {
     expect(silver.cost).toBe(90);
   });
 
+  it("recibir costo con centavos conserva la unidad en pesos del color", () => {
+    const result = purchaseInventoryUpdates(
+      [design({ variants: [
+        { id: "v_gold", color: "Dorado", cost: 0, quantityOnHand: 0, createdAt: "", updatedAt: "" },
+        { id: "v_silver", color: "Plateado", cost: 2625, quantityOnHand: 0, createdAt: "", updatedAt: "" },
+      ] })],
+      purchase([{ variantId: "v_gold", quantity: 1, unitCost: 26.25 }])
+    );
+    const variants = result.variantUpdates!.get("d1")!.variants;
+    expect(variants.find((variant) => variant.id === "v_gold")!.cost).toBe(26.25);
+    expect(variants.find((variant) => variant.id === "v_silver")!.cost).toBe(2625);
+  });
+
   it("líneas mixtas: el diseño sin color sigue a nivel producto y las de color a nivel color", () => {
     const plain = design({ id: "d2", variants: undefined, quantityOnHand: 5 });
     const result = purchaseInventoryUpdates(

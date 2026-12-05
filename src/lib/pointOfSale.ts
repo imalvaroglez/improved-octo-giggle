@@ -1,6 +1,7 @@
 import type { Order, PointEntry, Product } from "../types";
 import { orderAmountCents } from "./orderMoney";
 import { orderItems } from "./orders";
+import { pendingDeliveryPieces } from "./deliveries";
 import { findCombination, isVariantProduct } from "./variants";
 
 // #524 — physical points of sale. Pure model + rules for the FIRST surtido
@@ -22,6 +23,16 @@ export type ConversionCheck = {
   lineIssues: ConversionLineIssue[];
 };
 
+function mexicoMonthKey(value: string): string | null {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value.slice(0, 7);
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "America/Mexico_City", year: "numeric", month: "2-digit",
+  }).formatToParts(date);
+  return `${parts.find((part) => part.type === "year")?.value}-${parts.find((part) => part.type === "month")?.value}`;
+}
+
 const ORDER_STATUS_LABEL: Partial<Record<string, string>> = {
   asked: "Preguntó",
   quoted: "Cotizado",
@@ -35,22 +46,30 @@ const ORDER_STATUS_LABEL: Partial<Record<string, string>> = {
 /**
  * Can this order become a point's first surtido? The rules (#524): the order
  * must be confirmed and free of money (anticipos, cobros, crédito aplicado),
- * deliveries, incidents and a prior conversion; every line must name an
+ * incidents and a prior conversion; every line must name an
  * existing product (and color, for variant designs) whose shelf is not
  * negative; a stale revision (concurrent edit) stops the whole conversion.
- * Nothing is mutated — the caller decides what to do with the verdict.
+ * #568 (PO 28-nov): a COMPLETE delivery ledger no longer blocks — the pieces
+ * stayed at the point to sell later — but pending pieces do (a converted
+ * order takes no further deliveries, #563). A «Entregado» order whose ledger
+ * is complete is eligible too (the Pedidos flow flips the status when the
+ * last piece is registered): BOTH cases require Fer's explicit confirmation
+ * (`piecesStayedAtPoint`) — status and delivered quantities alone do not
+ * prove where the merchandise ended up. Nothing is mutated — the caller
+ * decides what to do with the verdict.
  */
 export function orderConversionImpediments(
   order: Order,
   products: Product[],
-  opts: { latestOrderRevision?: number } = {}
+  opts: { latestOrderRevision?: number; piecesStayedAtPoint?: boolean; physicalDate?: string; sealedPeriods?: ReadonlySet<string> } = {}
 ): ConversionCheck {
   const reasons: string[] = [];
   const lineIssues: ConversionLineIssue[] = [];
+  const hasDeliveryLedger = (order.deliveries ?? []).length > 0;
 
-  if (order.orderStatus !== "confirmed") {
+  if (order.orderStatus !== "confirmed" && order.orderStatus !== "delivered") {
     reasons.push(
-      `El pedido debe estar confirmado para usarse como surtido (estado actual: ${
+      `El pedido debe estar confirmado — o entregado con su registro completo — para usarse como surtido (estado actual: ${
         ORDER_STATUS_LABEL[order.orderStatus ?? ""] ?? order.orderStatus
       }).`
     );
@@ -65,11 +84,46 @@ export function orderConversionImpediments(
   if ((order.paymentsReceivedCents ?? 0) > 0 || order.paymentStatus === "partial" || order.paymentStatus === "paid") {
     reasons.push("El pedido ya tiene cobros registrados.");
   }
+  if ((order.paymentsRevision ?? 0) > 0) {
+    reasons.push("El pedido ya tiene cobros registrados, aunque su saldo neto actual sea cero.");
+  }
   if ((order.creditAppliedCents ?? 0) > 0) {
     reasons.push("El pedido tiene crédito aplicado desde otro pedido.");
   }
-  if (order.deliveries && order.deliveries.length > 0) {
-    reasons.push("El pedido ya registra entregas.");
+  // #568 (PO 28-nov): a delivered order CAN become the first surtido when
+  // its pieces stayed at the point to sell later — but only with the ledger
+  // COMPLETE: a converted order takes no further deliveries (#563), so
+  // pending pieces would strand. The operator registers first what also
+  // arrived; pieces that never reached the point remain a Producto decision.
+  const pendingPieces = hasDeliveryLedger ? pendingDeliveryPieces(order) : 0;
+  if (pendingPieces > 0) {
+    reasons.push(
+      `Al pedido le faltan ${pendingPieces} ${pendingPieces === 1 ? "pieza" : "piezas"} por registrar su entrega. ` +
+        "Regístralas primero desde el pedido si también quedaron en el punto; si no llegaron al punto, su tratamiento sigue pendiente de Producto."
+    );
+  }
+  // #568 (contrato 28-nov): with a delivery ledger on the table, the state
+  // and the delivered quantities do NOT prove the destination of the pieces —
+  // Fer's explicit confirmation is part of the save-time guard, both for
+  // «Confirmado» with a complete ledger and for «Entregado».
+  if ((hasDeliveryLedger || order.orderStatus === "delivered") && opts.piecesStayedAtPoint !== true) {
+    reasons.push(
+      "Confirma que todas las piezas quedaron en este punto para venderse después; sin esa confirmación el pedido no se convierte."
+    );
+  }
+  if (opts.sealedPeriods?.size) {
+    const dates = [opts.physicalDate, ...(order.deliveries ?? []).map((delivery) => delivery.deliveredAt)].filter(
+      (date): date is string => typeof date === "string"
+    );
+    if (order.orderStatus === "delivered" && !hasDeliveryLedger) {
+      reasons.push("La fecha de entrega de este pedido no se puede comprobar; revisa el cierre autorizado antes de convertirlo.");
+    }
+    if (dates.some((date) => {
+      const period = mexicoMonthKey(date);
+      return period !== null && opts.sealedPeriods!.has(period);
+    })) {
+      reasons.push("Ese mes ya está cerrado y autorizado; no se puede convertir la entrega del pedido.");
+    }
   }
   if (order.incidents && order.incidents.length > 0) {
     reasons.push("El pedido tiene incidencias registradas.");

@@ -3938,6 +3938,47 @@ export async function revokeSupplierLinkTx(storeId: string, supplierId: string, 
  * the monthly close preview collects cobros by their real date. One getDocs
  * per order (no listener); only the preview's own action pays for it.
  */
+// ─── #630 r2: adopted (frozen) transition cost bases ─────────────────────────
+
+/** #630: a store's ADOPTED transition cost base for one (product, variant)
+ * dimension — the catalog cost that governed when the recognized line first
+ * adopted it. Deterministic id `${storeId}__${productId}__${variantId ?? "-"}`;
+ * create-only and immutable by rule: the base never tracks the live catalog
+ * afterwards (a later catalog edit must not rewrite historical utility). */
+export type AdoptedCostBaseDoc = {
+  id: string;
+  storeId: string;
+  productId: string;
+  variantId: string | null;
+  unitCost: number;
+  provenance: "catalog_at_adoption";
+  adoptedAt: string;
+  adoptedBy: string;
+};
+
+export function adoptedCostBaseDocId(storeId: string, productId: string, variantId?: string): string {
+  return `${storeId}__${productId}__${variantId ?? "-"}`;
+}
+
+export async function loadAdoptedCostBases(storeId: string): Promise<Array<AdoptedCostBaseDoc & { id: string }>> {
+  const { db } = getFirebase();
+  const snap = await getDocs(query(collection(db, "costBases"), where("storeId", "==", storeId)));
+  return snap.docs.map((entry) => ({ ...(entry.data() as AdoptedCostBaseDoc), id: entry.id }));
+}
+
+/** Seal the adoption ONCE — idempotent: when the doc already exists (another
+ * session raced) the EXISTING frozen base returns untouched, never edited. */
+export async function adoptCostBase(base: AdoptedCostBaseDoc): Promise<AdoptedCostBaseDoc & { id: string }> {
+  const { db } = getFirebase();
+  const ref = doc(db, "costBases", base.id);
+  return runTransaction(db, async (tx) => {
+    const current = await tx.get(ref);
+    if (current.exists()) return { ...(current.data() as AdoptedCostBaseDoc), id: current.id };
+    tx.set(ref, base as unknown as Record<string, unknown>);
+    return base;
+  });
+}
+
 export async function loadOrderPaymentsDocs(orderIds: string[]): Promise<Record<string, OrderPayment[]>> {
   const { db } = getFirebase();
   const result: Record<string, OrderPayment[]> = {};
@@ -3991,6 +4032,8 @@ export function rankingConfirmationId(storeId: string, year: number, month: numb
  * checks the call shape so an obvious client bug fails fast with a clear
  * message instead of a callable round-trip. Idempotent per intentId: a
  * retry after success reports alreadyConverted and writes nothing.
+ * #568 (PO 28-nov): when the order carries a delivery ledger, the callable
+ * requires Fer's explicit confirmation that every piece stayed at the point.
  */
 export async function convertOrderToFirstSurtidoTx(params: {
   storeId: string;
@@ -3998,15 +4041,16 @@ export async function convertOrderToFirstSurtidoTx(params: {
   orderId: string;
   physicalDate: string;
   intentId: string;
+  piecesStayedAtPoint?: boolean;
 }): Promise<ConvertOrderResult> {
-  const { storeId, pointId, orderId, physicalDate, intentId } = params;
+  const { storeId, pointId, orderId, physicalDate, intentId, piecesStayedAtPoint } = params;
   if (!storeId || !pointId || !orderId || !intentId) {
     throw new Error("La conversión necesita tienda, punto, pedido e identificador de intento.");
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(physicalDate)) {
     throw new Error("La fecha física de entrega no es válida.");
   }
-  return convertOrderTrusted({ storeId, pointId, orderId, physicalDate, intentId });
+  return convertOrderTrusted({ storeId, pointId, orderId, physicalDate, intentId, piecesStayedAtPoint });
 }
 
 /** #631: load the period's reconciliation (null = sin cotejar todavía). */

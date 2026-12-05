@@ -136,9 +136,6 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
   // retry) — if this ever fires, the doc will never arrive and the poll below
   // would waste 30 s blaming a "late" write. Fail fast with the real cause.
   await expect(page.getByText("No se pudo actualizar la disponibilidad pública")).toHaveCount(0);
-  await openJourney(page);
-  await expect(page.getByLabel("Costo unitario", { exact: true }).first()).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Recibir mercancía", exact: true })).toHaveCount(0);
   const { token } = await adminToken("admin@store.os", "password123");
   const response = await fetch(`${FIRESTORE_REST}/products/ticket_flow_product`, { headers: { Authorization: `Bearer ${token}` } });
   expect(response.ok).toBe(true);
@@ -185,6 +182,13 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
     storeId: detail.fields.storeId.stringValue,
     stockSignal: detail.fields.stockSignal.stringValue,
   }).toEqual({ name: "Pieza QA por ticket", storeId: "store_joyeria", stockSignal: "disponible" });
+
+  // Keep the receiving tab alive until its background Firestore transaction
+  // has settled. A hard navigation here can cancel the browser's in-flight
+  // projection request, making the next route's 404 look like a CI flake.
+  await openJourney(page);
+  await expect(page.getByLabel("Costo unitario", { exact: true }).first()).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Recibir mercancía", exact: true })).toHaveCount(0);
 
   await gotoClean(page, "/pedidos/nuevo");
   await ensureStoreActive(page, "Joyería");

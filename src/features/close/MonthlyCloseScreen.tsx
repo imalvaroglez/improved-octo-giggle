@@ -2,12 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Card, Screen, ScreenHeader, Sheet, TextField } from "../../design-system";
 import { navigate } from "../../lib/router";
 import {
+  adoptCostBase,
   authorizeMonthlyClose,
+  loadAdoptedCostBases,
   loadCloseReconciliation,
   loadStoreProfitDistributions,
   loadLatestClose,
   loadOrderPaymentsDocs,
   saveCloseReconciliation,
+  type AdoptedCostBaseDoc,
 } from "../../app/firebase/firestoreData";
 import {
   closeReconciliationDocId,
@@ -329,6 +332,10 @@ function PriorTransferForm({ onAdd }: { onAdd: (transfer: PriorDistributionTrans
 }
 
 export function MonthlyCloseScreen() {
+
+function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: string): string {
+  return `${storeId}__${productId}__${variantId ?? "-"}`;
+}
   const { state, activeStore, stateStatus, draftOwnerId } = useStore();
   const [offset, setOffset] = useState(0);
   // #456: which figure's drilldown sheet is open (null = none).
@@ -395,6 +402,19 @@ export function MonthlyCloseScreen() {
     return () => { alive = false; };
   }, [activeStoreId, periodKey]);
 
+  // #630 r2: the store's ADOPTED (frozen) transition bases — loaded once per
+  // store; a recognized line seals its base the FIRST time it adopts so a
+  // later catalog edit never rewrites the historical utility.
+  const [adoptedBases, setAdoptedBases] = useState<Array<AdoptedCostBaseDoc & { id: string }>>([]);
+  useEffect(() => {
+    let alive = true;
+    if (!activeStoreId) return;
+    loadAdoptedCostBases(activeStoreId)
+      .then((bases) => { if (alive) setAdoptedBases(bases); })
+      .catch(() => { if (alive) setAdoptedBases([]); });
+    return () => { alive = false; };
+  }, [activeStoreId]);
+
   // #631: the period's collections reconciliation — Fer's observed totals per
   // medium plus personal-card/prior-distribution annotations (owner writes).
   const [reconciliation, setReconciliation] = useState<CloseReconciliationDoc | null>(null);
@@ -405,11 +425,7 @@ export function MonthlyCloseScreen() {
   const [priorTransfers, setPriorTransfers] = useState<PriorDistributionTransfer[]>([]);
   const [savingRecon, setSavingRecon] = useState(false);
   const [reconSaveError, setReconSaveError] = useState<string | null>(null);
-  // #631 r2 (revisión): the identity whose reconciliation FINISHED loading —
-  // drafts never survive an identity switch, and saving is disabled until the
-  // load of the CURRENT store+period resolves (no crossing contexts).
   const [reconLoadedId, setReconLoadedId] = useState<string | null>(null);
-  // The store's repartos, to resolve prior-distribution transfer links.
   const [distributions, setDistributions] = useState<ProfitDistributionDoc[]>([]);
   useEffect(() => {
     let alive = true;
@@ -423,8 +439,6 @@ export function MonthlyCloseScreen() {
     let alive = true;
     const identity = `${activeStoreId}__${periodKey}`;
     if (!activeStoreId) return;
-    // Reset FIRST: the previous period's doc/drafts must not render nor save
-    // under this identity while its own load is in flight.
     setReconError(false);
     setReconciliation(null);
     setObservedCashText("");
@@ -462,6 +476,11 @@ export function MonthlyCloseScreen() {
     // effective/real dates, with their channel subtotal.
     pointOperations: state.pointOperations,
     points: state.points,
+    // #630: catalog cost + registration date — ONLY to resolve the transition
+    // base of merchandise registered before the historical-cost policy.
+    products: state.products,
+    // #630 r2: frozen bases govern over the live catalog.
+    adoptedCostBases: adoptedBases.map((base) => ({ productId: base.productId, variantId: base.variantId ?? undefined, unitCost: base.unitCost })),
   });
 
   // #455: skeleton of stable structure while anything is still loading — a
@@ -521,6 +540,48 @@ export function MonthlyCloseScreen() {
       explanation: "Un dato dañado impide leer este pedido; no se rompe el periodo.",
     });
   }
+  // #630 r2: seal every UNSEEN adopted dimension the close just used —
+  // idempotent (create-only doc id); a race with another session returns the
+  // existing frozen base. Failure is non-fatal: the live base still computes.
+  const inheritedSignature = close.coverage.linesWithInheritedCost
+    .map((line) => `${line.productId ?? "?"}|${line.variantId ?? "-"}|${line.unitCost}`)
+    .sort()
+    .join(";");
+  useEffect(() => {
+    if (loading || !activeStoreId || !inheritedSignature) return;
+    let alive = true;
+    (async () => {
+      for (const line of close.coverage.linesWithInheritedCost) {
+        if (!line.productId) continue;
+        const id = adoptedCostBaseDocIdOf(activeStoreId, line.productId, line.variantId);
+        if (adoptedBases.some((base) => base.id === id)) continue;
+        try {
+          const sealed = await adoptCostBase({
+            id,
+            storeId: activeStoreId,
+            productId: line.productId,
+            variantId: line.variantId ?? null,
+            unitCost: line.unitCost,
+            provenance: "catalog_at_adoption",
+            adoptedAt: new Date().toISOString(),
+            adoptedBy: draftOwnerId ?? "",
+          });
+          if (alive) setAdoptedBases((prev) => (prev.some((base) => base.id === sealed.id) ? prev : [...prev, sealed]));
+        } catch {
+          // Best-effort seal: retry on the next computation.
+        }
+      }
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeStoreId, inheritedSignature, loading]);
+
+  // #630: transition bases are INFORMATIONAL — the merchandise predates the
+  // historical-cost policy, so no captured cost is ever coming. One note with
+  // the count and the reason (NOT a pending: it never blocks the official
+  // close nor lights the «En revisión» badge); the per-line cost detail
+  // carries the adopted base.
+  const inheritedPieces = c.linesWithInheritedCost.reduce((sum, entry) => sum + entry.quantity, 0);
 
   // #631 r2: modifying an origin invalidates the affected verification — the
   // saved doc stores the fingerprint of the cobros it cotejó; a mismatch (or
@@ -817,6 +878,14 @@ export function MonthlyCloseScreen() {
           </Card>
         )}
 
+        {/* #630: the transition bases this period adopted — a visible note,
+            never a pending nor a blocked close. */}
+        {inheritedPieces > 0 && (
+          <p className="text-xs text-on-surface-soft">
+            {inheritedPieces} {inheritedPieces === 1 ? "línea usa el costo de catálogo como base heredada de transición" : "líneas usan el costo de catálogo como base heredada de transición"}
+            (piezas registradas antes de la política de costos históricos). El detalle de costos muestra la base adoptada.
+          </p>
+        )}
         {/* Grouped pendings: one row per cause. No empty warning container. */}
         {pendings.length > 0 ? (
           <Card>

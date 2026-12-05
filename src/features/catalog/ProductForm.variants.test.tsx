@@ -63,6 +63,61 @@ beforeEach(() => {
 });
 
 describe("ProductForm #124 — editor de colores", () => {
+  it("conserva el punto al capturar centavos en el costo de un color", async () => {
+    const { unmount } = render(
+      <ProductForm
+        product={{ ...design, status: "draft", cost: 0 }}
+        onDone={() => {}}
+      />
+    );
+    fireEvent.click(screen.getByLabelText(/Se vende por color/));
+    const cost = screen.getAllByLabelText(/Costo del color/)[0] as HTMLInputElement;
+    fireEvent.change(cost, { target: { value: "" } });
+    // Model real key-by-key entry: after the decimal separator, React must
+    // retain the trailing dot so the following digits remain cents.
+    for (const digit of "26.25") {
+      fireEvent.change(cost, { target: { value: `${cost.value}${digit}` } });
+    }
+    expect(cost.value).toBe("26.25");
+
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    await waitFor(() => expect(mocks.upsertProduct).toHaveBeenCalledTimes(1));
+    const saved = mocks.upsertProduct.mock.calls[0][0] as Product;
+    expect(saved.variants?.[0].cost).toBe(26.25);
+
+    unmount();
+    render(<ProductForm product={saved} onDone={() => {}} />);
+    expect((screen.getAllByLabelText(/Costo del color/)[0] as HTMLInputElement).value).toBe("26.25");
+  });
+
+  it("no guarda un costo negativo para una variante", async () => {
+    render(<ProductForm product={{ ...design, status: "draft", cost: 0 }} onDone={() => {}} />);
+    fireEvent.click(screen.getByLabelText(/Se vende por color/));
+    const cost = screen.getAllByLabelText(/Costo del color/)[0] as HTMLInputElement;
+    fireEvent.change(cost, { target: { value: "-26.25" } });
+
+    expect(cost.value).toBe("26.25");
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    await waitFor(() => expect(mocks.upsertProduct).toHaveBeenCalledTimes(1));
+    expect((mocks.upsertProduct.mock.calls[0][0] as Product).variants?.[0].cost).toBe(26.25);
+  });
+
+  it("conserva el costo válido ante separadores decimales inválidos", async () => {
+    const existing: Product = {
+      ...design,
+      status: "draft",
+      variants: [{ id: "v_gold", color: "Dorado", skuSuffix: "D", sku: "SOL-D", cost: 26.25, quantityOnHand: 0, createdAt: "", updatedAt: "" }],
+    };
+    render(<ProductForm product={existing} onDone={() => {}} />);
+    const cost = screen.getByLabelText(/Costo del color/) as HTMLInputElement;
+    fireEvent.change(cost, { target: { value: "26.25.7" } });
+
+    expect(cost.value).toBe("26.25");
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    await waitFor(() => expect(mocks.upsertProduct).toHaveBeenCalledTimes(1));
+    expect((mocks.upsertProduct.mock.calls[0][0] as Product).variants?.[0].cost).toBe(26.25);
+  });
+
   it("activar por color: el primer color llega sembrado (sin acabado, sin existencias) y el sufijo se sugiere al nombrarlo; el costo hereda", async () => {
     render(<ProductForm product={{ ...design, cost: 100 }} onDone={() => {}} />);
     fireEvent.change(screen.getByLabelText("Costo"), { target: { value: "100" } });
