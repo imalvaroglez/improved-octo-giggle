@@ -968,7 +968,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     // another cut or withdrawal: the release is refused before any write.
     const PIECES_HELD_BY_OTHERS = {
       code: "functions/failed-precondition",
-      message: expect.stringMatching(/otras ventas o retiros/i),
+      message: expect.stringMatching(/no se realizó.*revisión de soporte/i),
     };
 
     it("releasing pieces another cut still holds is refused: counter, cut and evidence stay as they are", async () => {
@@ -1041,6 +1041,100 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(resData(await annul(point, "corte_s0", "s_annul"))).toMatchObject({ registered: true });
       expect((await entryOf("pe594s")).consumedQty).toBe(1);
     });
+    it("#619: inconsistent consumed count refuses annulment with support guidance and no writes", async () => {
+      const point = await seedPoint("pt619a", [{ id: "pe619a", entryDate: "2026-12-01", quantity: 10 }]);
+      expect(resData(await sell(point, "619a0", "2026-12-10", 4))).toMatchObject({ registered: true });
+      expect(resData(await sell(point, "619a1", "2026-12-11", 3))).toMatchObject({ registered: true });
+      expect((await entryOf("pe619a")).consumedQty).toBe(7);
+
+      // Synthetic discrepancy: both cuts still allocate seven pieces, but the
+      // stored counter says six. The operator must not be asked to repair it.
+      await withAdmin("pointEntries/pe619a", { consumedQty: 6 });
+      const before = await pointState(point);
+
+      await expect(annul(point, "corte_619a0", "619a_annul")).rejects.toMatchObject({
+        code: "functions/failed-precondition",
+        message: expect.stringMatching(/No se realizó.*revisión de soporte/i),
+      });
+
+      expect(await pointState(point)).toEqual(before);
+      expect((await entryOf("pe619a")).consumedQty).toBe(6);
+      expect(await opOf("corte_619a0")).toMatchObject({ status: "pendiente_de_cobro" });
+      expect(await opExists("anul_619a_annul")).toBe(false);
+    });
+
+    it("#619: a correction in an authorized month is rejected without writes", async () => {
+      const point = await seedPoint("pt619-closed", [{ id: "pe619-closed", entryDate: "2026-12-01", quantity: 5 }]);
+      await sell(point, "619_closed_cut", "2026-12-10", 2);
+      await withAdmin("closes/close-619-2026-12", {
+        id: "close-619-2026-12", storeId: point.storeId, period: "2026-12", status: "authorized", createdAt: NOW, updatedAt: NOW,
+      });
+      const before = await pointState(point);
+
+      await expect(callCut(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_619_closed_cut", intentId: "619_closed_correct", motive: "Ajuste",
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
+      })).rejects.toThrow(/mes cerrado|sellado|cerrado/i);
+
+      expect(await pointState(point)).toEqual(before);
+      expect(await revisionOf(point.storeId, "2026-12")).toBe(1);
+      expect(await opExists("corte_corr_619_closed_correct")).toBe(false);
+    });
+
+    it("#619: a fresh intent from a non-member cannot target another store", async () => {
+      const point = await seedPoint("pt619-private", [{ id: "pe619-private", entryDate: "2026-12-01", quantity: 5 }]);
+      await sell(point, "619_private_cut", "2026-12-10", 2);
+      const before = await pointState(point);
+
+      await expect(callCut(outsider.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_619_private_cut", intentId: "619_fresh_cross_store", motive: "Ajuste",
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
+      })).rejects.toMatchObject({ code: "functions/permission-denied" });
+
+      expect(await pointState(point)).toEqual(before);
+      expect(await opExists("corte_corr_619_fresh_cross_store")).toBe(false);
+    });
+
+    it("#619: concurrent duplicate correction sends apply once", async () => {
+      const point = await seedPoint("pt619-double", [{ id: "pe619-double", entryDate: "2026-12-01", quantity: 5 }]);
+      await sell(point, "619_double_cut", "2026-12-10", 2);
+      const request = {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_619_double_cut", intentId: "619_double_correct", motive: "Ajuste",
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
+      };
+
+      const results = await Promise.all([callCut(operator.app, "correctPointCut", request), callCut(operator.app, "correctPointCut", request)]);
+
+      expect(results.map((result) => resData(result).corrected).sort()).toEqual([false, true]);
+      expect(results.filter((result) => resData(result).alreadyApplied === true)).toHaveLength(1);
+      expect(await opExists("corte_corr_619_double_correct")).toBe(true);
+      expect(await entryOf("pe619-double")).toMatchObject({ quantity: 5, consumedQty: 1 });
+      expect(await revisionOf(point.storeId, "2026-12")).toBe(2);
+    });
+
+    it("#619: concurrent correction and sale never consume more than the entry quantity", async () => {
+      const point = await seedPoint("pt619-race", [{ id: "pe619-race", entryDate: "2026-12-01", quantity: 5 }]);
+      await sell(point, "619_race_source", "2026-12-10", 2);
+      const before = await pointState(point);
+
+      const [correction, sale] = await Promise.allSettled([
+        callCut(operator.app, "correctPointCut", {
+          storeId: point.storeId, pointId: point.pointId, corteId: "corte_619_race_source", intentId: "619_race_correct", motive: "Ajuste",
+          lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 4 }], writeOffs: [],
+        }),
+        sell(point, "619_race_concurrent_sale", "2026-12-11", 2),
+      ]);
+
+      expect([correction.status, sale.status].filter((status) => status === "fulfilled")).toHaveLength(1);
+      expect(await entryOf("pe619-race")).toMatchObject({ quantity: 5 });
+      const entry = await entryOf("pe619-race");
+      expect(entry.consumedQty).toBeLessThanOrEqual(entry.quantity);
+      expect(await pointState(point)).not.toEqual(before);
+      if (correction.status === "rejected") expect(await opExists("corte_corr_619_race_correct")).toBe(false);
+      if (sale.status === "rejected") expect(await opExists("corte_619_race_concurrent_sale")).toBe(false);
+    });
+
+
   });
 });
 

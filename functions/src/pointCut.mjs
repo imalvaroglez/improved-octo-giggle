@@ -21,6 +21,7 @@ const PLATFORM_ADMIN_EMAILS = new Set([
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const NO_WRITE_CODES = new Set(["failed-precondition", "invalid-argument", "permission-denied", "not-found", "unauthenticated", "aborted"]);
+const COUNTER_REQUIRES_SUPPORT = "No se realizó la operación. El contador de piezas no coincide con los movimientos registrados; requiere revisión de soporte.";
 
 async function requireOperator(tx, db, storeId, auth) {
   const uid = auth?.uid;
@@ -472,10 +473,10 @@ function readCutAllocations(corte, entries, storeId, pointId, otherMovements) {
     const entry = byId.get(entryId);
     if (!Number.isSafeInteger(entry.consumedQty) || !Number.isSafeInteger(entry.quantity) ||
       entry.consumedQty < quantity || entry.consumedQty > entry.quantity) {
-      throw new HttpsError("failed-precondition", `La cantidad registrada en la entrada ${entryId} requiere revisión.`);
+      throw new HttpsError("failed-precondition", COUNTER_REQUIRES_SUPPORT);
     }
     if (entry.consumedQty - quantity < heldByOtherMovements(entryId, otherMovements)) {
-      throw new HttpsError("failed-precondition", PIECES_HELD_BY_OTHERS);
+      throw new HttpsError("failed-precondition", COUNTER_REQUIRES_SUPPORT);
     }
   }
   return { restored, sale, losses };

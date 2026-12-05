@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { mobileSectionIdForTab, mobileSections, navigate, type PlatformRole, type Tab } from "./navItems";
 
 // Re-export so existing imports (`import { BottomNav, type Tab }`) keep working.
@@ -63,6 +63,11 @@ export function BottomNav({
   const sections = mobileSections(storeType, userRole);
   const [openSection, setOpenSection] = useState<string | null>(null);
   const navRef = useRef<HTMLElement>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const openTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const returnToTop = () => {
+    if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
+  };
 
   // Reserve content space from the REAL bar height (icon + label + safe
   // area, adaptable to larger theme fonts): the shell consumes
@@ -86,10 +91,16 @@ export function BottomNav({
   // Close the upward sheet on outside-click or Esc.
   useEffect(() => {
     if (!openSection) return;
+    menuRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
     const onDoc = (e: MouseEvent) => {
       if (!navRef.current?.contains(e.target as Node)) setOpenSection(null);
     };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpenSection(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpenSection(null);
+        openTriggerRef.current?.focus();
+      }
+    };
     document.addEventListener("mousedown", onDoc);
     window.addEventListener("keydown", onKey);
     return () => {
@@ -122,62 +133,89 @@ export function BottomNav({
         const menuOpen = section.kind === "menu" && openSection === section.id;
         const icon = ICONS[section.id] ?? ICONS.administracion;
         return (
+          <Fragment key={section.id}>
           <button
-            key={section.id}
-            onClick={() => {
+            ref={(button) => {
+              if (button && openSection === section.id) openTriggerRef.current = button;
+            }}
+            onClick={(event) => {
               if (section.kind === "home") {
+                setOpenSection(null);
+                if (onSection) {
+                  returnToTop();
+                  return;
+                }
                 navigate(section.path);
                 return;
               }
-              setOpenSection((v) => (v === section.id ? null : section.id));
+              if (onSection) returnToTop();
+              if (openSection === section.id) {
+                setOpenSection(null);
+              } else {
+                openTriggerRef.current = event.currentTarget;
+                setOpenSection(section.id);
+              }
             }}
+            aria-label={section.id === "catalogo" ? "Inventario y catálogo" : undefined}
             aria-current={onSection ? "page" : undefined}
             aria-expanded={section.kind === "menu" ? menuOpen : undefined}
             aria-haspopup={section.kind === "menu" ? "menu" : undefined}
-            className={`relative flex min-h-[3.25rem] flex-1 flex-col items-center justify-center gap-0.5 px-0.5 py-1.5 transition-colors ${
-              onSection || menuOpen ? "text-ink" : "text-ink-soft/55"
+            className={`relative flex min-h-[3.25rem] flex-1 flex-col items-center justify-center gap-0.5 px-0.5 py-1.5 transition-colors focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-ink focus-visible:outline-offset-[-2px] ${
+              onSection || menuOpen ? "text-ink" : "text-ink-soft"
             }`}
           >
             <span className="h-[22px] w-[22px]">{icon}</span>
             <span className="max-w-full whitespace-nowrap text-[11px] font-semibold leading-none">{section.label}</span>
             {onSection && (
-              <span className="absolute top-0 left-1/2 h-[3px] w-8 -translate-x-1/2 rounded-full bg-terracotta" />
+              <span className="absolute top-0 left-1/2 h-[3px] w-8 -translate-x-1/2 rounded-full bg-ink" />
             )}
           </button>
+          {menuOpen && section.kind === "menu" && (
+            <div
+              ref={menuRef}
+              role="menu"
+              aria-label={`Opciones de ${section.label}`}
+              onKeyDown={(event) => {
+                const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]"));
+                const index = items.indexOf(document.activeElement as HTMLButtonElement);
+                const nextIndex = event.key === "ArrowDown" ? (index + 1) % items.length
+                  : event.key === "ArrowUp" ? (index - 1 + items.length) % items.length
+                    : event.key === "Home" ? 0
+                      : event.key === "End" ? items.length - 1
+                        : -1;
+                if (nextIndex >= 0) {
+                  event.preventDefault();
+                  items[nextIndex]?.focus();
+                }
+              }}
+              className="absolute bottom-full inset-x-2 mb-2 rounded-lg border border-rule bg-paper py-1 shadow-lift"
+              style={{ animation: "dropdownIn var(--motion-fast) var(--ease-smooth)" }}
+            >
+              {section.leaves.map((leaf) => {
+                const childOn = leaf.id === active;
+                return (
+                  <button
+                    key={leaf.id}
+                    role="menuitem"
+                    onClick={() => {
+                      navigate(leaf.path);
+                      setOpenSection(null);
+                      openTriggerRef.current?.focus();
+                    }}
+                    aria-current={childOn ? "page" : undefined}
+                    className={`block w-full px-4 py-2.5 text-center text-sm ${
+                      childOn ? "font-semibold text-ink" : "text-ink"
+                    }`}
+                  >
+                    {leaf.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          </Fragment>
         );
       })}
-      {/* The open section's sheet anchors to the NAV itself (a bottom sheet
-          above the bar), never to its tab — full width keeps every leaf
-          tappable at any viewport (#454 r2, kept). */}
-      {openSection && (
-        <div
-          role="menu"
-          className="absolute bottom-full inset-x-2 mb-2 rounded-lg border border-rule bg-paper py-1 shadow-lift"
-          style={{ animation: "dropdownIn var(--motion-fast) var(--ease-smooth)" }}
-        >
-          {(sections.find((section) => section.id === openSection && section.kind === "menu") as
-            | { leaves: Array<{ id: Tab; label: string; path: string }> }
-            | undefined)?.leaves.map((leaf) => {
-            const childOn = leaf.id === active;
-            return (
-              <button
-                key={leaf.id}
-                role="menuitem"
-                onClick={() => {
-                  navigate(leaf.path);
-                  setOpenSection(null);
-                }}
-                aria-current={childOn ? "page" : undefined}
-                className={`block w-full px-4 py-2.5 text-center text-sm ${
-                  childOn ? "font-semibold text-terracotta" : "text-ink"
-                }`}
-              >
-                {leaf.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
     </nav>
   );
 }

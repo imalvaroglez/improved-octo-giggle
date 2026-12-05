@@ -59,7 +59,7 @@ export default defineConfig({
     // (alphabetical order within this project guarantees it).
     {
       name: "foundation",
-      testMatch: /(^|\/)(firebase|public-catalog|member-invite|purchase-ux2|functions|stock-point-dialog|point-inventory-touch-target)\.spec\.ts$/,
+      testMatch: /(^|\/)(firebase|public-catalog|member-invite|purchase-ux2|functions|smoke|stock-point-dialog|point-inventory-touch-target)\.spec\.ts$/,
     },
   ],
 });
