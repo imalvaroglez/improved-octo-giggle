@@ -58,6 +58,82 @@ test("home renders seeded store with primary action", async ({ sharedPage: page 
   await expect(page.getByText("Tenis Jordan 1 Retro")).toBeVisible();
 });
 
+test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async ({ sharedPage: page }) => {
+  await gotoSantiHome(page);
+  const prepare = page.getByRole("button", { name: "Preparar", exact: true }).first();
+  await prepare.scrollIntoViewIfNeeded();
+  await prepare.click();
+
+  const dialog = page.getByRole("dialog", { name: "¿Preparar este pedido?" });
+  const confirm = dialog.getByRole("button", { name: "Preparar pedido", exact: true });
+  await expect(confirm).toBeEnabled({ timeout: 3000 });
+  await confirm.click();
+  await expect(page.getByRole("status").filter({ hasText: "avanzado a «Preparando»" })).toBeVisible();
+
+  // Contrato r2 (#664): la ausencia de solape se defiende para el escenario
+  // canónico, pero a mitad de scroll el aviso PUEDE quedar sobre una acción —
+  // el toque debe atravesar la píldora. Se verifica el estilo efectivo que
+  // gobierna el hit-testing en el navegador real (jsdom no lo computa).
+  const pillPointerEvents = await page
+    .getByRole("status")
+    .filter({ hasText: "avanzado a" })
+    .last()
+    .evaluate((node) => getComputedStyle(node).pointerEvents);
+  expect(pillPointerEvents).toBe("none");
+
+  const markReady = page.getByRole("button", { name: "Marcar listo", exact: true }).first();
+  await expect(markReady).toBeVisible();
+  const assertDoesNotOverlapToast = async (action: typeof markReady) => {
+    const toast = page.getByRole("status").filter({ hasText: "avanzado a" }).last();
+    const [actionBox, toastBox] = await Promise.all([action.boundingBox(), toast.boundingBox()]);
+    expect(actionBox).toBeTruthy();
+    expect(toastBox).toBeTruthy();
+    expect(actionBox!.y + actionBox!.height <= toastBox!.y || actionBox!.y >= toastBox!.y + toastBox!.height).toBe(true);
+  };
+  await assertDoesNotOverlapToast(markReady);
+
+  // A second success exercises the stacked-toast layout while the next action
+  // remains visible and usable in the same card.
+  await markReady.click();
+  await expect(page.getByRole("status").filter({ hasText: "avanzado a «Listo»" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "avanzado a" })).toHaveCount(2);
+  await assertDoesNotOverlapToast(page.getByRole("button", { name: "Entregar", exact: true }).first());
+
+  // A toast must not cover the controls in a real modal either. #664 r3:
+  // pass-through pointer events do not make covered fields visible.
+  await page.getByRole("button", { name: /^Ventas/ }).click();
+  await page.getByRole("menuitem", { name: "Pedidos", exact: true }).or(page.getByRole("button", { name: "Pedidos", exact: true })).click();
+  await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Cobros", exact: true }).first().click();
+  const paymentsSheet = page.getByRole("dialog", { name: "Cobros del pedido" });
+  await expect(paymentsSheet).toBeVisible();
+  await expect(paymentsSheet.getByLabel("Monto").first()).toBeVisible();
+  const hostBox = await page.locator("[data-toast-host='true']").boundingBox();
+  const sheetBox = await paymentsSheet.boundingBox();
+  expect(hostBox).toBeTruthy();
+  expect(sheetBox).toBeTruthy();
+  // The provider measures the modal in a MutationObserver and applies the
+  // placement on the next React commit. Wait for that layout state to settle
+  // rather than sampling the frame immediately after the sheet opens.
+  const host = page.locator("[data-toast-host='true']");
+  const activeToasts = host.getByRole("status");
+  if (await activeToasts.count()) {
+    await expect(activeToasts.last()).toBeVisible();
+    await expect.poll(() => host.evaluate((node) => {
+      const sheet = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Cobros del pedido"]');
+      if (!sheet) return false;
+      const boxes = (root: Element, selector: string) => [...root.querySelectorAll<HTMLElement>(selector)]
+        .filter((element) => element.getClientRects().length > 0)
+        .map((element) => element.getBoundingClientRect());
+      const toastBoxes = boxes(node, '[role="status"]');
+      const controlBoxes = boxes(sheet, "button, input, select, textarea, [role=button]");
+      return !toastBoxes.some((toast) => controlBoxes.some((control) =>
+        toast.left < control.right && toast.right > control.left && toast.top < control.bottom && toast.bottom > control.top
+      ));
+    }), { timeout: 1500 }).toBe(true);
+  }
+});
+
 test("store isolation: Santi product never appears on Joyería catalog", async ({ sharedPage: page }) => {
   await gotoSantiHome(page);
   await openCatalog(page);

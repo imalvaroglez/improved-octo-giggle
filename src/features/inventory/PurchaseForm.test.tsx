@@ -251,7 +251,9 @@ describe("purchase amount entry", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Producto en Store OS" }), { target: { value: "Nueva pieza" } });
     fireEvent.click(screen.getByRole("button", { name: "+ Crear nuevo producto" }));
     fireEvent.click(screen.getByRole("button", { name: "Crear producto" }));
-    await waitFor(() => expect(screen.getByText("No se pudo crear el producto. Revisa tu conexión e intenta de nuevo.")).toBeVisible());
+    await waitFor(() => expect(upsertProduct).toHaveBeenCalledOnce());
+    const productDialog = screen.getByRole("dialog", { name: "Nuevo producto" });
+    await waitFor(() => expect(within(productDialog).getByRole("alert")).toHaveTextContent("No se pudo crear el producto. Revisa tu conexión e intenta de nuevo."));
     expect(screen.getByRole("dialog", { name: "Nuevo producto" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Crear producto" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Nuevo producto" })).not.toBeInTheDocument());

@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 type ToastVariant = "success" | "error" | "info";
 interface ToastAction { label: string; onClick: () => void; }
@@ -24,6 +25,11 @@ const TONE: Record<ToastVariant, string> = {
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [reservedHeight, setReservedHeight] = useState(0);
+  const [modalPlacement, setModalPlacement] = useState<{ top: number | null; dialog: HTMLElement | null }>({ top: null, dialog: null });
+  const modalTop = modalPlacement.top;
+  const modalHasNoToastBand = modalTop !== null && modalTop < reservedHeight + 16;
+  const hostRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(1);
   const timers = useRef<Set<number>>(new Set());
 
@@ -53,6 +59,45 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const measure = () => setReservedHeight(Math.ceil(host.getBoundingClientRect().height));
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [toasts.length]);
+
+  // A fixed bottom toast can overlap fields inside a Sheet/Dialog even though
+  // its pointer events pass through. When a modal opens, move the stack into
+  // the free viewport band immediately above the topmost modal.
+  useLayoutEffect(() => {
+    const updateModalPosition = () => {
+      const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
+      const dialog = dialogs.length ? dialogs[dialogs.length - 1] : null;
+      const top = dialog?.getBoundingClientRect().top ?? null;
+      setModalPlacement((current) => current.top === top && current.dialog === dialog ? current : { top, dialog });
+    };
+    updateModalPosition();
+    const observer = new MutationObserver(updateModalPosition);
+    observer.observe(document.body, { childList: true, subtree: true });
+    // Dialogs and sheets animate with transforms, which change their visual
+    // top without changing DOM children or element dimensions. Refresh after
+    // the entrance animation so the toast lane follows the final modal bounds.
+    document.addEventListener("animationend", updateModalPosition, true);
+    window.addEventListener("resize", updateModalPosition);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("animationend", updateModalPosition, true);
+      window.removeEventListener("resize", updateModalPosition);
+    };
+  }, []);
+
   const api = useMemo<ToastApi>(
     () => ({
       success: (m, o) => push("success", m, o),
@@ -62,14 +107,32 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     [push]
   );
 
+  const host = (
+    <div
+      ref={hostRef}
+      data-toast-host="true"
+      style={{
+        display: toasts.length ? "flex" : "none",
+        opacity: 1,
+        ...(modalTop === null ? {} : { top: `${Math.max(8, modalTop - reservedHeight - 8)}px`, bottom: "auto" }),
+        ...(modalHasNoToastBand ? { position: "relative", inset: "auto", width: "100%" } : {}),
+      }}
+      className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] z-70 flex-col items-center gap-2 p-4 md:items-end md:bottom-0 pointer-events-none"
+    >
+      {toasts.map((t) => (
+        <Toast key={t.id} item={t} onClose={() => remove(t.id)} />
+      ))}
+    </div>
+  );
+
   return (
     <ToastCtx.Provider value={api}>
-      {children}
-      <div className="fixed inset-x-0 bottom-0 z-60 flex flex-col items-center gap-2 p-4 md:items-end pointer-events-none">
-        {toasts.map((t) => (
-          <Toast key={t.id} item={t} onClose={() => remove(t.id)} />
-        ))}
+      <div className="contents" style={{ "--toast-reserved-height": `${reservedHeight}px` } as CSSProperties}>
+        {children}
       </div>
+      {/* #664: main reserves this measured lane so a new toast does not move
+          the operator's focused control. It sits above the app modal layers. */}
+      {modalHasNoToastBand && modalPlacement.dialog?.isConnected ? createPortal(host, modalPlacement.dialog) : host}
     </ToastCtx.Provider>
   );
 }
@@ -82,7 +145,7 @@ function Toast({ item, onClose }: { item: ToastItem; onClose: () => void }) {
   return (
     <div
       {...a11y}
-      className="pointer-events-auto flex items-center gap-3 rounded-lg bg-ink text-paper px-4 py-3 shadow-lift max-w-sm w-full md:w-auto"
+      className="pointer-events-none flex items-center gap-3 rounded-lg bg-ink text-paper px-4 py-3 shadow-lift max-w-sm w-full md:w-auto"
       style={{ animation: "toastIn var(--motion-base) var(--ease-spring)" }}
     >
       <span className={`h-2 w-2 shrink-0 rounded-full ${TONE[item.variant]}`} />
@@ -95,7 +158,7 @@ function Toast({ item, onClose }: { item: ToastItem; onClose: () => void }) {
             action.onClick();
             onClose();
           }}
-          className="text-sm font-semibold text-terracotta hover:underline py-2 -my-2 px-1 rounded"
+          className="pointer-events-auto text-sm font-semibold text-terracotta hover:underline py-2 -my-2 px-1 rounded"
         >
           {item.action.label}
         </button>

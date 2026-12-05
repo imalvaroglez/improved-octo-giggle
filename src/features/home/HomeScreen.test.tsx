@@ -598,7 +598,7 @@ describe("#539 Inicio → pedido exacto y «Preparar» con confirmación", () =>
     syncWith(view, { ...order, orderStatus: "ready" });
     await settle();
     fireEvent.click(confirmButton());
-    expect(screen.getByText(/ya no está Confirmado: ahora está Listo\./)).toBeTruthy();
+    expect(await screen.findByText(/ya no está Confirmado: ahora está Listo\./)).toBeTruthy();
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
   });
 
