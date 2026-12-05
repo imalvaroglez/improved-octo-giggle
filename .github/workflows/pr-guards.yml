@@ -8,7 +8,7 @@ name: PR guards
 # llevar la etiqueta «cierre-directo»: la guardia avisa y no bloquea.
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
