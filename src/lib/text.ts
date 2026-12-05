@@ -9,9 +9,22 @@ export function looseText(value: string): string {
     .toLocaleLowerCase("es-MX");
 }
 
-/** #581: whether a value carries anything the operator can read. Formatting
- * characters draw nothing (zero-width spaces, soft hyphen), so a name made
- * only of them is empty — the same rule the point identity callable applies. */
+/**
+ * Characters that draw nothing, whatever their Unicode class. Families are
+ * covered by Unicode PROPERTIES, not hand-listed ranges: \p{Cf} (formats:
+ * ZWSP, soft hyphen, Mongolian vowel separator, joiners, BOM) and
+ * \p{Variation_Selector} (FE00–FE0F, 180B–180D AND 180F, E0100–E01EF — all
+ * category Mn, which is why "Cf + manual ranges" kept missing members; the
+ * #611 return cause). Three Mn joiners that draw nothing (034F, 17B4,
+ * 17B5) and the blank-looking fillers (Hangul, braille) stay explicit. NOT the plain space: whitespace keeps its own collapse rule in
+ * comparable names. Mirrors FORMATTING in functions/src/pointIdentity.mjs;
+ * text-server-parity.test.ts pins both to the same battery.
+ */
+const INVISIBLE = /[\u0000-\u0008\u000E-\u001F\u007F\u0080-\u009F\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Variation_Selector}\u034F\u17B4\u17B5\u115F\u1160\u3164\uFFA0\u2800]/gu;
+
+/** #581/#611: whether a value carries anything the operator can read. A name
+ * made only of invisible characters (in any Unicode flavour) is empty — the
+ * same rule the point identity callable applies. */
 export function hasVisibleText(value: string): boolean {
-  return value.normalize("NFC").replace(/\p{Cf}/gu, "").trim().length > 0;
+  return value.normalize("NFC").replace(INVISIBLE, "").trim().length > 0;
 }

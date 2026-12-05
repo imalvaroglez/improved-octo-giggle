@@ -4,6 +4,7 @@
 // «Usar como surtido inicial» preview + trusted conversion call.
 import { useEffect, useState } from "react";
 import { matchRoute, navigate } from "../../lib/router";
+import { todayIso } from "../../lib/dates";
 import { resetListRestoreForTests } from "../../lib/listRestore";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, cleanup, within, waitFor, act } from "@testing-library/react";
@@ -474,6 +475,86 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
       mocks.withdrawPointExhibitors, mocks.convertOrderToFirstSurtido]) {
       expect(movement).not.toHaveBeenCalled();
     }
+  });
+
+  it("#611: al cambiar de punto se reinician la fecha de exhibidores, la marca de apertura y el medio de cobro", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+      { id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.pointOperations = [
+      {
+        id: "corte_previo", storeId: "store_olivia", pointId: "store_olivia__mostrador", kind: "corte" as const,
+        status: "pendiente_de_cobro" as const, effectiveDate: "2026-11-21", confirmedBy: "u1", confirmedAt: NOW,
+        totals: { grossSaleCents: 50000, commissionCents: 10000, netCents: 40000, soldCostCents: 25000, pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 15000, remainingUnits: 4 },
+      },
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    // Captura de exhibidores con fecha y marca propias.
+    fireEvent.click(screen.getByRole("tab", { name: "Exhibidores" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar entrega" }));
+    fireEvent.change(screen.getByLabelText("Fecha de entrega"), { target: { value: "2026-11-15" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /Entrega de apertura/ }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: /entrega/i })).getByRole("button", { name: "Cancelar" }));
+    // Medio de cobro distinto del habitual.
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
+    fireEvent.change(within(screen.getByRole("dialog", { name: "Registrar cobro del corte" })).getByLabelText("Medio"), { target: { value: "transfer" } });
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar cobro del corte" })).getByRole("button", { name: "Cancelar" }));
+
+    // Otro punto y de regreso: las tres capturas vuelven a sus valores por defecto.
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await screen.findByLabelText("Buscar puntos");
+    fireEvent.click(screen.getByText("Vitrina"));
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await screen.findByLabelText("Buscar puntos");
+    fireEvent.click(screen.getByText("Mostrador centro"));
+
+    fireEvent.click(screen.getByRole("tab", { name: "Exhibidores" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar entrega" }));
+    expect(screen.getByLabelText("Fecha de entrega")).toHaveValue(todayIso());
+    expect(screen.getByRole("checkbox", { name: /Entrega de apertura/ })).not.toBeChecked();
+    fireEvent.click(within(screen.getByRole("dialog", { name: /entrega/i })).getByRole("button", { name: "Cancelar" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
+    expect(within(screen.getByRole("dialog", { name: "Registrar cobro del corte" })).getByLabelText("Medio")).toHaveValue("cash");
+  });
+
+  it("#611: un segundo rechazo con el mismo motivo devuelve el foco al nombre", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mocks.renamePoint.mockRejectedValue(new PointNameTakenError());
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    const campo = screen.getByLabelText(/Nombre del punto/);
+    fireEvent.change(campo, { target: { value: "Mostrador principal" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    expect(await screen.findByText(/Ya existe un punto activo con ese nombre/i)).toBeInTheDocument();
+    expect(campo).toHaveFocus();
+    // El guardado deshabilita el campo; al volver, el mismo motivo no deja el foco en el documento.
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    await waitFor(() => expect(mocks.renamePoint).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/Ya existe un punto activo con ese nombre/i)).toBeInTheDocument();
+    expect(campo).toHaveFocus();
+  });
+
+  it("#611: al reabrir «Nuevo punto» no queda un motivo viejo tras crear con éxito", async () => {
+    mount();
+    mocks.savePoint.mockRejectedValueOnce(new Error("network down"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "Mostrador centro" } });
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+    expect(await screen.findByText(/No se pudo crear el punto de venta/i)).toBeInTheDocument();
+    mocks.savePoint.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+    await screen.findByText(/creado/i);
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    const campo = screen.getByLabelText("Nombre del punto");
+    expect(campo).toHaveValue("");
+    expect(screen.queryByText(/No se pudo crear el punto de venta/i)).toBeNull();
+    expect(campo.getAttribute("aria-invalid")).toBeNull();
   });
 
   it("#612: Enter dentro del nombre guarda en «Nuevo punto» con las mismas guardas", async () => {
@@ -2968,5 +3049,70 @@ describe("#620 r2 — cortes navegables: orden por fecha efectiva, búsqueda y c
     expect(within(dialog).getByRole("textbox", { name: /Vendidas · Cartera de piel/ })).toBeInTheDocument();
     expect(within(dialog).getByLabelText("Motivo de la corrección")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Corregir corte" })).toBeInTheDocument();
+  });
+});
+
+describe("#611 r2 (dictamen UX): un nombre de sólo caracteres invisibles explica cómo continuar", () => {
+  it("crear: pega caracteres invisibles → el botón sigue deshabilitado CON orientación visible; texto visible lo habilita", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    const campo = screen.getByLabelText("Nombre del punto");
+    // Pegar un nombre compuesto sólo de caracteres invisibles (ZWSP, ZWNJ, NBSP).
+    fireEvent.change(campo, { target: { value: "\u200b\u200d\u00a0\u200c" } });
+    expect(screen.getByRole("button", { name: "Crear punto" })).toBeDisabled();
+    expect(screen.getByText(/caracteres que no se ven/i)).toBeInTheDocument();
+    // Un caracter invisible ENTRE letras visibles es un nombre válido.
+    fireEvent.change(campo, { target: { value: "Vitrina\u200bnorte" } });
+    expect(screen.queryByText(/caracteres que no se ven/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Crear punto" })).toBeEnabled();
+  });
+
+  it("renombrar: mismo contrato de orientación en «Editar punto»", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    // El hint estático del editor vive dentro del <label>: consulta por regex.
+    const campo = screen.getByLabelText(/Nombre del punto/);
+    fireEvent.change(campo, { target: { value: "\u2060\u200b\u00a0" } });
+    expect(screen.getByRole("button", { name: "Guardar" })).toBeDisabled();
+    expect(screen.getByText(/caracteres que no se ven/i)).toBeInTheDocument();
+    fireEvent.change(campo, { target: { value: "Mostrador principal" } });
+    expect(screen.queryByText(/caracteres que no se ven/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Guardar" })).toBeEnabled();
+  });
+});
+
+describe("#611 r2 endurecimiento (adversarial): puntos ciegos Unicode y convivencia de mensajes", () => {
+  it("braille/vs-supplement/mongolés/khmer invisibles también cuentan como nombre vacío", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    const campo = screen.getByLabelText("Nombre del punto");
+    for (const invisible of ["\u2800", "\u034F", "\u180B", "\u17B4", "\u{E0100}"]) {
+      fireEvent.change(campo, { target: { value: invisible } });
+      expect(screen.getByRole("button", { name: "Crear punto" })).toBeDisabled();
+      expect(screen.getByText(/caracteres que no se ven/i)).toBeInTheDocument();
+    }
+    // Volver a vacío retira la orientación.
+    fireEvent.change(campo, { target: { value: "" } });
+    expect(screen.queryByText(/caracteres que no se ven/i)).toBeNull();
+  });
+
+  it("sólo espacios ordinarios también orienta (mismo contrato que los invisibles exóticos)", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "   " } });
+    expect(screen.getByRole("button", { name: "Crear punto" })).toBeDisabled();
+    expect(screen.getByText(/caracteres que no se ven/i)).toBeInTheDocument();
   });
 });

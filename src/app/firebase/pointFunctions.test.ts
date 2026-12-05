@@ -55,3 +55,20 @@ describe("pointIdentityRefusal", () => {
     expect(pointIdentityRefusal(undefined, "genérico")).toBe("genérico");
   });
 });
+
+describe("pointIdentityRefusal (#611: sin sufijo técnico, sin nombre de código)", () => {
+  it("quita el estado HTTP que el SDK pega al final del motivo del servidor", () => {
+    const denial = Object.assign(new Error("No tienes acceso a esta tienda. [403]"), { code: "functions/permission-denied" });
+    expect(pointIdentityRefusal(denial, "genérico")).toBe("No tienes acceso a esta tienda.");
+    const conflict = Object.assign(new Error("Otra edición quedó guardada primero. [409]"), { code: "functions/aborted" });
+    expect(pointIdentityRefusal(conflict, "genérico")).toBe("Otra edición quedó guardada primero.");
+  });
+
+  it("sin motivo del servidor se lee el texto genérico de la pantalla, nunca el código", () => {
+    const infra = Object.assign(new Error("not-found [404]"), { code: "functions/not-found" });
+    expect(pointIdentityRefusal(infra, "No se pudo crear el punto de venta. Intenta de nuevo."))
+      .toBe("No se pudo crear el punto de venta. Intenta de nuevo.");
+    const internal = Object.assign(new Error("internal [500]"), { code: "functions/internal" });
+    expect(pointIdentityRefusal(internal, "genérico")).toBe("genérico");
+  });
+});

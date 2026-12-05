@@ -8,10 +8,18 @@ function isDocumentId(id) {
   return typeof id === "string" && id.length > 0 && id !== "." && id !== ".." && !id.includes("/");
 }
 
-// Formatting characters draw nothing (soft hyphen, zero-width spaces and
-// joiners, byte-order mark): they never make two names different, and a name
-// made only of them is no name at all.
-const FORMATTING = /\p{Cf}/gu;
+// Characters that draw nothing, whatever their Unicode class: format and
+// control characters (whitespace excluded: it collapses in comparable names),
+// unassigned/surrogates, variation selectors and the Hangul fillers (letters
+// on paper only — a card full of them is a blank card). Families come from
+// Unicode PROPERTIES (\p{Cf}, \p{Variation_Selector} — VS are category Mn,
+// which is why "Cf + manual ranges" kept missing members like U+180F, the
+// #611 return cause), plus the explicit Mn joiners (034F, 17B4, 17B5) and
+// the fillers that only look blank. They
+// never make two names different, and a name made only of them is no name at
+// all. Mirrors hasVisibleText in src/lib/text.ts (#611);
+// src/lib/text-server-parity.test.ts pins both to the same battery.
+const FORMATTING = /[\u0000-\u0008\u000E-\u001F\u007F\u0080-\u009F\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Variation_Selector}\u034F\u17B4\u17B5\u115F\u1160\u3164\uFFA0\u2800]/gu;
 
 // What the operator reads: the letters, without anything invisible.
 function readableName(name) {

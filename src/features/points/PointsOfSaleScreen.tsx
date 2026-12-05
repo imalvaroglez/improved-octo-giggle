@@ -269,14 +269,16 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [editError, setEditError] = useState<string | null>(null);
   const createNameRef = useRef<HTMLInputElement>(null);
   const editNameRef = useRef<HTMLInputElement>(null);
-  // A refusal drops the focus when the saving button disables: send it back to
-  // the name, where the operator corrects it.
+  // A refusal drops the focus when the saving field disables: send it back to
+  // the name, where the operator corrects it. #611: per ATTEMPT — a second
+  // refusal with the same text must refocus too, so the deps include the end
+  // of the save, not only the message.
   useEffect(() => {
-    if (createError) createNameRef.current?.focus();
-  }, [createError]);
+    if (!busy && createError) createNameRef.current?.focus();
+  }, [busy, createError]);
   useEffect(() => {
-    if (editError) editNameRef.current?.focus();
-  }, [editError]);
+    if (!busy && editError) editNameRef.current?.focus();
+  }, [busy, editError]);
   const [cutQuery, setCutQuery] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [cutDate, setCutDate] = useState(todayIso());
@@ -862,6 +864,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       toast.success(`Punto «${clean}» creado.`);
       setCreating(false);
       setName("");
+      // #611: the success path retires the reason — reopening «Nuevo punto»
+      // starts clean, never marked by an old refusal.
+      setCreateError(null);
       openPointById(point.id, "points-create");
     } catch (error) {
       setCreateError(pointIdentityRefusal(error, "No se pudo crear el punto de venta. Intenta de nuevo."));
@@ -892,6 +897,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         }
         toast.success("Punto renombrado.");
         setEditingPoint(null);
+        // #611: same retirement of the reason on the success path.
+        setEditError(null);
       } catch (error) {
         setEditError(pointIdentityRefusal(error, "No se pudo renombrar el punto. Intenta de nuevo."));
       } finally {
@@ -1967,14 +1974,25 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         <TextField
           label="Nombre del punto"
           inputRef={createNameRef}
+          disabled={busy}
           placeholder="Mostrador centro, vitrina plaza…"
           error={createError ?? undefined}
+          aria-describedby={name.length > 0 && !hasVisibleText(name) ? "points-name-invisible-help" : undefined}
           value={name}
           onChange={(e) => { setName(e.target.value); setCreateError(null); }}
           // #612: Enter equivale a la acción principal, con sus mismas guardas
           // (createPoint no envía un nombre vacío o en curso de guardado).
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void createPoint(); } }}
         />
+        {/* #611 r2 (dictamen UX): pegar un nombre de sólo caracteres invisibles
+            dejaba el botón deshabilitado sin explicación. Fuera del <label>
+            para no mutar el nombre accesible del campo. */}
+        {name.length > 0 && !hasVisibleText(name) && (
+          <p id="points-name-invisible-help" role="status" className="text-xs text-on-surface-soft mt-1">
+            El nombre quedó sólo con caracteres que no se ven (espacios o signos invisibles).
+            Escríbelo de nuevo dejando letras o números visibles para poder crear el punto.
+          </p>
+        )}
         <p className="text-xs text-on-surface-soft">
           Para el piloto, el punto vende al nivel Regular y sugiere una comisión del 20%; se confirman en cada corte.
         </p>
@@ -2129,11 +2147,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           inputRef={editNameRef}
           disabled={busy}
           error={editError ?? undefined}
+          aria-describedby={editName.length > 0 && !hasVisibleText(editName) ? "points-editname-invisible-help" : undefined}
           value={editName}
           onChange={(e) => { setEditName(e.target.value); setEditError(null); }}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); renameFromDialog(); } }}
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
         />
+        {/* #611 r2 (dictamen UX): misma orientación al renombrar. */}
+        {editName.length > 0 && !hasVisibleText(editName) && (
+          <p id="points-editname-invisible-help" role="status" className="text-xs text-on-surface-soft mt-1">
+            El nombre quedó sólo con caracteres que no se ven (espacios o signos invisibles).
+            Escríbelo de nuevo dejando letras o números visibles para poder guardar.
+          </p>
+        )}
       </Dialog>
       <Dialog
         open={!!annulTarget}
