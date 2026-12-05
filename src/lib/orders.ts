@@ -18,6 +18,25 @@ function tierId(value: unknown): string | undefined {
   return LEGACY_TIER_IDS[value] ?? value;
 }
 
+/** Returns the indexes of malformed persisted order lines without normalizing them. */
+export function invalidOrderQuantityIndexes(order: { items?: unknown; productName?: unknown; productId?: unknown; quantity?: unknown }): number[] {
+  if (Array.isArray(order.items) && order.items.length > 0) {
+    return order.items.flatMap((raw, index) => {
+      const quantity = raw && typeof raw === "object" ? (raw as Record<string, unknown>).quantity : undefined;
+      return typeof quantity === "number" && Number.isSafeInteger(quantity) && quantity > 0 ? [] : [index];
+    });
+  }
+
+  // Legacy single-product orders are migrated into items[] below this guard.
+  // Validate their raw quantity first so migration cannot turn 0/empty/fractional
+  // input into a seemingly valid one-piece order.
+  const hasLegacyLine = (typeof order.productName === "string" && order.productName.trim().length > 0)
+    || (typeof order.productId === "string" && order.productId.length > 0);
+  if (!hasLegacyLine) return [];
+  const quantity = order.quantity;
+  return typeof quantity === "number" && Number.isSafeInteger(quantity) && quantity > 0 ? [] : [0];
+}
+
 /** One compatibility boundary for legacy one-product orders and early items[]. */
 export function orderItems(order: Partial<Order> & Record<string, unknown>): OrderItem[] {
   if (Array.isArray(order.items) && order.items.length > 0) {

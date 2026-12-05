@@ -33,7 +33,7 @@ import { purchaseExpenseAdjustment, purchaseInventoryUpdates } from "../../lib/p
 import { linkDocId, normalizeSupplierCode, type SupplierProductLink } from "../../lib/supplierLinks";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
 import { todayIso } from "../../lib/dates";
-import { creditFieldCents, effectiveOrderStatus, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { creditFieldCents, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
@@ -970,6 +970,9 @@ export async function saveOrderWithStockTx(
   mutationId: string,
   options?: { confirmDeliveredWithBalance?: boolean; depositCorrectionNote?: string }
 ): Promise<{ order: Order; stock: StockAdjustment[]; variantStock?: Array<{ productId: string; variants: ProductVariant[] }> }> {
+  if (invalidOrderQuantityIndexes(order).length > 0) {
+    throw new Error("Cada línea necesita una cantidad entera positiva.");
+  }
   const { db } = getFirebase();
   const orderRef = doc(db, "orders", order.id);
   return runTransaction(db, async (tx) => {
